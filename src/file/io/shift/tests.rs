@@ -1,0 +1,315 @@
+//! Tests for collapse and insert range: the request checks, the extent
+//! transform, and the count of replacement tree nodes.
+
+use alloc::{vec, vec::Vec};
+
+use super::*;
+use crate::{
+    BLOCK_SIZE, DeviceCapabilities, DeviceGeometry, Ext4ErrorKind, Ext4Timestamp, SectorId,
+    dir::get_inode_with_num, error::ErrorContext, metadata::Ext4InodeMetadataUpdate, mkdir, mkfile,
+    mkfs, read_file, runtime::Clock, truncate_inode,
+};
+
+struct MemoryDevice {
+    bytes: Vec<u8>,
+}
+
+impl BlockIo for MemoryDevice {
+    fn write(&mut self, buffer: &[u8], sector: SectorId, _count: u32) -> Ext4Result<()> {
+        let start = sector.as_usize()? * BLOCK_SIZE;
+        self.bytes
+            .get_mut(start..start + buffer.len())
+            .ok_or_else(Ext4Error::io)?
+            .copy_from_slice(buffer);
+        Ok(())
+    }
+
+    fn read(&mut self, buffer: &mut [u8], sector: SectorId, _count: u32) -> Ext4Result<()> {
+        let start = sector.as_usize()? * BLOCK_SIZE;
+        buffer.copy_from_slice(
+            self.bytes
+                .get(start..start + buffer.len())
+                .ok_or_else(Ext4Error::io)?,
+        );
+        Ok(())
+    }
+
+    fn geometry(&self) -> DeviceGeometry {
+        DeviceGeometry::new(BLOCK_SIZE as u32, (self.bytes.len() / BLOCK_SIZE) as u64)
+    }
+
+    fn capabilities(&self) -> DeviceCapabilities {
+        DeviceCapabilities {
+            flush: true,
+            ..DeviceCapabilities::default()
+        }
+    }
+
+    fn flush(&mut self) -> Ext4Result<()> {
+        Ok(())
+    }
+}
+
+impl Clock for MemoryDevice {
+    fn now(&self) -> Ext4Result<Ext4Timestamp> {
+        Ok(Ext4Timestamp::new(1_700_000_000, 0))
+    }
+}
+
+type Device = Jbd2Dev<MemoryDevice>;
+
+const BLOCK: u64 = BLOCK_SIZE as u64;
+
+fn mounted() -> (Device, Ext4FileSystem) {
+    let device = MemoryDevice {
+        bytes: vec![0; 16 * 1024 * BLOCK_SIZE],
+    };
+    let mut journal = Jbd2Dev::initial_jbd2dev(0, device, true);
+    mkfs(&mut journal).expect("mkfs");
+    let filesystem = Ext4FileSystem::mount(&mut journal).expect("mount");
+    (journal, filesystem)
+}
+
+fn number(fs: &mut Ext4FileSystem, dev: &mut Device, path: &str) -> InodeNumber {
+    get_inode_with_num(fs, dev, path)
+        .expect("lookup")
+        .expect("present")
+        .0
+}
+
+/// `blocks` blocks of data, each filled with its own index plus one.
+fn numbered_blocks(blocks: u8) -> Vec<u8> {
+    (1..=blocks).flat_map(|fill| [fill; BLOCK_SIZE]).collect()
+}
+
+/// A mounted filesystem holding `/f` with `blocks` numbered blocks.
+fn numbered_file(blocks: u8) -> (Device, Ext4FileSystem, InodeNumber) {
+    let (mut dev, mut fs) = mounted();
+    mkfile(
+        &mut dev,
+        &mut fs,
+        "/f",
+        Some(&numbered_blocks(blocks)),
+        None,
+    )
+    .unwrap();
+    let file = number(&mut fs, &mut dev, "/f");
+    (dev, fs, file)
+}
+
+/// The fill byte of each block of `/f`.
+fn block_fills(fs: &mut Ext4FileSystem, dev: &mut Device) -> Vec<u8> {
+    let bytes = read_file(dev, fs, "/f", 1 << 20).unwrap();
+    assert_eq!(bytes.len() % BLOCK_SIZE, 0);
+    bytes
+        .chunks(BLOCK_SIZE)
+        .map(|block| {
+            assert!(block.iter().all(|byte| *byte == block[0]));
+            block[0]
+        })
+        .collect()
+}
+
+fn operation<T: core::fmt::Debug>(result: Ext4Result<T>) -> &'static str {
+    match result.expect_err("the request must be refused").context() {
+        Some(ErrorContext::Operation { op }) => op,
+        _ => panic!("the error names its operation"),
+    }
+}
+
+#[test]
+fn collapse_removes_the_blocks_and_shifts_the_rest_left() {
+    let (mut dev, mut fs, file) = numbered_file(4);
+    collapse_range_inode(&mut dev, &mut fs, file, BLOCK, 2 * BLOCK).unwrap();
+    assert_eq!(block_fills(&mut fs, &mut dev), [1, 4]);
+}
+
+#[test]
+fn insert_opens_a_hole_and_shifts_the_rest_right() {
+    let (mut dev, mut fs, file) = numbered_file(3);
+    insert_range_inode(&mut dev, &mut fs, file, 2 * BLOCK, 2 * BLOCK).unwrap();
+    assert_eq!(block_fills(&mut fs, &mut dev), [1, 2, 0, 0, 3]);
+}
+
+#[test]
+fn an_unaligned_offset_or_length_is_refused() {
+    let (mut dev, mut fs, file) = numbered_file(4);
+    for (offset, len) in [(1, BLOCK), (BLOCK, 1)] {
+        assert_eq!(
+            operation(collapse_range_inode(&mut dev, &mut fs, file, offset, len)),
+            "fallocate:collapse_alignment"
+        );
+        assert_eq!(
+            operation(insert_range_inode(&mut dev, &mut fs, file, offset, len)),
+            "fallocate:insert_alignment"
+        );
+    }
+    assert_eq!(block_fills(&mut fs, &mut dev), [1, 2, 3, 4]);
+}
+
+#[test]
+fn collapse_must_end_before_the_end_of_the_file() {
+    let (mut dev, mut fs, file) = numbered_file(4);
+    assert_eq!(
+        operation(collapse_range_inode(
+            &mut dev,
+            &mut fs,
+            file,
+            BLOCK,
+            3 * BLOCK
+        )),
+        "fallocate:collapse_eof"
+    );
+    collapse_range_inode(&mut dev, &mut fs, file, BLOCK, 2 * BLOCK).unwrap();
+}
+
+#[test]
+fn insert_must_start_before_the_end_of_the_file() {
+    let (mut dev, mut fs, file) = numbered_file(2);
+    assert_eq!(
+        operation(insert_range_inode(
+            &mut dev,
+            &mut fs,
+            file,
+            2 * BLOCK,
+            BLOCK
+        )),
+        "fallocate:insert_eof"
+    );
+    insert_range_inode(&mut dev, &mut fs, file, BLOCK, BLOCK).unwrap();
+}
+
+#[test]
+fn insert_may_grow_a_file_to_exactly_two_to_the_32_blocks() {
+    let (mut dev, mut fs) = mounted();
+    mkfile(&mut dev, &mut fs, "/f", None, None).unwrap();
+    let file = number(&mut fs, &mut dev, "/f");
+    truncate_inode(&mut dev, &mut fs, file, BLOCK).unwrap();
+    let one_block_short = u64::from(u32::MAX) * BLOCK;
+    assert_eq!(
+        insert_range_inode(&mut dev, &mut fs, file, 0, one_block_short + BLOCK)
+            .expect_err("past the limit")
+            .kind(),
+        Ext4ErrorKind::FileTooLarge
+    );
+    insert_range_inode(&mut dev, &mut fs, file, 0, one_block_short).unwrap();
+    let inode = fs.get_inode_by_num(&mut dev, file).unwrap();
+    assert_eq!(inode.size(), (1 << 32) * BLOCK);
+}
+
+#[test]
+fn only_a_regular_file_mapped_by_extents_can_shift() {
+    let (mut dev, mut fs, file) = numbered_file(2);
+    mkdir(&mut dev, &mut fs, "/d").unwrap();
+    let directory = number(&mut fs, &mut dev, "/d");
+    assert_eq!(
+        operation(collapse_range_inode(&mut dev, &mut fs, directory, 0, BLOCK)),
+        "fallocate:not_regular"
+    );
+
+    let mut inode = fs.get_inode_by_num(&mut dev, file).unwrap();
+    inode.i_flags &= !Ext4Inode::EXT4_EXTENTS_FL;
+    fs.finalize_inode_update(
+        &mut dev,
+        file,
+        &mut inode,
+        Ext4InodeMetadataUpdate::write_access(),
+    )
+    .unwrap();
+    assert_eq!(
+        operation(insert_range_inode(&mut dev, &mut fs, file, 0, BLOCK)),
+        "fallocate:insert_not_extent"
+    );
+}
+
+/// A physical block above 32 bits, so its high half is not zero.
+const HIGH: u64 = 0x1_0000_0100;
+
+/// `(logical start, length, physical start)` of each extent.
+fn shape(extents: &[Ext4Extent]) -> Vec<(u32, u32, u64)> {
+    extents
+        .iter()
+        .map(|extent| (extent.ee_block, extent.len(), extent.start_block()))
+        .collect()
+}
+
+fn released(transformed: &TransformedExtents) -> Vec<(u64, u32)> {
+    transformed
+        .released_data
+        .iter()
+        .map(|(block, count)| (block.raw(), *count))
+        .collect()
+}
+
+#[test]
+fn collapse_keeps_extents_before_shifts_those_after_and_splits_one_across() {
+    let collapse = ExtentRangeTransform::Collapse { start: 10, end: 20 };
+    let extents = [
+        Ext4Extent::new(0, HIGH, 5),
+        Ext4Extent::new(5, HIGH + 100, 5),
+        Ext4Extent::new(20, HIGH + 200, 5),
+    ];
+    let transformed = transform_extents(&extents, collapse).unwrap();
+    assert_eq!(
+        shape(&transformed.mappings),
+        [(0, 5, HIGH), (5, 5, HIGH + 100), (10, 5, HIGH + 200)]
+    );
+    assert!(transformed.released_data.is_empty());
+
+    let across = transform_extents(&[Ext4Extent::new(8, HIGH, 15)], collapse).unwrap();
+    assert_eq!(shape(&across.mappings), [(8, 2, HIGH), (10, 3, HIGH + 12)]);
+    assert_eq!(released(&across), [(HIGH + 2, 10)]);
+}
+
+#[test]
+fn collapse_drops_extents_inside_the_range() {
+    let collapse = ExtentRangeTransform::Collapse { start: 10, end: 20 };
+    let extents = [
+        Ext4Extent::new(10, HIGH, 5),
+        Ext4Extent::new(15, HIGH + 50, 5),
+    ];
+    let transformed = transform_extents(&extents, collapse).unwrap();
+    assert!(transformed.mappings.is_empty());
+    assert_eq!(released(&transformed), [(HIGH, 5), (HIGH + 50, 5)]);
+}
+
+#[test]
+fn insert_keeps_extents_before_shifts_those_after_and_splits_one_across() {
+    let insert = ExtentRangeTransform::Insert { start: 10, len: 5 };
+    let extents = [
+        Ext4Extent::new(0, HIGH, 10),
+        Ext4Extent::new(10, HIGH + 100, 5),
+    ];
+    let transformed = transform_extents(&extents, insert).unwrap();
+    assert_eq!(
+        shape(&transformed.mappings),
+        [(0, 10, HIGH), (15, 5, HIGH + 100)]
+    );
+
+    let across = transform_extents(&[Ext4Extent::new(8, HIGH, 5)], insert).unwrap();
+    assert_eq!(shape(&across.mappings), [(8, 2, HIGH), (15, 3, HIGH + 2)]);
+    assert!(across.released_data.is_empty());
+}
+
+#[test]
+fn replacement_node_counts_follow_the_split_occupancy() {
+    let (_dev, fs) = mounted();
+    assert_eq!(fs.block_size(), 4096);
+    // A 4 KiB node holds 340 entries, and a split leaves 170 in each half.
+    for (extents, nodes) in [(0, 0), (4, 0), (5, 2), (173, 3), (400, 4), (600, 7)] {
+        assert_eq!(
+            replacement_extent_metadata_blocks(&fs, extents).unwrap(),
+            nodes,
+            "{extents} extents"
+        );
+    }
+    // The largest count that still fits five levels, and one more.
+    assert_eq!(
+        replacement_extent_metadata_blocks(&fs, 426_797_252_072).unwrap(),
+        2_525_427_532
+    );
+    assert_eq!(
+        operation(replacement_extent_metadata_blocks(&fs, 426_797_252_073)),
+        "extent:depth_overflow"
+    );
+}

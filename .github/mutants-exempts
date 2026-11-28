@@ -122,3 +122,7 @@ src/file/rename.rs:510 # with `&&` a parent that is not a directory reaches find
 src/superblock/geometry.rs:59 # the high half is shifted left by 32 and the low half is a 32-bit value, so their bits never overlap and `^` joins them as `|` does
 src/superblock/geometry.rs:64 # the high half is shifted left by 32 and the low half is a 32-bit value, so their bits never overlap and `^` joins them as `|` does
 src/superblock/geometry.rs:69 # the high half is shifted left by 32 and the low half is a 32-bit value, so their bits never overlap and `^` joins them as `|` does
+src/file/io/shift.rs:281 # a mounted superblock has blocks of at least 1024 bytes, so a node holds at least (1024 - 12) / 12 = 84 entries; `<`, `<=` and `==` against 4 are all false
+src/file/io/shift.rs:353 # with `<=`, an extent that starts at the range start pushes a left slice of length zero, which push_extent_slice drops
+src/file/io/shift.rs:361 # in this branch the extent overlaps the range, so the larger start is always below the smaller end; `<` and `<=` are both true
+src/file/io/shift.rs:371 # with `>=`, an extent that ends at the range end pushes a right slice of length zero, which push_extent_slice drops

@@ -443,3 +443,7 @@ fn push_extent_slice(
     output.push(extent);
     Ok(())
 }
+
+#[cfg(test)]
+#[cfg(not(miri))]
+mod tests;
