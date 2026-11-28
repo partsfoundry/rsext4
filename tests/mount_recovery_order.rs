@@ -230,3 +230,42 @@ fn remount_read_write_publishes_recover_before_the_first_journal_write() {
     filesystem.remount(MountOptions::read_write()).unwrap();
     assert_recovery_published_first(device.finish());
 }
+
+#[test]
+fn remount_read_only_writes_a_clean_superblock_over_an_empty_journal() {
+    let device = clean_volume();
+    let journal_superblock = {
+        let mut journal = Jbd2Dev::initial_jbd2dev(0, device.clone(), true);
+        let filesystem = Ext4FileSystem::mount(&mut journal).unwrap();
+        let offset = filesystem.journal_sb_block_start.unwrap().raw() as usize
+            * filesystem.superblock.block_size() as usize;
+        umount(filesystem, &mut journal).unwrap();
+        offset
+    };
+    let services = MountServices::new(FixedClock, (), NoopObserver);
+    let mut filesystem = Ext4::mount(device.clone(), services, MountOptions::read_write()).unwrap();
+    let read_only = MountOptions {
+        readonly: true,
+        ..MountOptions::read_write()
+    };
+    filesystem.remount(read_only).unwrap();
+
+    let bytes = device.bytes();
+    let superblock = Ext4Superblock::from_disk_bytes(
+        &bytes[SUPERBLOCK_OFFSET as usize..SUPERBLOCK_OFFSET as usize + SUPERBLOCK_SIZE],
+    );
+    assert!(
+        !superblock.has_feature_incompat(Ext4Superblock::EXT4_FEATURE_INCOMPAT_RECOVER),
+        "a read-only remount must leave RECOVER clear on the medium"
+    );
+    assert_ne!(
+        superblock.s_state & Ext4Superblock::EXT4_VALID_FS,
+        0,
+        "a read-only remount must leave the volume marked clean on the medium"
+    );
+    assert_eq!(
+        be32(&bytes, journal_superblock + JOURNAL_START_OFFSET),
+        0,
+        "a read-only remount must leave the journal empty"
+    );
+}
