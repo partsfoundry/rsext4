@@ -431,6 +431,8 @@ mod tests {
         superblock::Ext4Superblock,
     };
 
+    mod kills;
+
     struct MemBlockDev {
         data: Vec<u8>,
         total_blocks: u64,

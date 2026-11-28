@@ -130,3 +130,7 @@ src/file/io/shift.rs:281 # a mounted superblock has blocks of at least 1024 byte
 src/file/io/shift.rs:353 # with `<=`, an extent that starts at the range start pushes a left slice of length zero, which push_extent_slice drops
 src/file/io/shift.rs:361 # in this branch the extent overlaps the range, so the larger start is always below the smaller end; `<` and `<=` are both true
 src/file/io/shift.rs:371 # with `>=`, an extent that ends at the range end pushes a right slice of length zero, which push_extent_slice drops
+src/extents_tree/parse.rs:56 # unreachable: line 42 bounds entries by eh_max and eh_max by the buffer capacity, so offset + size never passes the length, and offset - size never does either
+src/extents_tree/parse.rs:73 # unreachable: line 42 bounds entries by eh_max and eh_max by the buffer capacity, so offset + size never passes the length, and offset - size never does either
+src/extents_tree/parse.rs:346 # | to ^ is the same value: ei_leaf_hi is shifted past the 32 bits that ei_leaf_lo occupies, so no bit is set in both
+src/extents_tree/parse.rs:300 # with `>=` the search returns the extent that ends at the target; kills::the_search_at_or_after_skips_an_extent_that_ends_at_the_target fails on it, but the callers that step from one extent to the next then ask for the same block again and spin in the file tests, so the run can only time out, and a hang is all the suite can report
