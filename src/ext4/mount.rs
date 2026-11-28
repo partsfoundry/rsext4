@@ -197,9 +197,17 @@ impl Ext4FileSystem {
         self.mark_superblock_dirty();
     }
 
-    fn set_recovery_state(&mut self) {
+    /// Sets RECOVER and publishes it at the superblock's home location with
+    /// FUA before the journal holds anything to replay. Sent through the
+    /// journal instead, the flag would reach block 0 only at the checkpoint,
+    /// after the journal start and the commit block, and a power cut between
+    /// them would leave a log that Linux wipes instead of replaying.
+    fn set_recovery_state<B: BlockIo>(&mut self, block_dev: &mut Jbd2Dev<B>) -> Ext4Result<()> {
         self.superblock.s_feature_incompat |= Ext4Superblock::EXT4_FEATURE_INCOMPAT_RECOVER;
         self.mark_superblock_dirty();
+        let mut published = self.superblock;
+        published.update_checksum();
+        super::sync::write_superblock_home(block_dev, &published)
     }
 
     fn transfer_recorded_journal_error<B: BlockIo, O: crate::runtime::Observer>(
@@ -322,13 +330,22 @@ impl Ext4FileSystem {
             return Err(Ext4Error::busy().with_operation("remount:live_orphans"));
         }
 
+        // As at unmount, RECOVER stays set until every transaction has
+        // checkpointed and the journal start is zero; only then is the clean
+        // superblock written directly. A later read-write remount can then
+        // publish RECOVER again before its first journal write.
         let previous_superblock = self.superblock;
         let previous_superblock_dirty = self.superblock_dirty;
-        self.superblock.s_state = (self.superblock.s_state & Ext4Superblock::EXT4_ERROR_FS)
-            | Ext4Superblock::EXT4_VALID_FS;
-        self.mark_superblock_dirty();
-        self.clear_recovery_state();
-        if let Err(error) = self.sync_filesystem(block_dev) {
+        let result = (|| {
+            self.sync_filesystem(block_dev)?;
+            block_dev.umount_commit()?;
+            let clean = super::sync::clean_superblock(self.superblock);
+            super::sync::write_superblock_home(block_dev, &clean)?;
+            self.superblock = clean;
+            self.superblock_dirty = false;
+            Ok(())
+        })();
+        if let Err(error) = result {
             self.superblock = previous_superblock;
             self.superblock_dirty = previous_superblock_dirty;
             return Err(error);
@@ -362,10 +379,12 @@ impl Ext4FileSystem {
         let previous_superblock_dirty = self.superblock_dirty;
         Self::dirty_for_mount(&mut self.superblock);
         self.mark_superblock_dirty();
-        if self.superblock.has_journal() {
-            self.set_recovery_state();
-        }
-        if let Err(error) = self.sync_filesystem(block_dev) {
+        let result = if self.superblock.has_journal() {
+            self.set_recovery_state(block_dev)
+        } else {
+            Ok(())
+        };
+        if let Err(error) = result.and_then(|()| self.sync_filesystem(block_dev)) {
             self.superblock = previous_superblock;
             self.superblock_dirty = previous_superblock_dirty;
             return Err(error);
@@ -769,7 +788,7 @@ impl Ext4FileSystem {
                     // journal owner must advertise recovery again before it can
                     // commit new transactions, including on this replay path.
                     if !options.readonly && block_dev.is_use_journal() {
-                        fs.set_recovery_state();
+                        fs.set_recovery_state(block_dev)?;
                     }
                 }
                 // If the filesystem was created without a journal (e.g. small images
