@@ -546,6 +546,8 @@ mod tests {
     use super::*;
     use crate::endian::DiskFormat;
 
+    mod kills;
+
     #[test]
     fn extent_checksum_tail_follows_eh_max_for_two_kib_nodes() {
         let superblock = Ext4Superblock {
