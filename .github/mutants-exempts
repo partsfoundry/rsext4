@@ -51,6 +51,10 @@ src/ext4/mkfs.rs:714 # mkfs rewrites the group 0 descriptor from build_uninit_gr
 src/ext4/mkfs.rs:715 # mkfs rewrites the group 0 descriptor from build_uninit_group_desc after the other groups are initialized and nothing reads it in between, so a field left out here never reaches the image
 src/ext4/mkfs.rs:716 # mkfs rewrites the group 0 descriptor from build_uninit_group_desc after the other groups are initialized and nothing reads it in between, so a field left out here never reaches the image
 src/extents_tree/root.rs:181 # the high leaf bits are shifted past the 32 low ones, so `^` joins the two halves as `|` does
+src/extents_tree/root.rs:241 # the high leaf bits are shifted past the 32 low ones, so `^` joins the two halves as `|` does
+src/extents_tree/root.rs:384 # the high leaf bits are shifted past the 32 low ones, so `^` joins the two halves as `|` does
+src/extents_tree/root.rs:514 # the end of an entry is a multiple of 12 bytes and a block length is a power of two, so it never equals the block length and `>=` stops where `>` does
+src/extents_tree/root.rs:528 # the end of an entry is a multiple of 12 bytes and a block length is a power of two, so it never equals the block length and `>=` stops where `>` does
 src/file/xattr.rs:219 # an inline encoding error other than NoSpace names an entry that the block encoding refuses with the same error, so sending it to the block path changes nothing; the other mutants on this line are killed by persistence_kills::an_exclusive_external_block_is_rewritten_in_place
 src/file/xattr.rs:391 # `&&` to `||` only changes how many revoke records the transaction reserves credit for, and a larger reservation changes no stored byte; the other mutants on this line are killed by mutation_kills::shared_store_count_is_the_revoke_count
 src/file/xattr.rs:405 # read_external_store validates the header first, so a refcount of 0 or above 1024 never reaches this guard; the comparison mutants on this line are killed by persistence_kills::a_store_shared_by_the_most_inodes_is_still_copied_on_write
