@@ -463,12 +463,40 @@ mod tests {
         }
     }
 
-    struct TestEntropy(u32);
+    /// Counts up from a start value and runs dry after a few draws, so a sampling loop
+    /// that never accepts fails instead of spinning.
+    struct TestEntropy {
+        next: u32,
+        left: u32,
+    }
+
+    impl TestEntropy {
+        fn new(next: u32) -> Self {
+            Self { next, left: 16 }
+        }
+    }
 
     impl EntropySource for TestEntropy {
         fn fill_bytes(&mut self, output: &mut [u8]) -> Ext4Result<()> {
-            output.copy_from_slice(&self.0.to_ne_bytes());
-            self.0 = self.0.wrapping_add(1);
+            if self.left == 0 {
+                return Err(Ext4Error::io());
+            }
+            self.left -= 1;
+            output.copy_from_slice(&self.next.to_ne_bytes());
+            self.next = self.next.wrapping_add(1);
+            Ok(())
+        }
+    }
+
+    /// Yields the listed values in order, then runs dry.
+    struct ListEntropy(Vec<u32>);
+
+    impl EntropySource for ListEntropy {
+        fn fill_bytes(&mut self, output: &mut [u8]) -> Ext4Result<()> {
+            if self.0.is_empty() {
+                return Err(Ext4Error::io());
+            }
+            output.copy_from_slice(&self.0.remove(0).to_ne_bytes());
             Ok(())
         }
     }
@@ -657,7 +685,7 @@ mod tests {
         let mut state = MmpState::claim(
             &mut device,
             &superblock,
-            &mut TestEntropy(0x1234_5678),
+            &mut TestEntropy::new(0x1234_5678),
             &mut TestDelay(Rc::clone(&waits)),
         )
         .expect("unchanged stale sequence can be claimed");
@@ -701,7 +729,7 @@ mod tests {
         let error = MmpState::claim(
             &mut device,
             &superblock,
-            &mut TestEntropy(1),
+            &mut TestEntropy::new(1),
             &mut TestDelay(Rc::clone(&waits)),
         )
         .unwrap_err();
@@ -719,7 +747,7 @@ mod tests {
         MmpState::claim(
             &mut device,
             &superblock,
-            &mut TestEntropy(0x1234_5678),
+            &mut TestEntropy::new(0x1234_5678),
             &mut TestDelay(Rc::new(RefCell::new(Vec::new()))),
         )
         .expect("clean MMP block can be claimed");
@@ -739,7 +767,7 @@ mod tests {
         let mut state = MmpState::claim(
             &mut device,
             &superblock,
-            &mut TestEntropy(0x1234_5678),
+            &mut TestEntropy::new(0x1234_5678),
             &mut TestDelay(Rc::new(RefCell::new(Vec::new()))),
         )
         .unwrap();
@@ -760,6 +788,233 @@ mod tests {
         assert_eq!(
             state.ensure_writable("test:mutation").unwrap_err().kind(),
             Ext4ErrorKind::Io
+        );
+    }
+
+    fn no_waits() -> TestDelay {
+        TestDelay(Rc::new(RefCell::new(Vec::new())))
+    }
+
+    fn claimed(superblock: &Ext4Superblock) -> (MmpState, MmpTestDevice) {
+        let encoded = valid_mmp_bytes(superblock);
+        let mut parts = mmp_device(superblock, &encoded);
+        let state = MmpState::claim(
+            &mut parts.0,
+            superblock,
+            &mut TestEntropy::new(0x1234_5678),
+            &mut no_waits(),
+        )
+        .unwrap();
+        (state, parts)
+    }
+
+    fn on_disk(device: &mut Jbd2Dev<TestIo>, superblock: &Ext4Superblock) -> MmpBlock {
+        read_mmp(device, superblock, AbsoluteBN::new(superblock.s_mmp_block))
+            .unwrap()
+            .1
+    }
+
+    /// Rewrites the record on the device as another node would.
+    fn rewrite(
+        device: &mut Jbd2Dev<TestIo>,
+        superblock: &Ext4Superblock,
+        change: impl FnOnce(&mut MmpBlock),
+    ) {
+        let block = AbsoluteBN::new(superblock.s_mmp_block);
+        let (mut filesystem_block, mut record) = read_mmp(device, superblock, block).unwrap();
+        change(&mut record);
+        write_mmp(
+            device,
+            superblock,
+            block,
+            &mut filesystem_block,
+            &mut record,
+        )
+        .unwrap();
+    }
+
+    fn refresh(
+        state: &mut MmpState,
+        device: &mut Jbd2Dev<TestIo>,
+        superblock: &Ext4Superblock,
+        seconds: u64,
+    ) -> Ext4Result<Duration> {
+        state.refresh(
+            device,
+            superblock,
+            MmpIdentity::from_names(b"node-a", b"disk-a"),
+            Duration::from_secs(seconds),
+        )
+    }
+
+    fn operation(error: &Ext4Error) -> Option<&'static str> {
+        error.context().iter().find_map(|context| match context {
+            crate::error::ErrorContext::Operation { op } => Some(*op),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn lease_state_reports_activity_interval_and_failure() {
+        let superblock = mmp_superblock();
+        let (mut state, _) = claimed(&superblock);
+        assert!(state.is_active());
+        assert_eq!(state.refresh_interval(), Some(Duration::from_secs(5)));
+
+        state.mark_failed(Ext4Error::io());
+        assert!(!state.is_active());
+        assert_eq!(state.refresh_interval(), None);
+        assert_eq!(
+            state.ensure_writable("test:mutation").unwrap_err().kind(),
+            Ext4ErrorKind::Io
+        );
+        assert!(!MmpState::Disabled.is_active());
+    }
+
+    #[test]
+    fn refresh_rereads_only_after_more_than_the_check_interval() {
+        let superblock = mmp_superblock();
+        let (mut state, (mut device, reads, ..)) = claimed(&superblock);
+        let before = reads.get();
+
+        // The claim set a check interval of five seconds.
+        refresh(&mut state, &mut device, &superblock, 5).unwrap();
+        assert_eq!(reads.get(), before, "five seconds is not past five");
+
+        // That refresh doubled the check interval to ten seconds.
+        refresh(&mut state, &mut device, &superblock, 11).unwrap();
+        assert_eq!(reads.get(), before + 1, "eleven seconds is past ten");
+    }
+
+    #[test]
+    fn refresh_keeps_the_lease_while_the_record_is_unchanged() {
+        let superblock = mmp_superblock();
+        let (mut state, (mut device, ..)) = claimed(&superblock);
+        refresh(&mut state, &mut device, &superblock, 6).unwrap();
+        refresh(&mut state, &mut device, &superblock, 11).unwrap();
+        assert!(state.is_active());
+    }
+
+    #[test]
+    fn a_changed_device_name_alone_does_not_lose_the_lease() {
+        let superblock = mmp_superblock();
+        let (mut state, (mut device, ..)) = claimed(&superblock);
+        refresh(&mut state, &mut device, &superblock, 1).unwrap();
+        rewrite(&mut device, &superblock, |record| {
+            record.bytes[MMP_DEVICE_NAME_OFFSET] ^= 1
+        });
+        refresh(&mut state, &mut device, &superblock, 11).unwrap();
+    }
+
+    #[test]
+    fn another_sequence_or_node_name_loses_the_lease() {
+        let superblock = mmp_superblock();
+        for change in [
+            (|record: &mut MmpBlock| record.set_sequence(record.sequence() + 100))
+                as fn(&mut MmpBlock),
+            |record| record.bytes[MMP_NODE_NAME_OFFSET] ^= 1,
+        ] {
+            let (mut state, (mut device, ..)) = claimed(&superblock);
+            rewrite(&mut device, &superblock, change);
+            let error = refresh(&mut state, &mut device, &superblock, 6).unwrap_err();
+            assert_eq!(operation(&error), Some("mmp:ownership_lost"));
+            assert!(!state.is_active());
+        }
+    }
+
+    #[test]
+    fn refresh_publishes_sequence_time_interval_and_identity() {
+        let superblock = mmp_superblock();
+        let (mut state, (mut device, ..)) = claimed(&superblock);
+
+        refresh(&mut state, &mut device, &superblock, 4).unwrap();
+        let record = on_disk(&mut device, &superblock);
+        assert_eq!(record.sequence(), 1);
+        assert_eq!(record.check_interval(), 8);
+        assert_eq!(
+            u64::from_le_bytes(record.bytes[8..16].try_into().unwrap()),
+            1_800_000_000
+        );
+        assert_eq!(
+            &record.bytes[MMP_NODE_NAME_OFFSET..MMP_NODE_NAME_OFFSET + 6],
+            b"node-a"
+        );
+        assert_eq!(
+            &record.bytes[MMP_DEVICE_NAME_OFFSET..MMP_DEVICE_NAME_OFFSET + 6],
+            b"disk-a"
+        );
+
+        refresh(&mut state, &mut device, &superblock, 4).unwrap();
+        assert_eq!(on_disk(&mut device, &superblock).sequence(), 2);
+    }
+
+    #[test]
+    fn the_refresh_sequence_wraps_to_one_after_the_largest_value() {
+        let superblock = mmp_superblock();
+        let (mut state, (mut device, ..)) = claimed(&superblock);
+        match &mut state {
+            MmpState::Active(lease) => lease.next_sequence = MMP_SEQUENCE_MAX - 1,
+            _ => panic!("expected an active lease"),
+        }
+        refresh(&mut state, &mut device, &superblock, 4).unwrap();
+        assert_eq!(
+            on_disk(&mut device, &superblock).sequence(),
+            MMP_SEQUENCE_MAX
+        );
+        refresh(&mut state, &mut device, &superblock, 4).unwrap();
+        assert_eq!(on_disk(&mut device, &superblock).sequence(), 1);
+    }
+
+    #[test]
+    fn a_longer_recorded_check_interval_lengthens_the_startup_wait() {
+        let superblock = mmp_superblock();
+        let mut record = MmpBlock::decode(&valid_mmp_bytes(&superblock), &superblock).unwrap();
+        record.set_sequence(7);
+        record.set_check_interval(30);
+        let encoded = record.encode(&superblock);
+        let (mut device, ..) = mmp_device(&superblock, &encoded);
+        let waits = Rc::new(RefCell::new(Vec::new()));
+        MmpState::claim(
+            &mut device,
+            &superblock,
+            &mut TestEntropy::new(0x1234_5678),
+            &mut TestDelay(Rc::clone(&waits)),
+        )
+        .unwrap();
+        assert_eq!(
+            waits.borrow().as_slice(),
+            &[Duration::from_secs(61), Duration::from_secs(61)]
+        );
+    }
+
+    #[test]
+    fn random_sequences_cover_every_unreserved_value_and_no_other() {
+        let range = MMP_SEQUENCE_MAX + 1;
+        assert_eq!(random_sequence(&mut ListEntropy(vec![3])).unwrap(), 3);
+        assert_eq!(
+            random_sequence(&mut ListEntropy(vec![MMP_SEQUENCE_MAX])).unwrap(),
+            MMP_SEQUENCE_MAX
+        );
+        // Every draw at or above the range is refused and drawn again.
+        assert_eq!(
+            random_sequence(&mut ListEntropy(vec![range, u32::MAX, 7])).unwrap(),
+            7
+        );
+    }
+
+    #[test]
+    fn the_mmp_block_may_be_the_first_data_block_but_not_before_it() {
+        let mut superblock = Ext4Superblock {
+            s_first_data_block: 1,
+            s_blocks_count_lo: 8,
+            s_mmp_block: 1,
+            ..Default::default()
+        };
+        assert_eq!(validate_mmp_location(&superblock).unwrap().raw(), 1);
+        superblock.s_mmp_block = 0;
+        assert_eq!(
+            validate_mmp_location(&superblock).unwrap_err().kind(),
+            Ext4ErrorKind::BadSuperblock
         );
     }
 }
