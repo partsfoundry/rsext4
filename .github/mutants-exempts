@@ -136,3 +136,7 @@ src/blockdev/journal/mod.rs:193 # `|` to `^` is the same value: the supported in
 src/blockdev/journal/mod.rs:308 # with `<=` the loop runs once more after the last byte is copied, takes a count of zero and never advances, so the mutant can only hang, and a hang is all a test of it can see
 src/blockdev/journal/mod.rs:314 # `copied *= count` holds `copied` at zero, so the loop never advances and the mutant can only hang, and a hang is all a test of it can see
 src/blockdev/journal/mod.rs:340 # `|` to `^` is the same value: METADATA is 1 << 1 and FUA is 1 << 0, so no bit is set in both
+src/extents_tree/parse.rs:56 # unreachable: line 42 bounds entries by eh_max and eh_max by the buffer capacity, so offset + size never passes the length, and offset - size never does either
+src/extents_tree/parse.rs:73 # unreachable: line 42 bounds entries by eh_max and eh_max by the buffer capacity, so offset + size never passes the length, and offset - size never does either
+src/extents_tree/parse.rs:346 # | to ^ is the same value: ei_leaf_hi is shifted past the 32 bits that ei_leaf_lo occupies, so no bit is set in both
+src/extents_tree/parse.rs:300 # with `>=` the search returns the extent that ends at the target; kills::the_search_at_or_after_skips_an_extent_that_ends_at_the_target fails on it, but the callers that step from one extent to the next then ask for the same block again and spin in the file tests, so the run can only time out, and a hang is all the suite can report
