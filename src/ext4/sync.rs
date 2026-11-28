@@ -231,7 +231,7 @@ pub(crate) fn clean_superblock(mut superblock: Ext4Superblock) -> Ext4Superblock
 /// Writes `superblock` directly to its home location with FUA, bypassing the
 /// journal. It refuses while the journal still owns any transaction, edit or
 /// reservation, so it serves both state changes that must bracket the log:
-/// setting RECOVER before the journal holds anything to replay, and clearing
+/// setting `RECOVER` before the journal holds anything to replay, and clearing
 /// it after every transaction has checkpointed. Preserve the rest of the
 /// filesystem block around the 1024-byte primary superblock.
 pub(crate) fn write_superblock_home<B: BlockIo>(

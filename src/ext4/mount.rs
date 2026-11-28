@@ -197,9 +197,10 @@ impl Ext4FileSystem {
         self.mark_superblock_dirty();
     }
 
-    /// Sets RECOVER and publishes it at the superblock's home location with
-    /// FUA before the journal holds anything to replay. Sent through the
-    /// journal instead, the flag would reach block 0 only at the checkpoint,
+    /// Sets `RECOVER` and publishes it at the superblock's home location with
+    /// a Force Unit Access (FUA) write before the journal holds anything to
+    /// replay. Sent through the journal instead, the flag would reach block 0
+    /// only at the checkpoint,
     /// after the journal start and the commit block, and a power cut between
     /// them would leave a log that Linux wipes instead of replaying.
     fn set_recovery_state<B: BlockIo>(&mut self, block_dev: &mut Jbd2Dev<B>) -> Ext4Result<()> {
