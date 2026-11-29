@@ -37,13 +37,8 @@ fn protected_mount() -> (ProtectedMount, MemoryDevice, usize) {
         .filesystem
         .get_inode_by_num(&mut mount.device, number)
         .unwrap();
-    let block = resolve_inode_blocks(
-        &mut mount.filesystem,
-        &mut mount.device,
-        number,
-        &mut inode,
-    )
-    .unwrap()[&0];
+    let block = resolve_inode_blocks(&mut mount.filesystem, &mut mount.device, number, &mut inode)
+        .unwrap()[&0];
     let superblock = &mut mount.filesystem.superblock;
     superblock.s_mmp_block = block.raw();
     superblock.s_mmp_interval = 5;
@@ -88,6 +83,22 @@ fn mounting_refreshes_the_claimed_lease() {
     );
     // The claim writes a sequence drawn from entropy; the refresh that
     // follows it restarts the sequence at one.
+    assert_eq!(sequence(&device, offset), 1);
+}
+
+#[test]
+fn remounting_read_write_refreshes_the_reclaimed_lease() {
+    let (mut mount, device, offset) = protected_mount();
+    mount
+        .remount(MountOptions {
+            readonly: true,
+            ..MountOptions::read_write()
+        })
+        .unwrap();
+    assert_eq!(sequence(&device, offset), CLEAN_SEQUENCE);
+    mount.remount(MountOptions::read_write()).unwrap();
+    // The reclaim writes a sequence drawn from entropy, never one, so only
+    // the refresh after it leaves one on the device.
     assert_eq!(sequence(&device, offset), 1);
 }
 
