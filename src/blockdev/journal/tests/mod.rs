@@ -471,12 +471,15 @@ impl crate::runtime::Clock for InvalidCommitClock {
 
 mod abort;
 mod block_io;
+mod block_io_kills;
 mod checkpoint;
 mod commit_format;
 mod credits;
 mod edit_rollback;
+mod handle_kills;
 mod handles;
 mod kills;
 mod queue_state;
 mod recovery;
 mod revoke;
+mod sync_kills;

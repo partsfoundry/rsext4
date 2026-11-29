@@ -264,3 +264,11 @@ pub fn umount<B: BlockIo>(fs: Ext4FileSystem, block_dev: &mut Jbd2Dev<B>) -> Ext
     f.umount(block_dev)?;
     Ok(())
 }
+
+#[cfg(test)]
+#[cfg(not(miri))]
+mod tests {
+    use super::*;
+
+    mod kills;
+}

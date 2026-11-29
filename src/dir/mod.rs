@@ -10,6 +10,10 @@ mod read;
 mod request;
 mod search;
 
+#[cfg(test)]
+#[cfg(not(miri))]
+mod kills;
+
 pub use bootstrap::{create_lost_found_directory, create_root_directory_entry};
 pub use insert::insert_dir_entry;
 pub(crate) use insert::insert_dir_entry_raw;

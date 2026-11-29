@@ -135,3 +135,7 @@ impl Ext4FileSystem {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[cfg(not(miri))]
+mod tests;
