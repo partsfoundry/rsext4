@@ -2,7 +2,16 @@
 #   src/lib.rs:4 # swapping the operand order is the same arithmetic
 # A line without a reason is refused, and a line naming a survivor that no longer exists is
 # refused too, so this list can only shrink by a diff that says why.
+src/blockgroup_description/desc.rs:144 # the high half is shifted past the 32 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
 src/blockgroup_description/desc.rs:149 # the high half is shifted past the 32 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
+src/blockgroup_description/desc.rs:154 # the high half is shifted past the 32 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
+src/blockgroup_description/desc.rs:159 # the high half is shifted past the 16 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
+src/blockgroup_description/desc.rs:164 # the high half is shifted past the 16 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
+src/blockgroup_description/desc.rs:169 # the high half is shifted past the 16 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
+src/blockgroup_description/desc.rs:174 # the high half is shifted past the 16 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
+src/blockgroup_description/desc.rs:179 # the high half is shifted past the 32 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
+src/blockgroup_description/desc.rs:185 # the high half is shifted past the 16 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
+src/blockgroup_description/desc.rs:194 # the high half is shifted past the 16 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
 src/extents_tree/remove.rs:54 # validation refuses an extent whose logical end overflows, so a nonzero length ends past its start, and `cur_lbn == start` has already matched the branch above; `<=` adds no case
 src/extents_tree/remove.rs:120 # the root is validated and every child is parsed, and both refuse an index with no entries, so the loop is entered with `idx_pos` below the length and is only continued after the same bound is checked; `<=` is never evaluated at the length
 src/extents_tree/remove.rs:152 # `need >= 0` holds for every unsigned count, so once the span is consumed the walk takes zero blocks forever whenever the tree holds data past it; the tests that remove a range in the middle of a file spin, so the mutant can only hang, and a hang is all a test of it can see
