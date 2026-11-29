@@ -147,3 +147,7 @@ pub fn get_file_inode<B: BlockIo>(
 
     Ok(Some(current))
 }
+
+#[cfg(test)]
+#[cfg(not(miri))]
+mod tests;
