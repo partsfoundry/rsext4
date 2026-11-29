@@ -569,3 +569,29 @@ fn a_write_that_grows_a_file_finishes_its_pending_shrink_first() {
     wanted[end as usize - 1] = 7;
     assert!(contents == wanted);
 }
+
+#[test]
+fn a_write_that_ends_at_the_size_leaves_a_pending_shrink_pending() {
+    let mut m = mount();
+    let file = m.file("/file", false);
+    m.write(file, 0, 0);
+    m.write(file, 1, 0);
+    m.fs.datablock_cache
+        .use_shared_device_cache(&mut m.dev)
+        .expect("shared cache");
+    let tail = m.physical(file, 0);
+    m.fail_write.set(Some(tail));
+    assert_eq!(m.truncate(file, 500).unwrap_err().kind(), Ext4ErrorKind::Io);
+    assert!(m.pending(file));
+    // The write does not grow the file, so it exposes no byte past the size
+    // and leaves the shrink for a later growth or a retry to finish.
+    crate::file::write_inode_data(&mut m.dev, &mut m.fs, file, 499, &[7]).expect("write");
+    assert!(m.pending(file));
+    assert_eq!(m.size(file), 500);
+    let mut contents = alloc::vec![0xaa; 500];
+    let read = crate::file::read_inode_data_into(&mut m.dev, &mut m.fs, file, 0, &mut contents)
+        .expect("read");
+    assert_eq!(read, 500);
+    assert_eq!(contents[..499], [0x5a; 499]);
+    assert_eq!(contents[499], 7);
+}
