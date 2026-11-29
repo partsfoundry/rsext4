@@ -489,3 +489,7 @@ pub fn mkfile_with_owner<B: BlockIo>(
         file_type,
     )
 }
+
+#[cfg(test)]
+#[cfg(not(miri))]
+mod tests;
