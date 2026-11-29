@@ -747,6 +747,8 @@ impl<B: BlockIo> Jbd2Dev<B> {
 mod tests {
     use crate::Ext4ErrorKind;
 
+    mod kills;
+
     #[test]
     fn exhausted_commit_sequence_cannot_revalidate_an_old_home_read() {
         let mut journal = super::super::detached_tests::journal();
