@@ -195,4 +195,26 @@ mod tests {
         let global = allocator.inode_to_global(group, inode_in_group).unwrap();
         assert_eq!(global, InodeNumber::new(257).unwrap());
     }
+
+    #[test]
+    fn group_zero_with_no_reserved_inodes_allocates_from_index_zero() {
+        let sb = Ext4Superblock {
+            s_inodes_per_group: 16,
+            s_first_ino: 0,
+            ..Default::default()
+        };
+        let allocator = InodeAllocator::new(&sb);
+        let mut bitmap_data = vec![0u8; 2];
+        let group_desc = Ext4GroupDesc {
+            bg_free_inodes_count_lo: 16,
+            ..Default::default()
+        };
+
+        let alloc = allocator
+            .alloc_inode_in_group(&mut bitmap_data, BGIndex::new(0), &group_desc)
+            .unwrap();
+
+        assert_eq!(alloc.inode_in_group, RelativeInodeIndex::new(0));
+        assert_eq!(alloc.global_inode, InodeNumber::new(1).unwrap());
+    }
 }

@@ -258,3 +258,7 @@ fn convert_initialized_range_to_unwritten<B: BlockIo>(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[cfg(not(miri))]
+mod tests;

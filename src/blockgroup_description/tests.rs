@@ -226,3 +226,100 @@ fn group_stats_report_usage_as_a_percentage() {
     assert_eq!(stats.block_usage_percent(0), 0.0);
     assert_eq!(stats.inode_usage_percent(0), 0.0);
 }
+
+#[test]
+fn a_descriptor_checksum_is_checked_when_only_metadata_checksums_are_on() {
+    let superblock = Ext4Superblock {
+        s_feature_ro_compat: Ext4Superblock::EXT4_FEATURE_RO_COMPAT_METADATA_CSUM,
+        ..Default::default()
+    };
+    let mut desc = Ext4GroupDesc {
+        bg_block_bitmap_lo: 42,
+        ..Default::default()
+    };
+    let mut raw_record = alloc::vec![0u8; Ext4GroupDesc::GOOD_OLD_DESC_SIZE];
+    desc.encode_with_checksum(&superblock, 3, &mut raw_record, None, None)
+        .unwrap();
+    desc.verify_checksum_in_bytes(&superblock, 3, &raw_record)
+        .unwrap();
+
+    raw_record[0] ^= 1;
+    assert_eq!(
+        desc.verify_checksum_in_bytes(&superblock, 3, &raw_record)
+            .unwrap_err()
+            .kind(),
+        Ext4ErrorKind::ChecksumMismatch
+    );
+
+    let unchecked = Ext4Superblock::default();
+    desc.verify_checksum_in_bytes(&unchecked, 3, &raw_record)
+        .unwrap();
+}
+
+#[test]
+fn only_the_inode_uninitialized_flag_marks_a_group_uninitialized() {
+    let flagged = |bg_flags| Ext4GroupDesc {
+        bg_flags,
+        ..Default::default()
+    };
+    assert!(!flagged(0).is_uninit_bg());
+    assert!(!flagged(Ext4GroupDesc::EXT4_BG_BLOCK_UNINIT).is_uninit_bg());
+    assert!(flagged(Ext4GroupDesc::EXT4_BG_INODE_UNINIT).is_uninit_bg());
+    assert!(
+        flagged(Ext4GroupDesc::EXT4_BG_INODE_UNINIT | Ext4GroupDesc::EXT4_BG_INODE_ZEROED)
+            .is_uninit_bg()
+    );
+}
+
+#[test]
+fn the_free_inode_search_skips_full_and_uninitialized_groups() {
+    use super::BlockGroupDescTable;
+    use crate::bmalloc::BGIndex;
+
+    let descs = [
+        Ext4GroupDesc::default(),
+        Ext4GroupDesc {
+            bg_free_inodes_count_lo: 5,
+            bg_flags: Ext4GroupDesc::EXT4_BG_INODE_UNINIT,
+            ..Default::default()
+        },
+        Ext4GroupDesc {
+            bg_free_inodes_count_lo: 5,
+            ..Default::default()
+        },
+    ];
+    let buffer = unaligned_table(&descs, Ext4GroupDesc::EXT4_DESC_SIZE_64BIT);
+    let table = BlockGroupDescTable::new(&buffer[1..], Ext4GroupDesc::EXT4_DESC_SIZE_64BIT, 3);
+    assert_eq!(table.find_group_with_free_inodes(), Some(BGIndex::new(2)));
+
+    let full = BlockGroupDescTable::new(&buffer[1..], Ext4GroupDesc::EXT4_DESC_SIZE_64BIT, 2);
+    assert_eq!(full.find_group_with_free_inodes(), None);
+}
+
+#[test]
+fn the_descriptor_iterator_yields_each_record_in_order() {
+    use super::BlockGroupDescTable;
+
+    let descs = [
+        Ext4GroupDesc {
+            bg_free_blocks_count_lo: 11,
+            ..Default::default()
+        },
+        Ext4GroupDesc {
+            bg_free_blocks_count_lo: 22,
+            ..Default::default()
+        },
+    ];
+    let buffer = unaligned_table(&descs, Ext4GroupDesc::GOOD_OLD_DESC_SIZE);
+    let table = BlockGroupDescTable::new(&buffer[1..], Ext4GroupDesc::GOOD_OLD_DESC_SIZE, 2);
+    let mut descriptors = table.iter();
+    assert_eq!(
+        descriptors.next().map(|desc| desc.free_blocks_count()),
+        Some(11)
+    );
+    assert_eq!(
+        descriptors.next().map(|desc| desc.free_blocks_count()),
+        Some(22)
+    );
+    assert!(descriptors.next().is_none());
+}
