@@ -18,9 +18,7 @@ fn is_serialized(phase: &InodeReadPreparation<MemoryDevice>) -> bool {
 #[test]
 fn a_cached_read_of_the_largest_run_is_independent() {
     let (mut mount, number) = cold_file(b"hello");
-    let largest = mount
-        .prepare_inode_read(number, 0, MAX_READ_BYTES)
-        .unwrap();
+    let largest = mount.prepare_inode_read(number, 0, MAX_READ_BYTES).unwrap();
     assert!(is_read(&largest), "got {largest:?}");
     let oversized = mount
         .prepare_inode_read(number, 0, MAX_READ_BYTES + 1)
