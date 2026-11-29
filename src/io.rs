@@ -364,4 +364,46 @@ mod tests {
         assert_eq!(geometry.block_count, 8);
         assert_eq!(DeviceGeometry::new(512, 8).physical_block_size, 512);
     }
+
+    /// A device that records each write it is asked for and stores nothing.
+    struct WriteLog {
+        writes: Vec<(u64, u32, usize)>,
+    }
+
+    impl BlockIo for WriteLog {
+        fn write(&mut self, buffer: &[u8], sector: SectorId, count: u32) -> Ext4Result<()> {
+            self.writes.push((sector.raw(), count, buffer.len()));
+            Ok(())
+        }
+
+        fn read(&mut self, _buffer: &mut [u8], _sector: SectorId, _count: u32) -> Ext4Result<()> {
+            Ok(())
+        }
+
+        fn geometry(&self) -> DeviceGeometry {
+            DeviceGeometry::new(512, 1 << 20)
+        }
+
+        fn capabilities(&self) -> DeviceCapabilities {
+            DeviceCapabilities::default()
+        }
+
+        fn flush(&mut self) -> Ext4Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn zeroing_writes_at_most_two_mebibytes_at_a_time_and_stops_at_the_range_end() {
+        let mut io = WriteLog { writes: Vec::new() };
+        io.write_zeroes(&[SectorRange {
+            start: SectorId::new(10),
+            count: 5000,
+        }])
+        .unwrap();
+        assert_eq!(
+            io.writes,
+            [(10, 4096, 4096 * 512), (10 + 4096, 904, 904 * 512)]
+        );
+    }
 }
