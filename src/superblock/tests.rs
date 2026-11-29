@@ -65,3 +65,8 @@ fn test_superblock_64bit_values() {
     assert_eq!(sb2.s_blocks_count_lo, 0xFFFFFFFF);
     assert_eq!(sb2.s_blocks_count_hi, 0x00000001);
 }
+
+#[test]
+fn superblock_record_is_1024_bytes() {
+    assert_eq!(Ext4Superblock::disk_size(), 1024);
+}
