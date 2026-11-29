@@ -166,6 +166,19 @@ src/entries/dir_entry.rs:65 # the masked low field covers bits 2 to 15 and the s
 src/entries/dir_entry.rs:81 # the masked low field covers bits 2 to 15 and the shifted two bits sit at 0 and 1 of the field, so the halves never share a set bit and `^` composes them as `|` does
 src/entries/iterator.rs:73 # at an offset equal to the length the remaining slice is empty and fails the next length check, which returns None as the loop ending does
 src/bitmap/bitmap_utils.rs:23 # `remaining_bits` is a u8, so `>= 0` always holds; with no remaining bits the mask `(1 << 0) - 1` is zero and the partial byte adds nothing, so `>` and `>=` count the same; the `<` and `&&` mutants on this line fail bitmap::bitmap_utils::tests::counting_past_the_end_of_the_data_stops_at_the_data
+src/superblock/features.rs:11 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:12 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:13 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:14 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:15 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:16 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:22 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:23 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:24 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:25 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:26 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:27 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:28 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
 src/metadata/types.rs:74 # the reason field is never read, so an update that falls back to the default reason applies the same fields and leaves the same inode
 src/metadata/types.rs:87 # the reason field is never read, so an update that falls back to the default reason applies the same fields and leaves the same inode
 src/metadata/types.rs:95 # the reason field is never read, so an update that falls back to the default reason applies the same fields and leaves the same inode
