@@ -2,7 +2,16 @@
 #   src/lib.rs:4 # swapping the operand order is the same arithmetic
 # A line without a reason is refused, and a line naming a survivor that no longer exists is
 # refused too, so this list can only shrink by a diff that says why.
+src/blockgroup_description/desc.rs:144 # the high half is shifted past the 32 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
 src/blockgroup_description/desc.rs:149 # the high half is shifted past the 32 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
+src/blockgroup_description/desc.rs:154 # the high half is shifted past the 32 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
+src/blockgroup_description/desc.rs:159 # the high half is shifted past the 16 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
+src/blockgroup_description/desc.rs:164 # the high half is shifted past the 16 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
+src/blockgroup_description/desc.rs:169 # the high half is shifted past the 16 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
+src/blockgroup_description/desc.rs:174 # the high half is shifted past the 16 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
+src/blockgroup_description/desc.rs:179 # the high half is shifted past the 32 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
+src/blockgroup_description/desc.rs:185 # the high half is shifted past the 16 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
+src/blockgroup_description/desc.rs:194 # the high half is shifted past the 16 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
 src/extents_tree/remove.rs:54 # validation refuses an extent whose logical end overflows, so a nonzero length ends past its start, and `cur_lbn == start` has already matched the branch above; `<=` adds no case
 src/extents_tree/remove.rs:120 # the root is validated and every child is parsed, and both refuse an index with no entries, so the loop is entered with `idx_pos` below the length and is only continued after the same bound is checked; `<=` is never evaluated at the length
 src/extents_tree/remove.rs:152 # `need >= 0` holds for every unsigned count, so once the span is consumed the walk takes zero blocks forever whenever the tree holds data past it; the tests that remove a range in the middle of a file spin, so the mutant can only hang, and a hang is all a test of it can see
@@ -43,6 +52,8 @@ src/checksum/dirblock.rs:131 # the limit check above already refuses every tail 
 src/checksum/dirblock.rs:177 # turning `>` into `>=` refuses a block that ends right after its count and limit one check early: the dx tail starts at or after the count, so the tail check on line 194 refuses the same block
 src/checksum/dirblock.rs:193 # count and limit are both u16 and multiply by the same entry size without saturating, so `data_len > tail_offset` holds exactly when `count > limit`; turning the `||` before it into `&&` asks for both, which is the same as asking for `count > limit`
 src/checksum/dirblock.rs:217 # turning `<` into `<=` returns None for a six-byte block, where the original returns 8 or None; the verifier refuses every block under 8 bytes before asking, and the updater refuses an offset of 8 in a six-byte block, so both callers return the same result
+src/checksum/inode.rs:113 # the high half is shifted past the 16 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
+src/checksum/journal.rs:100 # `+=` grows the remaining tail length on each step, so the loop never ends for a block of 64 bytes or more past the commit header; every commit block is that long, so the mutant can only hang, and a hang is all a test of it can see
 src/ext4/mkfs.rs:710 # mkfs rewrites the group 0 descriptor from build_uninit_group_desc after the other groups are initialized and nothing reads it in between, so a field left out here never reaches the image
 src/ext4/mkfs.rs:711 # mkfs rewrites the group 0 descriptor from build_uninit_group_desc after the other groups are initialized and nothing reads it in between, so a field left out here never reaches the image
 src/ext4/mkfs.rs:712 # mkfs rewrites the group 0 descriptor from build_uninit_group_desc after the other groups are initialized and nothing reads it in between, so a field left out here never reaches the image
@@ -55,12 +66,21 @@ src/extents_tree/root.rs:241 # the high leaf bits are shifted past the 32 low on
 src/extents_tree/root.rs:384 # the high leaf bits are shifted past the 32 low ones, so `^` joins the two halves as `|` does
 src/extents_tree/root.rs:514 # the end of an entry is a multiple of 12 bytes and a block length is a power of two, so it never equals the block length and `>=` stops where `>` does
 src/extents_tree/root.rs:528 # the end of an entry is a multiple of 12 bytes and a block length is a power of two, so it never equals the block length and `>=` stops where `>` does
+src/file/blocks.rs:32 # with `/` the previous block of every block is the block itself, so each block starts its own one-block extent, and insert_extent merges an extent that continues the one before it up to the longest initialized extent, which is where the run is split, so the tree holds the same extents
+src/file/blocks.rs:40 # with `==` or `>` no run grows past one block, so each block starts its own one-block extent, and insert_extent merges an extent that continues the one before it up to the longest initialized extent, so the tree holds the same extents; the other mutants on this line are killed by file::blocks::tests
+src/file/extent_map.rs:169 # when the mapping count equals the limit, truncating to the limit keeps every mapping, so `>=` returns the same map as `>`
+src/file/extent_map.rs:188 # a mounted superblock gives a block size of 1024 shifted left by s_log_block_size, a power of two of at least 1024, so the original and each mutant on this line are all false
+src/file/extent_map.rs:264 # the upper limit is a run of one bits and so odd, while 12 direct blocks, the pointers per block and their square are all even, so the remaining count is odd and never equals the double indirect count; the other mutants on this line are killed by file::extent_map::tests
 src/file/xattr.rs:219 # an inline encoding error other than NoSpace names an entry that the block encoding refuses with the same error, so sending it to the block path changes nothing; the other mutants on this line are killed by persistence_kills::an_exclusive_external_block_is_rewritten_in_place
 src/file/xattr.rs:391 # `&&` to `||` only changes how many revoke records the transaction reserves credit for, and a larger reservation changes no stored byte; the other mutants on this line are killed by mutation_kills::shared_store_count_is_the_revoke_count
 src/file/xattr.rs:405 # read_external_store validates the header first, so a refcount of 0 or above 1024 never reaches this guard; the comparison mutants on this line are killed by persistence_kills::a_store_shared_by_the_most_inodes_is_still_copied_on_write
 src/file/xattr.rs:426 # an inline area that ends exactly at the end of the inode is refused by encode_inline_xattrs before this closure runs, so the equal case is never reached; the other mutants on this line are killed by persistence_kills::an_inode_whose_extra_size_passes_the_record_cannot_have_xattrs_rewritten
 src/file/xattr.rs:567 # `value_cursor < value_base` is implied by `value_cursor < names_end` because the names always end at or after the value base; the other mutants on this line are killed by mutation_kills::encoding_values_fit_exactly_or_are_refused
 src/file/xattr.rs:912 # `value_offset > storage.len() - value_base` is implied by `value_end > storage.len()` because a non-empty value ends past its start, so the mutants on this line cannot change a result
+src/hashtree/hash.rs:87 # the pad fills only the words past the end of a name shorter than the buffer of at most 32 bytes, so its length is below 256 and has no bit in common with itself shifted left by eight, where `|` and `^` agree; a longer name overwrites every word and shifts the pad out
+src/hashtree/lookup.rs:275 # `Ok(true)` reports a collision continuation after every miss without moving the path, so a lookup of a name that is not in its leaf reads the same leaf forever; the tests that look up a missing name spin, so the mutant can only hang, and a hang is all a test of it can see
+src/hashtree/lookup.rs:306 # `level /= 1` keeps the walk at an exhausted index level, so advancing past the last leaf under an internal node loops forever; the tests that continue a collision across an index boundary spin, so the mutant can only hang, and a hang is all a test of it can see
+src/file/xattr_extent.rs:102 # with `-` the header and terminator count as zero bytes, and has_valid_inline_store repeats the full bounds check, so a store that does not fit is still reported as absent; the `*` mutant on this line is killed by file::xattr_extent::tests::an_inline_store_that_ends_exactly_at_the_record_end_is_reported
 src/hashtree/mutation.rs:248 # both blocks are appended to a one-block directory, which always map to logical blocks 1 and 2, so the check cannot fail and `||` and `&&` give the same result
 src/jbd2/jbd2.rs:227 # the amount reserved only sets spare capacity of the vector, which no result reads, so `-` and `+` change no observable value
 src/jbd2/jbd2.rs:409 # the high half is shifted past bit 32 and the low half has no bits there, so `|` and `^` give the same block number
@@ -88,6 +108,11 @@ src/disknode/inode.rs:362 # the two set-id bits are distinct, so | and ^ agree
 src/disknode/inode.rs:407 # the two halves of the value do not share bits, so | and ^ agree
 src/disknode/inode.rs:422 # nanoseconds are below 2^30, so they never reach the epoch bits and | and ^ agree
 src/disknode/inode.rs:427 # the epoch bits are only added when set, so | on the mask adds nothing
+src/disknode/device_number.rs:39 # the only caller encodes the legacy form after has_legacy_encoding, so the minor is below 256 and shares no bits with the major shifted left by 8, and | and ^ agree
+src/disknode/device_number.rs:43 # the low minor byte, the major shifted into bits 8 to 19 and the high minor bits shifted into bits 20 to 31 share no bits, so | and ^ agree
+src/disknode/device_number.rs:57 # the low byte and the high minor bits shifted into bits 8 to 19 share no bits, so | and ^ agree
+src/disknode/extent.rs:86 # the high half is shifted past the 32 bits that the low half occupies, so | and ^ agree
+src/disknode/extent.rs:115 # an unwritten length is at most 32767, so bit 15 is clear and | and ^ with the unwritten flag agree
 src/ext4/grow/resize_inode.rs:68 # the shape check above has already refused a zero double-indirect block, and mounted geometry fixes s_first_data_block at 1 for 1 KiB blocks and 0 otherwise, so the block is never below it; a block equal to it holds the primary superblock, which the system-zone check on line 71 refuses with the same error, so `==` and `<=` decide nothing that `<` does not
 src/ext4/grow/step.rs:167 # the high half of the reserved-block count is zero below 2^32 blocks, and shifting left by 32 then truncating to 32 bits is also zero, so the two give the same value for every filesystem a test can hold in memory
 src/ext4/grow/step.rs:222 # a new group's block bitmap lies below 2^32, so the high half is zero whether it is shifted right, shifted left and truncated, or left at the default
@@ -114,11 +139,16 @@ src/file/io/resize.rs:287 # unreachable: the branch at line 216 is always taken,
 src/file/io/resize.rs:288 # unreachable: the branch at line 216 is always taken, because the returns above leave only a shrink or a forced cleanup, so this size is never written
 src/file/io/resize.rs:306 # at the 4 KiB maximum block size the triple indirect block maps no logical block past 1,074,791,435, so an end of 2^32 - 2 from `-` or 2^32 - 1 from `*` covers every legacy mapping and indirect block that 2^32 covers
 src/file/io/resize.rs:329 # at the 4 KiB maximum block size the triple indirect block maps no logical block past 1,074,791,435, so an end of 2^32 - 2 from `-` or 2^32 - 1 from `*` covers every legacy mapping and indirect block that 2^32 covers, and the restarted removal still frees all of them
+src/indirect/mod.rs:131 # at the 4 KiB maximum block size the triple indirect block maps no logical block past 1,074,791,435, so a limit of 2^32 - 2 from `-` or 2^32 - 1 from `*` is above every mappable block, and the minimum with the mappable count is the same
+src/indirect/mod.rs:506 # a superblock block size is 1024 shifted left by the log, or 0 when the shift does not fit, so it is never 4 and `<` and `<=` refuse the same sizes; `==` and `&&` here fail tests::kills::a_zero_block_size_has_no_pointers_per_block
+src/indirect/truncate.rs:353 # at depth 1 the loop frees data pointers and continues before it reads next_stride, and the division cannot fail because pointers_per_block is never zero, so computing the stride at depth 1 changes nothing
 src/ext4/mkfs.rs:85 # the default incompatible feature set is a constant that holds the file type and extent bits beside the 64-bit one, so `^` and `|` with the 64-bit bit leave it nonzero just as `&` does
 src/ext4/mkfs.rs:117 # the default read-only feature set is a constant that holds the extra inode size and metadata checksum bits beside sparse super, so `^` and `|` with the sparse super bit leave it nonzero just as `&` does
 src/ext4/mkfs.rs:120 # the reserved descriptor block count is the constant zero, so subtracting it is the same as adding it; the other mutants here fail ext4::mkfs::tests::kills::a_lone_group_must_hold_its_superblock_descriptor_table_and_bitmaps
 src/ext4/mount.rs:77 # the signed and unsigned hash flags are the distinct single bits 0x1 and 0x2, so `^` of the two constants is the same mask as `|`
 src/ext4/mount.rs:328 # the state is first masked to the error bit 0x2, which never overlaps the clean bit 0x1, so `^` with the clean bit sets it exactly as `|` does
+src/ext4/system_zone.rs:101 # `index *= 1` leaves the index where it is, so a range that reaches a zone its inode owns checks that same zone forever; the tests that check such a range spin, so the mutant can only hang, and a hang is all a test of it can see
+src/ext4/system_zone.rs:365 # is_power_of divides only while the value is a multiple of a base of at least three, so the value never reaches zero, and at one neither `>` nor `>=` lets the loop go on, since one is no multiple of the base; `||` divides past one to zero, which every base divides, so the existing tests spin on a group such as seven and that mutant can only hang, and a hang is all a test of it can see
 src/ext4/alloc.rs:84 # with a nonzero count, alloc_contiguous_blocks fails only with NoSpace: it allocates only a range its search found free and in bounds, so marking it cannot fail, and the block number conversion cannot fail, so treating every error as NoSpace leaves the same outcome
 src/ext4/grow/layout.rs:85 # each compatible feature flag is a distinct bit, so `^` composes the supported set as `|` does; `&` here fails ext4::grow::layout::tests::a_growing_target_returns_the_target_geometry
 src/ext4/grow/layout.rs:86 # each compatible feature flag is a distinct bit, so `^` composes the supported set as `|` does; `&` here fails ext4::grow::layout::tests::a_growing_target_returns_the_target_geometry
@@ -134,6 +164,7 @@ src/file/io/shift.rs:281 # a mounted superblock has blocks of at least 1024 byte
 src/file/io/shift.rs:353 # with `<=`, an extent that starts at the range start pushes a left slice of length zero, which push_extent_slice drops
 src/file/io/shift.rs:361 # in this branch the extent overlaps the range, so the larger start is always below the smaller end; `<` and `<=` are both true
 src/file/io/shift.rs:371 # with `>=`, an extent that ends at the range end pushes a right slice of length zero, which push_extent_slice drops
+src/blockdev/journal/block_io.rs:366 # with `<=` the loop runs once more after the last block is zeroed, writes a span of zero blocks and never advances, so the mutant can only hang, and a hang is all a test of it can see
 src/blockdev/journal/mod.rs:191 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
 src/blockdev/journal/mod.rs:192 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
 src/blockdev/journal/mod.rs:193 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
@@ -148,3 +179,43 @@ src/entries/dir_entry.rs:65 # the masked low field covers bits 2 to 15 and the s
 src/entries/dir_entry.rs:81 # the masked low field covers bits 2 to 15 and the shifted two bits sit at 0 and 1 of the field, so the halves never share a set bit and `^` composes them as `|` does
 src/entries/iterator.rs:73 # at an offset equal to the length the remaining slice is empty and fails the next length check, which returns None as the loop ending does
 src/bitmap/bitmap_utils.rs:23 # `remaining_bits` is a u8, so `>= 0` always holds; with no remaining bits the mask `(1 << 0) - 1` is zero and the partial byte adds nothing, so `>` and `>=` count the same; the `<` and `&&` mutants on this line fail bitmap::bitmap_utils::tests::counting_past_the_end_of_the_data_stops_at_the_data
+src/cache/inode_table/writeback.rs:48 # each mutant here stops the inner loop before it takes the first record of the block, so the outer loop never advances and every flush of a dirty inode spins; the mutant can only hang, and a hang is all a test of it can see
+src/cache/inode_table/writeback.rs:55 # `*=` keeps the index at zero, so the walk never leaves the first dirty record and every flush of a dirty inode spins; the mutant can only hang, and a hang is all a test of it can see
+src/cache/data_block.rs:649 # `*=` keeps the run length at one, so the walk never leaves the first block of a contiguous dirty run; every flush of two adjacent dirty blocks spins, so the mutant can only hang, and a hang is all a test of it can see
+src/cache/data_block.rs:657 # the dirty snapshot is taken from the same exclusively borrowed cache just before this walk, and nothing in between changes a block's dirty flag or generation, so the check never refuses and `&&` refuses the same nothing
+src/cache/data_block.rs:675 # the run was checked dirty and at its snapshot generation just before the device write, and the write does not touch the cache, so the check never refuses and `&&` refuses the same nothing
+src/superblock/features.rs:11 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:12 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:13 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:14 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:15 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:16 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:22 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:23 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:24 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:25 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:26 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:27 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/superblock/features.rs:28 # each supported feature flag is a distinct bit, so `^` composes the mask as `|` does
+src/metadata/types.rs:74 # the reason field is never read, so an update that falls back to the default reason applies the same fields and leaves the same inode
+src/metadata/types.rs:87 # the reason field is never read, so an update that falls back to the default reason applies the same fields and leaves the same inode
+src/metadata/types.rs:95 # the reason field is never read, so an update that falls back to the default reason applies the same fields and leaves the same inode
+src/metadata/types.rs:105 # the reason field is never read, so an update that falls back to the default reason applies the same fields and leaves the same inode
+src/metadata/types.rs:115 # the reason field is never read, so an update that falls back to the default reason applies the same fields and leaves the same inode
+src/metadata/types.rs:124 # the reason field is never read, so an update that falls back to the default reason applies the same fields and leaves the same inode
+src/metadata/types.rs:141 # the reason field is never read, so an update that falls back to the default reason applies the same fields and leaves the same inode
+src/metadata/types.rs:151 # the reason field is never read, so an update that falls back to the default reason applies the same fields and leaves the same inode
+src/metadata/types.rs:159 # the reason field is never read, so an update that falls back to the default reason applies the same fields and leaves the same inode
+src/metadata/apply.rs:59 # the reason field is never read, so an update that falls back to the default reason applies the same fields and leaves the same inode
+src/metadata/apply.rs:88 # the reason field is never read, so an update that falls back to the default reason applies the same fields and leaves the same inode
+src/metadata/apply.rs:108 # the reason field is never read, so an update that falls back to the default reason applies the same fields and leaves the same inode
+src/metadata/apply.rs:53 # the preserved flags lie outside the user-modifiable mask and the new flags lie inside it, so the two share no set bit and `|` and `^` are the same value
+src/config.rs:88 # each feature flag is a distinct bit, so `^` composes the default mask as `|` does
+src/config.rs:91 # each feature flag is a distinct bit, so `^` composes the default mask as `|` does
+src/config.rs:92 # each feature flag is a distinct bit, so `^` composes the default mask as `|` does
+src/config.rs:96 # each feature flag is a distinct bit, so `^` composes the default mask as `|` does
+src/config.rs:97 # each feature flag is a distinct bit, so `^` composes the default mask as `|` does
+src/tool.rs:13 # the first step of the loop mixes word 0 with itself and clears it, so the seed folded into word 0 here never reaches the result, whichever operator folds it
+src/tool.rs:14 # with four words, the six steps that `len + 2` runs leave the same words as the eight that `len * 2` runs, since the last two steps each mix in a word that is zero by then; `/` here fails tool::tests::the_word_identifier_is_the_same_on_every_call
+src/tool.rs:30 # the first step of the loop mixes byte 0 with itself and clears it, so the seed folded into byte 0 here never reaches the result, whichever operator folds it
+src/loopfile.rs:106 # with `&&` an empty path or a lone slash falls through to the walk, which finds no component and returns the root inode it read, the same result the early return gives

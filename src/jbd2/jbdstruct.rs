@@ -919,4 +919,45 @@ mod tests {
         assert_eq!(parsed.h_commit_sec, commit.h_commit_sec);
         assert_eq!(parsed.h_commit_nsec, commit.h_commit_nsec);
     }
+
+    #[test]
+    fn journal_superblock_record_is_1024_bytes() {
+        assert_eq!(JournalSuperBlock::disk_size(), 1024);
+    }
+
+    #[test]
+    fn any_two_checksum_features_together_are_refused() {
+        let with_features = |compat, incompat| JournalSuperBlock {
+            s_feature_compat: compat,
+            s_feature_incompat: incompat,
+            ..Default::default()
+        };
+        for (compat, incompat) in [
+            (JBD2_FEATURE_COMPAT_CHECKSUM, JBD2_FEATURE_INCOMPAT_CSUM_V2),
+            (JBD2_FEATURE_COMPAT_CHECKSUM, JBD2_FEATURE_INCOMPAT_CSUM_V3),
+            (
+                0,
+                JBD2_FEATURE_INCOMPAT_CSUM_V2 | JBD2_FEATURE_INCOMPAT_CSUM_V3,
+            ),
+        ] {
+            assert!(with_features(compat, incompat).checksum_mode().is_err());
+        }
+        assert_eq!(
+            with_features(JBD2_FEATURE_COMPAT_CHECKSUM, 0)
+                .checksum_mode()
+                .unwrap(),
+            Jbd2ChecksumMode::CompatChecksum
+        );
+    }
+
+    #[test]
+    fn a_tag_without_a_tag_checksum_grows_by_the_high_block_half_on_64_bit_journals() {
+        for mode in [Jbd2ChecksumMode::None, Jbd2ChecksumMode::CompatChecksum] {
+            assert_eq!(mode.tag_bytes(false), JBD2_TAG_SIZE);
+            assert_eq!(
+                mode.tag_bytes(true),
+                JBD2_TAG_SIZE + JBD2_TAG_BLOCKNR_HIGH_SIZE
+            );
+        }
+    }
 }
