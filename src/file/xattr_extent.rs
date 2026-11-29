@@ -126,3 +126,7 @@ fn inline_xattr_location<B: BlockIo>(
     }
     Ok(Some((block, xattr_offset, inode_size - xattr_offset)))
 }
+
+#[cfg(test)]
+#[cfg(not(miri))]
+mod tests;

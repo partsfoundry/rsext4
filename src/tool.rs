@@ -125,3 +125,7 @@ pub fn calc_group_layout(
         metadata_blocks_in_group: meta_blocks,
     }
 }
+
+#[cfg(test)]
+#[cfg(not(miri))]
+mod tests;
