@@ -5,6 +5,7 @@ use core::cell::RefCell;
 use super::*;
 
 mod coherence;
+mod kills;
 mod metadata;
 mod offsets;
 mod persistence;

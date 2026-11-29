@@ -245,3 +245,60 @@ pub(super) fn observe_read() -> Ext4Result<()> {
         Ok(())
     }
 }
+
+#[test]
+fn a_prepared_live_inode_read_describes_its_identity() {
+    let (mut mount, number) = cold_inode();
+    let prepared = prepare(&mut mount, number);
+    let text = alloc::format!("{prepared:?}");
+    assert!(
+        text.starts_with("PreparedLiveInodeRead { identity: "),
+        "got {text}"
+    );
+}
+
+#[test]
+fn only_a_missing_read_endpoint_selects_the_serialized_inode_load() {
+    let (mut mount, number) = cold_inode();
+    let failure = super::directory_read::ForkFailure::new(Ext4Error::new(
+        Ext4ErrorKind::UnsupportedCapability,
+    ));
+    assert!(matches!(mount.prepare_live_inode_read(number), Ok(None)));
+    drop(failure);
+    let failure = super::directory_read::ForkFailure::new(Ext4Error::io());
+    assert_eq!(
+        mount.prepare_live_inode_read(number).err(),
+        Some(Ext4Error::io())
+    );
+    drop(failure);
+}
+
+#[test]
+fn a_sector_size_that_does_not_divide_the_block_refuses_the_inode_load() {
+    let (mut mount, number) = cold_inode();
+    let geometry = GeometryOverride::new(3, (64 * 1024 * 1024) / 3);
+    assert_eq!(
+        mount.prepare_live_inode_read(number).err(),
+        Some(Ext4Error::invalid_input().with_operation("inode:load_geometry"))
+    );
+    drop(geometry);
+}
+
+#[test]
+fn an_inode_table_block_ending_at_the_device_end_loads() {
+    let (mut mount, number) = cold_inode();
+    let (block, _) = mount.filesystem.inode_table_location(number).unwrap();
+    let end = (block.raw() + 1) * SECTORS_PER_BLOCK;
+    let geometry = GeometryOverride::new(512, end);
+    assert!(matches!(
+        mount.prepare_live_inode_read(number),
+        Ok(Some(LiveInodeRead::Pending(_)))
+    ));
+    drop(geometry);
+    let geometry = GeometryOverride::new(512, end - 1);
+    assert_eq!(
+        mount.prepare_live_inode_read(number).err(),
+        Some(Ext4Error::corrupted().with_operation("inode:load_bounds"))
+    );
+    drop(geometry);
+}
