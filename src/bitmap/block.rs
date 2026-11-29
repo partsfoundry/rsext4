@@ -204,4 +204,20 @@ mod tests {
         assert_eq!(bitmap.is_allocated(5), Some(true));
         assert_eq!(bitmap.allocate(5), Err(BitmapError::AlreadyAllocated));
     }
+
+    #[test]
+    fn find_first_free_tests_each_bit_from_the_lowest() {
+        let mut data = vec![0b0000_0011u8, 0];
+        let bitmap = BlockBitmap::new(&mut data, 16);
+
+        assert_eq!(bitmap.find_first_free(), Some(2));
+    }
+
+    #[test]
+    fn find_first_free_ignores_padding_bits_past_the_group() {
+        let mut data = vec![0b0000_1111u8];
+        let bitmap = BlockBitmap::new(&mut data, 4);
+
+        assert_eq!(bitmap.find_first_free(), None);
+    }
 }

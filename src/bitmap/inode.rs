@@ -154,4 +154,28 @@ mod tests {
 
         assert_eq!(bitmap.find_first_free(), None);
     }
+
+    #[test]
+    fn allocate_sets_the_bit_of_the_inode() {
+        let mut data = vec![0u8; 2];
+        let mut bitmap = InodeBitmap::new(&mut data, 16);
+
+        bitmap.allocate(3).unwrap();
+        bitmap.allocate(9).unwrap();
+
+        assert_eq!(data, [0b0000_1000, 0b0000_0010]);
+    }
+
+    #[test]
+    fn allocating_and_freeing_refuse_an_inode_already_in_that_state() {
+        let mut data = vec![0b0000_1000u8, 0];
+        let mut bitmap = InodeBitmap::new(&mut data, 16);
+
+        assert_eq!(bitmap.allocate(3), Err(BitmapError::AlreadyAllocated));
+        assert_eq!(bitmap.free(4), Err(BitmapError::AlreadyFree));
+        bitmap.free(3).unwrap();
+        assert_eq!(bitmap.free(3), Err(BitmapError::AlreadyFree));
+        bitmap.allocate(3).unwrap();
+        assert_eq!(bitmap.allocate(3), Err(BitmapError::AlreadyAllocated));
+    }
 }
