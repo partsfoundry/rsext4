@@ -101,7 +101,6 @@ pub fn write_inode_data<B: BlockIo>(
         if let Some(runs) = existing_runs.as_ref()
             && let Some((start_phys, run_len)) =
                 existing_full_block_run(runs, lbn, offset, end, block_bytes)
-            && run_len > 1
         {
             write_full_block_run(device, fs, start_phys, lbn, offset, data, run_len)?;
             lbn += u64::from(run_len);

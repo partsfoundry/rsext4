@@ -29,10 +29,9 @@ pub(super) fn write_inode_block_data<B: BlockIo>(
 
     let full_block = dst_off == 0 && len == block_size;
     if newly_allocated || full_block {
+        // A new cache block starts zeroed, so the bytes a partial write leaves
+        // in a newly allocated block read as zeros.
         fs.datablock_cache.modify_new(device, phys, |blk| {
-            if !full_block {
-                blk.fill(0);
-            }
             blk[dst_off..dst_end].copy_from_slice(&write.data[src_off..src_end]);
         })?;
     } else {
@@ -67,6 +66,8 @@ pub(super) fn write_full_block_run<B: BlockIo>(
         .write_run(device, start_phys, block_count, &data[src_off..src_end])
 }
 
+/// Returns the initialized run of at least two whole blocks that a write
+/// covers from `start_lbn`, or `None` when no such run starts there.
 pub(super) fn existing_full_block_run(
     runs: &[ExtentRun],
     start_lbn: u64,
