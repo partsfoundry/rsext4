@@ -154,6 +154,7 @@ src/file/io/shift.rs:281 # a mounted superblock has blocks of at least 1024 byte
 src/file/io/shift.rs:353 # with `<=`, an extent that starts at the range start pushes a left slice of length zero, which push_extent_slice drops
 src/file/io/shift.rs:361 # in this branch the extent overlaps the range, so the larger start is always below the smaller end; `<` and `<=` are both true
 src/file/io/shift.rs:371 # with `>=`, an extent that ends at the range end pushes a right slice of length zero, which push_extent_slice drops
+src/blockdev/journal/block_io.rs:366 # with `<=` the loop runs once more after the last block is zeroed, writes a span of zero blocks and never advances, so the mutant can only hang, and a hang is all a test of it can see
 src/blockdev/journal/mod.rs:191 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
 src/blockdev/journal/mod.rs:192 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
 src/blockdev/journal/mod.rs:193 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
