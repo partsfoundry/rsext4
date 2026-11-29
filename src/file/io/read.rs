@@ -11,9 +11,10 @@ use super::*;
 /// Linux's `kernel_read_file` compares `i_size` with its `buf_size` and
 /// refuses a larger file with `EFBIG`. Within the bound, the buffer is
 /// rounded up to whole blocks: a rounded size that overflows `usize` is
-/// refused with `FileTooLarge`, and a reservation the allocator refuses with
-/// `NoMemory`, both before any data block is read. To read part of a file
-/// into a buffer of the caller's, use [`read_inode_data_into`] instead.
+/// refused with `FileTooLarge`, and a reservation that the allocator refuses
+/// is reported as `NoMemory`, both before any data block is read. To read
+/// part of a file into a buffer of the caller's, use [`read_inode_data_into`]
+/// instead.
 pub fn read_file<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     fs: &mut Ext4FileSystem,
@@ -193,11 +194,12 @@ fn read_file_follow<B: BlockIo>(
 
     // The recorded size comes from the image, and a sparse file may be larger
     // than the image, so no format bound applies; the caller's bound above is
-    // the only one. Reserve every block the loops below append, fallibly,
-    // before reading any of them: a size the allocator cannot satisfy is an
-    // error here, and no later append can reallocate. The reservation rounds
-    // the size up to whole blocks, so it exceeds the caller's bound by less
-    // than one block at most; the buffer returned never exceeds it.
+    // the only bound on this buffer. Reserve every block the loops below
+    // append, fallibly, before reading any of them: a size the allocator
+    // cannot satisfy is an error here, and no later append can reallocate.
+    // The reservation rounds the size up to whole blocks, so it exceeds the
+    // caller's bound by less than one block at most; the buffer returned never
+    // exceeds it.
     let buffer_bytes = total_blocks
         .checked_mul(block_bytes)
         .ok_or_else(|| Ext4Error::file_too_large().with_operation("read_file:buffer"))?;
