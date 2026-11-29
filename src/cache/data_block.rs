@@ -701,6 +701,8 @@ mod tests {
     use super::*;
     use crate::{config::BLOCK_SIZE, disknode::Ext4Timestamp};
 
+    mod kills;
+
     struct TestBlockDevice {
         data: Vec<u8>,
         fail_writes: bool,
