@@ -275,4 +275,12 @@ mod tests {
         let error = Ext4Error::no_memory();
         assert_eq!(error.kind(), Ext4ErrorKind::NoMemory);
     }
+
+    #[test]
+    fn only_corrupted_and_checksum_errors_are_corruption() {
+        assert!(Ext4Error::corrupted().is_corruption());
+        assert!(Ext4Error::new(Ext4ErrorKind::ChecksumMismatch).is_corruption());
+        assert!(!Ext4Error::io().is_corruption());
+        assert!(!Ext4Error::no_memory().is_corruption());
+    }
 }
