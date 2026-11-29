@@ -21,7 +21,17 @@ src/extents_tree/remove.rs:243 # validation refuses an extent whose logical end 
 src/extents_tree/remove.rs:337 # the entries are sorted by logical block right after the insert, and the two parts start at different blocks, so inserting the right part at `i` instead of `i + 1` leaves the same order
 src/extents_tree/remove.rs:395 # the high half is shifted past the 32 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
 src/extents_tree/remove.rs:536 # the high half is shifted past the 32 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does; `>>` here fails kills::collapsing_a_root_frees_the_child_it_points_at
+src/dir/bootstrap.rs:58 # `to_disk_bytes` writes only the first 8 bytes of the slice it is given, and `offset * 8` still ends inside the block, so the record lands at the same place
+src/dir/bootstrap.rs:74 # `S_IFDIR` and `0o755` share no bit, so `|` and `^` give the same mode
+src/dir/bootstrap.rs:167 # `to_disk_bytes` writes only the first 8 bytes of the slice it is given, and `offset * 8` still ends inside the block, so the record lands at the same place
+src/dir/bootstrap.rs:183 # `S_IFDIR` and `0o755` share no bit, so `|` and `^` give the same mode
 src/dir/insert.rs:126 # `offset * rec_len` holds the walk at offset 0 once the first record has no room, so the mutant can only hang, and a hang is all a test of it can see
+src/dir/mkdir.rs:50 # every error from create_directory_at_inner returns through with_metadata_transaction, whose snapshot restores the superblock, the group descriptors and the caches, so the used directory count this line restores is replaced by the snapshot whatever it writes
+src/dir/mkdir.rs:51 # every error from create_directory_at_inner returns through with_metadata_transaction, whose snapshot restores the superblock, the group descriptors and the caches, so the used directory count this line restores is replaced by the snapshot whatever it writes
+src/dir/mkdir.rs:106 # a lookup error other than NotFound comes from reading the parent's blocks, which insert_dir_entry_raw reads again and refuses with the same error; the error returns through with_metadata_transaction, whose snapshot restores the inode and the block taken in between, so the caller sees the same error and the same filesystem
+src/dir/mkdir.rs:167 # `to_disk_bytes` writes only the first 8 bytes of the slice it is given, and `offset * 8` still ends inside the block, so the record lands at the same place
+src/dir/mkdir.rs:310 # every error from create_directory_at_inner returns through with_metadata_transaction, whose snapshot restores the superblock, the group descriptors and the caches, so running or skipping the rollback leaves the same state; the rollback frees through bitmaps the allocation just loaded, so it cannot fail and replace the error
+src/dir/mkdir.rs:420 # `S_IFDIR` and `0o755` share no bit, so `|` and `^` give the same mode
 src/disknode/inode_flags.rs:34 # each inode flag is a distinct bit, so `^` composes the mask as `|` does; `&` here fails disknode::tests::inode_flag_groups_hold_their_on_disk_values
 src/disknode/inode_flags.rs:35 # each inode flag is a distinct bit, so `^` composes the mask as `|` does; `&` here fails disknode::tests::inode_flag_groups_hold_their_on_disk_values
 src/disknode/inode_flags.rs:36 # each inode flag is a distinct bit, so `^` composes the mask as `|` does; `&` here fails disknode::tests::inode_flag_groups_hold_their_on_disk_values
