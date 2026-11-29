@@ -3,6 +3,9 @@
 mod api;
 mod apply;
 mod inode;
+#[cfg(test)]
+#[cfg(not(miri))]
+mod kills;
 mod time;
 mod types;
 

@@ -317,3 +317,64 @@ fn populated_cache() -> (InodeCache, Jbd2Dev<MemoryDevice>, InodeNumber) {
     );
     (cache, device, number)
 }
+
+#[test]
+fn a_zeroed_record_may_end_the_table_block_but_not_pass_it() {
+    let (mut cache, mut device, _) = populated_cache();
+    let number = InodeNumber::new(2).unwrap();
+    let last = BLOCK_SIZE - DEFAULT_INODE_SIZE as usize;
+
+    cache
+        .initialize_zeroed(&mut device, number, AbsoluteBN::new(1), last)
+        .unwrap();
+    assert_eq!(cache.get(number).unwrap().offset_in_block, last);
+
+    let past = InodeNumber::new(3).unwrap();
+    assert!(
+        cache
+            .initialize_zeroed(&mut device, past, AbsoluteBN::new(1), last + 1)
+            .is_err()
+    );
+    assert!(cache.get(past).is_none());
+}
+
+#[test]
+fn a_full_cache_evicts_the_record_used_longest_ago() {
+    let (_, mut device, _) = populated_cache();
+    let mut cache = InodeCache::new(2, DEFAULT_INODE_SIZE as usize);
+    let [first, second, third] = [2, 3, 4].map(|number| InodeNumber::new(number).unwrap());
+    cache
+        .initialize_zeroed(&mut device, first, AbsoluteBN::new(1), 0)
+        .unwrap();
+    cache
+        .initialize_zeroed(
+            &mut device,
+            second,
+            AbsoluteBN::new(1),
+            DEFAULT_INODE_SIZE as usize,
+        )
+        .unwrap();
+    assert!(cache.get_mut(first).is_some());
+
+    cache
+        .initialize_zeroed(
+            &mut device,
+            third,
+            AbsoluteBN::new(1),
+            2 * DEFAULT_INODE_SIZE as usize,
+        )
+        .unwrap();
+
+    assert_eq!(cache.stats().total_entries, 2);
+    assert!(cache.get(first).is_some());
+    assert!(cache.get(second).is_none());
+    assert!(cache.get(third).is_some());
+}
+
+#[test]
+fn a_pending_load_and_a_reader_name_themselves_when_debug_printed() {
+    let (mut cache, _, number) = populated_cache();
+    let pending = cache.prepare_load(number);
+    assert!(alloc::format!("{pending:?}").starts_with("InodeLoadVersion"));
+    assert!(alloc::format!("{:?}", cache.reader()).starts_with("InodeCacheReader"));
+}
