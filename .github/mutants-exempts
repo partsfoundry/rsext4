@@ -258,4 +258,5 @@ src/config.rs:97 # each feature flag is a distinct bit, so `^` composes the defa
 src/tool.rs:13 # the first step of the loop mixes word 0 with itself and clears it, so the seed folded into word 0 here never reaches the result, whichever operator folds it
 src/tool.rs:14 # with four words, the six steps that `len + 2` runs leave the same words as the eight that `len * 2` runs, since the last two steps each mix in a word that is zero by then; `/` here fails tool::tests::the_word_identifier_is_the_same_on_every_call
 src/tool.rs:30 # the first step of the loop mixes byte 0 with itself and clears it, so the seed folded into byte 0 here never reaches the result, whichever operator folds it
+src/tool.rs:64 # `%=` turns a multiple of the base into 0, which is a multiple of every base, so the loop never ends for any number the base divides; a number it does not divide never enters the loop, so the mutant can only hang, and a hang is all a test of it can see
 src/loopfile.rs:106 # with `&&` an empty path or a lone slash falls through to the walk, which finds no component and returns the root inode it read, the same result the early return gives

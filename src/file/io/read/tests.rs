@@ -21,7 +21,7 @@ use crate::{
 struct MemoryDevice {
     bytes: Vec<u8>,
     sector_bytes: usize,
-    read_lengths: Rc<RefCell<Vec<usize>>>,
+    bytes_per_read: Rc<RefCell<Vec<usize>>>,
 }
 
 impl BlockIo for MemoryDevice {
@@ -41,7 +41,7 @@ impl BlockIo for MemoryDevice {
                 .get(start..start + buffer.len())
                 .ok_or_else(Ext4Error::io)?,
         );
-        self.read_lengths.borrow_mut().push(buffer.len());
+        self.bytes_per_read.borrow_mut().push(buffer.len());
         Ok(())
     }
 
@@ -80,11 +80,11 @@ fn mounted() -> (Device, Ext4FileSystem, Rc<RefCell<Vec<usize>>>) {
 
 /// A 64 MiB filesystem with blocks of `block_size` bytes.
 fn mounted_with_block_size(block_size: usize) -> (Device, Ext4FileSystem, Rc<RefCell<Vec<usize>>>) {
-    let read_lengths = Rc::new(RefCell::new(Vec::new()));
+    let bytes_per_read = Rc::new(RefCell::new(Vec::new()));
     let device = MemoryDevice {
         bytes: vec![0; 64 * 1024 * 1024],
         sector_bytes: block_size,
-        read_lengths: Rc::clone(&read_lengths),
+        bytes_per_read: Rc::clone(&bytes_per_read),
     };
     let mut journal = Jbd2Dev::initial_jbd2dev(0, device, true);
     journal
@@ -99,7 +99,7 @@ fn mounted_with_block_size(block_size: usize) -> (Device, Ext4FileSystem, Rc<Ref
     )
     .expect("mkfs");
     let filesystem = Ext4FileSystem::mount(&mut journal).expect("mount");
-    (journal, filesystem, read_lengths)
+    (journal, filesystem, bytes_per_read)
 }
 
 fn number(fs: &mut Ext4FileSystem, dev: &mut Device, path: &str) -> InodeNumber {
@@ -150,18 +150,18 @@ fn a_read_ending_one_byte_before_a_block_end_stops_in_that_block() {
 
 #[test]
 fn a_read_of_a_contiguous_run_takes_it_from_the_device_in_one_read() {
-    let (mut dev, mut fs, read_lengths) = mounted();
+    let (mut dev, mut fs, bytes_per_read) = mounted();
     let data = numbered_blocks(4);
     let file = file_with(&mut dev, &mut fs, &data);
-    read_lengths.borrow_mut().clear();
+    bytes_per_read.borrow_mut().clear();
     let mut buffer = vec![0; 4 * BLOCK_SIZE];
     let read = read_inode_data_into(&mut dev, &mut fs, file, 0, &mut buffer).expect("read");
     assert_eq!(read, 4 * BLOCK_SIZE);
     assert_eq!(buffer, data);
     assert!(
-        read_lengths.borrow().contains(&(4 * BLOCK_SIZE)),
+        bytes_per_read.borrow().contains(&(4 * BLOCK_SIZE)),
         "reads were {:?}",
-        read_lengths.borrow()
+        bytes_per_read.borrow()
     );
 }
 
@@ -238,24 +238,21 @@ fn a_read_of_a_symlink_past_its_start_returns_the_rest_of_its_target() {
 #[test]
 fn a_read_of_a_long_contiguous_run_takes_at_most_one_mebibyte_per_device_read() {
     let block_size = 1024;
-    let (mut dev, mut fs, read_lengths) = mounted_with_block_size(block_size);
+    let (mut dev, mut fs, bytes_per_read) = mounted_with_block_size(block_size);
     let data: Vec<u8> = (0..2 * MAX_RUN_IO_BYTES)
         .map(|index| (index / block_size) as u8)
         .collect();
     let file = file_with(&mut dev, &mut fs, &data);
-    read_lengths.borrow_mut().clear();
+    bytes_per_read.borrow_mut().clear();
     let mut buffer = vec![0; data.len()];
     let read = read_inode_data_into(&mut dev, &mut fs, file, 0, &mut buffer).expect("read");
     assert_eq!(read, data.len());
     assert!(buffer == data);
-    let lengths = read_lengths.borrow();
+    let reads = bytes_per_read.borrow();
+    assert!(reads.contains(&MAX_RUN_IO_BYTES), "reads were {reads:?}");
     assert!(
-        lengths.contains(&MAX_RUN_IO_BYTES),
-        "reads were {lengths:?}"
-    );
-    assert!(
-        lengths.iter().all(|&length| length <= MAX_RUN_IO_BYTES),
-        "reads were {lengths:?}"
+        reads.iter().all(|&bytes| bytes <= MAX_RUN_IO_BYTES),
+        "reads were {reads:?}"
     );
 }
 
