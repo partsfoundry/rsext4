@@ -35,7 +35,9 @@ pub fn preallocate_inode<B: BlockIo>(
     let block_size = fs.block_size() as u64;
     let start_lbn = offset / block_size;
     let end_lbn = end.div_ceil(block_size);
-    if end_lbn > u64::from(u32::MAX) + 1 {
+    // An extent ends at or below block 2^32 - 1, so the last logical block a
+    // reservation can map is 2^32 - 2.
+    if end_lbn > u64::from(u32::MAX) {
         return Err(Ext4Error::file_too_large());
     }
 
@@ -255,3 +257,7 @@ fn alloc_contiguous_run_best_effort<B: BlockIo>(
         }
     }
 }
+
+#[cfg(test)]
+#[cfg(not(miri))]
+mod tests;
