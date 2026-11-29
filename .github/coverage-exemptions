@@ -5,7 +5,6 @@
 # Upstream code under the floor, exempt at its measured figure until tests reach it; the fork has
 # not changed it but for the Miri gate where noted.
 src/blockdev/journal/credits.rs # 82%, upstream code, unchanged
-src/blockdev/journal/detached.rs # 84%, upstream code, unchanged but for the Miri gate
 src/blockdev/journal/handles.rs # 75%, upstream code, unchanged
 src/ext4/owned/directory_read/mod.rs # 52%, upstream code, unchanged
 src/ext4/owned/inode_writeback.rs # 77%, upstream code, unchanged
