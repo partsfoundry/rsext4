@@ -344,3 +344,7 @@ pub(super) fn push_overlapping_extent(
     output.push(mapping);
     Ok(())
 }
+
+#[cfg(test)]
+#[cfg(not(miri))]
+mod tests;

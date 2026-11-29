@@ -35,7 +35,9 @@ pub fn build_file_block_mapping_with_inode_num<B: BlockIo>(
 
             let is_contiguous = pblk == prev_pblk.saturating_add(1);
 
-            if is_contiguous {
+            // An initialized extent maps at most EXT_INIT_MAX_LEN blocks; a
+            // longer length reads back as an unwritten extent.
+            if is_contiguous && run_len < u32::from(Ext4Extent::EXT_INIT_MAX_LEN) {
                 run_len = run_len.saturating_add(1);
             } else {
                 // Finish the current physical run and emit one extent.
@@ -67,3 +69,7 @@ pub fn build_file_block_mapping_with_inode_num<B: BlockIo>(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[cfg(not(miri))]
+mod tests;

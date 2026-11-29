@@ -1029,3 +1029,87 @@ fn growth_extends_partial_groups_without_reserved_descriptors() {
         std::fs::remove_dir_all(directory).unwrap();
     }
 }
+
+/// Growth reports a committed batch once a GiB has been added since the last
+/// report, and always reports the final batch. Groups of 1,024 blocks of
+/// 4 KiB make each full batch of 256 groups exactly one GiB. The image starts
+/// half way through a group, so the first batch only fills that group and adds
+/// too little to report.
+#[test]
+fn growth_reports_each_committed_gibibyte_and_the_final_batch() {
+    const MEBIBYTE: u64 = 1024 * 1024;
+    const GIBIBYTE: u64 = 1024 * MEBIBYTE;
+    let directory =
+        std::env::temp_dir().join(format!("rsext4-growth-progress-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("progress.img");
+    let original_bytes = 602 * MEBIBYTE;
+    let filled_bytes = 604 * MEBIBYTE;
+    let target = original_bytes + 2 * GIBIBYTE + 100 * MEBIBYTE;
+    File::create(&path)
+        .unwrap()
+        .set_len(original_bytes)
+        .unwrap();
+    let resize_blocks = (target / 4096).to_string();
+    command(
+        "mkfs.ext4",
+        &[
+            "-q",
+            "-F",
+            "-b",
+            "4096",
+            "-g",
+            "1024",
+            "-i",
+            "65536",
+            "-J",
+            "size=4",
+            "-E",
+            &format!("lazy_itable_init=1,lazy_journal_init=1,resize={resize_blocks}"),
+            path.to_str().unwrap(),
+        ],
+    );
+    File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(target)
+        .unwrap();
+    let progress = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let image = Image(
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap(),
+    );
+    let services = MountServices::new(GrowthClock, (), GrowthObserver(progress.clone()));
+    let session = Ext4Session::new(image, services, MountOptions::read_write()).unwrap();
+    let mut mount = session
+        .grow_to_current_capacity()
+        .unwrap()
+        .publish()
+        .unwrap();
+    mount.unmount().unwrap();
+    drop(mount);
+    assert_eq!(
+        *progress.borrow(),
+        vec![
+            GrowthEvent::Started {
+                current_bytes: original_bytes,
+                target_bytes: target,
+            },
+            GrowthEvent::Committed {
+                current_bytes: filled_bytes + GIBIBYTE,
+            },
+            GrowthEvent::Committed {
+                current_bytes: filled_bytes + 2 * GIBIBYTE,
+            },
+            GrowthEvent::Committed {
+                current_bytes: target,
+            },
+        ]
+    );
+    command("e2fsck", &["-fn", path.to_str().unwrap()]);
+    std::fs::remove_dir_all(directory).unwrap();
+}

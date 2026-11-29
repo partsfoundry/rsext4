@@ -965,6 +965,8 @@ mod tests {
         loopfile::{resolve_inode_block, resolve_inode_blocks},
     };
 
+    mod kills;
+
     struct MemBlockDevice {
         bytes: alloc::vec::Vec<u8>,
         block_count: u64,

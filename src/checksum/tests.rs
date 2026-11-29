@@ -378,3 +378,22 @@ fn dx_checksum_rejects_blocks_too_short_for_a_count_and_limit() {
     let nine = [0u8; 9];
     assert_eq!(verify_ext4_dx_checksum(&sb, 1, 1, &nine), Some(false));
 }
+
+#[test]
+fn a_base_size_record_verifies_against_the_low_half_of_its_checksum() {
+    let sb = metadata_csum_superblock();
+    let inode_num = InodeNumber::new(42).unwrap();
+    let mut inode = sample_inode();
+    let mut raw = [0u8; Ext4Inode::GOOD_OLD_INODE_SIZE as usize];
+    ext4_update_raw_inode_checksum(&sb, inode_num, &mut inode, &mut raw).unwrap();
+
+    verify_raw_inode_checksum(&sb, inode_num, &inode, &raw).unwrap();
+
+    inode.l_i_checksum_lo ^= 1;
+    assert_eq!(
+        verify_raw_inode_checksum(&sb, inode_num, &inode, &raw)
+            .unwrap_err()
+            .kind(),
+        Ext4ErrorKind::ChecksumMismatch
+    );
+}
