@@ -482,3 +482,4 @@ mod kills;
 mod queue_state;
 mod recovery;
 mod revoke;
+mod sync_kills;
