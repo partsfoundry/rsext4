@@ -187,6 +187,23 @@ fn device_numbers_are_stored_only_in_device_inodes() {
 }
 
 #[test]
+fn a_device_number_of_256_or_more_takes_the_modern_encoding() {
+    let boundary = DeviceNumber::new(255, 255).unwrap();
+    let mut inode = with_mode(Ext4Inode::S_IFCHR);
+    inode.set_device_number(boundary).unwrap();
+    assert_eq!(inode.i_block[0], 0xffff);
+    assert_eq!(inode.device_number().unwrap(), Some(boundary));
+
+    for (major, minor) in [(256, 0), (0, 256)] {
+        let device = DeviceNumber::new(major, minor).unwrap();
+        let mut inode = with_mode(Ext4Inode::S_IFCHR);
+        inode.set_device_number(device).unwrap();
+        assert_eq!(inode.i_block[0], 0);
+        assert_eq!(inode.device_number().unwrap(), Some(device));
+    }
+}
+
+#[test]
 fn executable_means_any_execute_bit() {
     for bit in [Ext4Inode::S_IXUSR, Ext4Inode::S_IXGRP, Ext4Inode::S_IXOTH] {
         assert!(with_mode(Ext4Inode::S_IFREG | bit).is_executable());
