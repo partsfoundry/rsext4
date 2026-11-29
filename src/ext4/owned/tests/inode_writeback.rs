@@ -198,3 +198,64 @@ pub(super) fn observe_read() -> Ext4Result<()> {
         Ok(())
     }
 }
+
+#[test]
+fn a_prepared_inode_table_read_describes_its_blocks() {
+    let (mut mount, number) = background_mount();
+    update_owner(&mut mount, number, 41);
+    let prepared = mount.prepare_inode_table_read().unwrap().unwrap();
+    let text = alloc::format!("{prepared:?}");
+    assert!(
+        text.starts_with("PreparedInodeTableRead { version: "),
+        "got {text}"
+    );
+    assert!(text.contains("blocks: ["), "got {text}");
+}
+
+#[test]
+fn only_a_missing_read_endpoint_skips_the_inode_table_read() {
+    let (mut mount, number) = background_mount();
+    update_owner(&mut mount, number, 41);
+    let failure = super::directory_read::ForkFailure::new(Ext4Error::new(
+        Ext4ErrorKind::UnsupportedCapability,
+    ));
+    assert!(matches!(mount.prepare_inode_table_read(), Ok(None)));
+    drop(failure);
+    let failure = super::directory_read::ForkFailure::new(Ext4Error::io());
+    assert_eq!(
+        mount.prepare_inode_table_read().err(),
+        Some(Ext4Error::io())
+    );
+    drop(failure);
+}
+
+#[test]
+fn a_sector_size_that_does_not_divide_the_block_refuses_the_inode_table_read() {
+    let (mut mount, number) = background_mount();
+    update_owner(&mut mount, number, 41);
+    let geometry = GeometryOverride::new(3, (64 * 1024 * 1024) / 3);
+    assert_eq!(
+        mount.prepare_inode_table_read().err(),
+        Some(Ext4Error::invalid_input().with_operation("inode_table:read_geometry"))
+    );
+    drop(geometry);
+}
+
+#[test]
+fn an_inode_table_read_reaches_exactly_to_the_device_end() {
+    let (mut mount, number) = background_mount();
+    update_owner(&mut mount, number, 41);
+    let (block, _) = mount.filesystem.inode_table_location(number).unwrap();
+    let end = (block.raw() + 1) * SECTORS_PER_BLOCK;
+    let prepared = mount.prepare_inode_table_read().unwrap().unwrap();
+    let geometry = GeometryOverride::new(512, end);
+    assert!(prepared.execute().is_ok());
+    drop(geometry);
+    let prepared = mount.prepare_inode_table_read().unwrap().unwrap();
+    let geometry = GeometryOverride::new(512, end - 1);
+    assert_eq!(
+        prepared.execute().err(),
+        Some(Ext4Error::invalid_input().with_operation("inode_table:read_bounds"))
+    );
+    drop(geometry);
+}

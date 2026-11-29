@@ -240,3 +240,49 @@ pub(super) fn observe_read() -> Ext4Result<()> {
         Ok(())
     }
 }
+
+#[test]
+fn a_sector_size_that_does_not_divide_the_block_refuses_the_file_read() {
+    let (mut mount, number) = cold_file(b"hello");
+    let geometry = GeometryOverride::new(3, (64 * 1024 * 1024) / 3);
+    assert_eq!(
+        mount.prepare_inode_read(number, 0, 5).err(),
+        Some(Ext4Error::invalid_input().with_operation("inode:read_geometry"))
+    );
+    drop(geometry);
+}
+
+#[test]
+fn a_file_block_at_the_device_end_reads_and_one_past_it_is_refused() {
+    let expected = alloc::vec![0x65; 4096];
+    let (mut mount, number) = cold_file(&expected);
+    let end = last_data_sector_end(&mut mount, number);
+    let geometry = GeometryOverride::new(512, end);
+    let prepared = prepare(&mut mount, number, expected.len());
+    drop(geometry);
+    let completed = prepared.execute(&mut Visible(&mut mount));
+    assert_completed(&mut mount, &completed, &expected);
+
+    // One sector short leaves the block outside the whole blocks the device
+    // holds, which the extent bounds check refuses first.
+    let (mut mount, number) = cold_file(&expected);
+    let geometry = GeometryOverride::new(512, end - 1);
+    let prepared = prepare(&mut mount, number, expected.len());
+    drop(geometry);
+    let completed = prepared.execute(&mut Visible(&mut mount));
+    assert_eq!(
+        mount
+            .finish_inode_read(&completed, expected.len())
+            .err()
+            .map(|error| error.kind()),
+        Some(Ext4ErrorKind::Corrupted)
+    );
+}
+
+/// Returns the sector just past the one data block of a single-block file.
+fn last_data_sector_end(mount: &mut TestMount, number: InodeNumber) -> u64 {
+    let mapping = mount
+        .inode_extents(number, 0, 4096, FileExtentTarget::Data, 1)
+        .unwrap();
+    (mapping.extents[0].physical_start / 4096 + 1) * SECTORS_PER_BLOCK
+}
