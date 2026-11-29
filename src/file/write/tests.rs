@@ -177,6 +177,9 @@ fn an_aligned_overwrite_of_several_blocks_goes_straight_to_the_device() {
     assert_eq!(mounted.contents(), wanted);
 }
 
+// Without the multilevel cache, the data cache writes each block through to the device, so
+// only the cached configuration keeps an unaligned overwrite off the device.
+#[cfg(feature = "USE_MULTILEVEL_CACHE")]
 #[test]
 fn an_overwrite_that_starts_inside_a_block_stays_in_the_data_cache() {
     let mut mounted = written(4);
