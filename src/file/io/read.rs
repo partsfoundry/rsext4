@@ -356,3 +356,7 @@ fn append_zero_block(buffer: &mut Vec<u8>, block_bytes: usize) -> Ext4Result<()>
     buffer.resize(new_len, 0);
     Ok(())
 }
+
+#[cfg(test)]
+#[cfg(not(miri))]
+mod tests;

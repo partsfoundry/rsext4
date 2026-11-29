@@ -127,3 +127,20 @@ fn flushing_one_dirty_block_as_data_or_metadata_leaves_it_clean() {
     assert!(!cache.get(AbsoluteBN::new(11)).unwrap().dirty);
     assert_eq!(cache.stats().dirty_entries, 0);
 }
+
+#[test]
+fn a_touched_block_outlives_a_block_loaded_after_it() {
+    let mut cache = DataBlockCache::new(2, BLOCK_SIZE);
+    let mut device = device();
+    cache.get_or_load(&mut device, AbsoluteBN::new(10)).unwrap();
+    cache.get_or_load(&mut device, AbsoluteBN::new(11)).unwrap();
+    assert!(cache.get_mut(AbsoluteBN::new(10)).is_some());
+
+    // The cache is full, so loading a third block evicts the one used least
+    // recently, which the access to the first block has made the second.
+    cache.get_or_load(&mut device, AbsoluteBN::new(12)).unwrap();
+
+    assert!(cache.get(AbsoluteBN::new(10)).is_some());
+    assert!(cache.get(AbsoluteBN::new(11)).is_none());
+    assert!(cache.get(AbsoluteBN::new(12)).is_some());
+}
