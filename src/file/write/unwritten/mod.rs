@@ -64,3 +64,7 @@ pub(super) fn write_inode_data_through_unwritten<B: BlockIo>(
         .execute_serialized(device, fs, write)
         .finish(device, fs, write.end)
 }
+
+#[cfg(test)]
+#[cfg(not(miri))]
+mod tests;

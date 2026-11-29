@@ -362,3 +362,33 @@ pub(super) fn observe_read() -> Ext4Result<()> {
             .map_or(Ok(()), Err)
     })
 }
+
+#[test]
+fn checkpoint_progress_on_an_external_leaf_still_asks_for_progress() {
+    let (mut mount, number) = shared_file();
+    for block in [0u64, 2, 4, 6, 8, 10] {
+        mount
+            .write_inode(number, block * 4096, &[0x31; 4096])
+            .unwrap();
+    }
+    let prepared = mount
+        .prepare_inode_write(number, 4096, b"leaf")
+        .unwrap()
+        .unwrap();
+    let batch = mount.prepare_writeback_progress_for_checkpoint().unwrap();
+    let mut completed = prepared.execute();
+    let error = mount.finish_inode_write(&mut completed).unwrap_err();
+    assert!(error.requires_journal_progress(), "{error:?}");
+    assert!(completed.needs_publication());
+    let mut receipt = batch.execute();
+    mount.finish_sync(&mut receipt).unwrap();
+    let mut checkpoint = mount.prepare_writeback_checkpoint().unwrap().execute();
+    mount.finish_sync(&mut checkpoint).unwrap();
+    mount.finish_inode_write(&mut completed).unwrap();
+    let mut expected = alloc::vec![0; 11 * 4096];
+    for block in [0usize, 2, 4, 6, 8, 10] {
+        expected[block * 4096..(block + 1) * 4096].fill(0x31);
+    }
+    expected[4096..4100].copy_from_slice(b"leaf");
+    assert_contents(&mut mount, number, &expected);
+}
