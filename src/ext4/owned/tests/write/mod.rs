@@ -6,6 +6,7 @@ use super::*;
 
 mod coherence;
 mod metadata;
+mod offsets;
 mod persistence;
 
 std::thread_local! {

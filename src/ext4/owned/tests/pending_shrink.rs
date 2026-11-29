@@ -157,6 +157,26 @@ fn assert_growth_reads_zero_past_the_size(growth: Growth, name: Name) {
     }
 }
 
+#[test]
+fn detached_write_that_ends_at_the_size_leaves_the_shrink_pending() {
+    let (mut mount, number, _, first) = failed_tail_zeroing();
+    let patch = alloc::vec![0x77; KEPT - 10];
+    let mut completed = mount
+        .prepare_inode_write(number, 10, &patch)
+        .unwrap()
+        .unwrap()
+        .execute();
+    mount.finish_inode_write(&mut completed).unwrap();
+    // Only a write that grows the file over the bytes the shrink left must
+    // finish the shrink first.
+    assert!(mount.filesystem.pending_shrinks.contains(&number));
+    let mut expected = first[..KEPT].to_vec();
+    expected[10..].copy_from_slice(&patch);
+    let mut output = alloc::vec![0xa5; KEPT];
+    assert_eq!(mount.read_inode(number, 0, &mut output).unwrap(), KEPT);
+    assert_eq!(output, expected);
+}
+
 /// Shrinks the fragmented shared-device file to `KEPT` bytes on the restart
 /// path and fails the write that zeroes its EOF tail after the first commit,
 /// then installs a journal large enough for what follows. Returns the mount,
