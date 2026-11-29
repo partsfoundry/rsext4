@@ -417,6 +417,8 @@ mod tests {
     use alloc::vec::Vec;
     use core::cell::Cell;
 
+    mod kills;
+
     use super::*;
     use crate::{
         config::BLOCK_SIZE,
