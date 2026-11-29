@@ -144,3 +144,12 @@ src/entries/dir_entry.rs:65 # the masked low field covers bits 2 to 15 and the s
 src/entries/dir_entry.rs:81 # the masked low field covers bits 2 to 15 and the shifted two bits sit at 0 and 1 of the field, so the halves never share a set bit and `^` composes them as `|` does
 src/entries/iterator.rs:73 # at an offset equal to the length the remaining slice is empty and fails the next length check, which returns None as the loop ending does
 src/bitmap/bitmap_utils.rs:23 # `remaining_bits` is a u8, so `>= 0` always holds; with no remaining bits the mask `(1 << 0) - 1` is zero and the partial byte adds nothing, so `>` and `>=` count the same; the `<` and `&&` mutants on this line fail bitmap::bitmap_utils::tests::counting_past_the_end_of_the_data_stops_at_the_data
+src/config.rs:88 # each feature flag is a distinct bit, so `^` composes the default mask as `|` does
+src/config.rs:91 # each feature flag is a distinct bit, so `^` composes the default mask as `|` does
+src/config.rs:92 # each feature flag is a distinct bit, so `^` composes the default mask as `|` does
+src/config.rs:96 # each feature flag is a distinct bit, so `^` composes the default mask as `|` does
+src/config.rs:97 # each feature flag is a distinct bit, so `^` composes the default mask as `|` does
+src/tool.rs:13 # the first step of the loop mixes word 0 with itself and clears it, so the seed folded into word 0 here never reaches the result, whichever operator folds it
+src/tool.rs:14 # with four words, the six steps that `len + 2` runs leave the same words as the eight that `len * 2` runs, since the last two steps each mix in a word that is zero by then; `/` here fails tool::tests::the_word_identifier_is_the_same_on_every_call
+src/tool.rs:30 # the first step of the loop mixes byte 0 with itself and clears it, so the seed folded into byte 0 here never reaches the result, whichever operator folds it
+src/loopfile.rs:106 # with `&&` an empty path or a lone slash falls through to the walk, which finds no component and returns the root inode it read, the same result the early return gives
