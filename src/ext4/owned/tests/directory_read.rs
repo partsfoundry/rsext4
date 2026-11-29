@@ -403,6 +403,10 @@ impl Drop for FailRead {
     }
 }
 
+pub(super) fn reads() -> usize {
+    READS.get()
+}
+
 pub(super) fn observe_read() -> Ext4Result<()> {
     READS.set(READS.get() + 1);
     if FAIL_READ.get() {
@@ -430,4 +434,30 @@ impl Drop for ForkFailure {
 
 pub(super) fn check_fork() -> Ext4Result<()> {
     FORK_ERROR.get().map_or(Ok(()), Err)
+}
+
+#[test]
+fn lookup_preparation_phases_describe_themselves() {
+    let (mut mount, _) = cold_directory();
+    let parent = mount.root_inode();
+    let lookup = mount.prepare_directory_lookup(parent).unwrap();
+    assert!(
+        alloc::format!("{lookup:?}").starts_with("Lookup(PreparedDirectoryLookup { snapshot: "),
+        "got {lookup:?}"
+    );
+    mount
+        .filesystem
+        .inodetable_cache
+        .evict(&mut mount.device, parent)
+        .unwrap();
+    let cold_parent = mount.prepare_directory_lookup(parent).unwrap();
+    assert!(
+        alloc::format!("{cold_parent:?}").starts_with("Parent("),
+        "got {cold_parent:?}"
+    );
+    drop(cold_parent);
+    let failure = ForkFailure::new(Ext4Error::new(Ext4ErrorKind::UnsupportedCapability));
+    let serialized = mount.prepare_directory_lookup(parent).unwrap();
+    drop(failure);
+    assert_eq!(alloc::format!("{serialized:?}"), "Serialized");
 }

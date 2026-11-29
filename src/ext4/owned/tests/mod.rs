@@ -7,11 +7,14 @@ use std::sync::Mutex;
 use super::*;
 use crate::{DeviceCapabilities, DeviceGeometry, ForkBlockIo, NoopObserver, SectorId};
 
+mod directory;
 mod directory_read;
 mod inode_load;
 #[cfg(feature = "USE_MULTILEVEL_CACHE")]
 mod inode_writeback;
+mod kills;
 mod metadata;
+mod mmp;
 mod pending_shrink;
 mod read;
 mod shutdown;
