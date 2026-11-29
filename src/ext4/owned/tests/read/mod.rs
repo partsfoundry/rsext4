@@ -6,6 +6,7 @@ use super::*;
 use crate::extents_tree::{ExtentNode, ExtentTree};
 
 mod coherence;
+mod kills;
 
 std::thread_local! {
     static READS: Cell<usize> = const { Cell::new(0) };
