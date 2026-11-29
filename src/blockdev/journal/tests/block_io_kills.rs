@@ -179,3 +179,15 @@ fn a_journaled_bulk_read_leaves_the_tail_of_an_oversized_buffer_alone() {
     assert!(output[..BLOCK_SIZE].iter().all(|byte| *byte == 0x11));
     assert!(output[BLOCK_SIZE..].iter().all(|byte| *byte == 0xee));
 }
+
+#[test]
+fn forgetting_detached_metadata_with_the_journal_off_records_no_revoke() {
+    let mut dev = journaled();
+    dev.set_journal_use(false)
+        .expect("switch the idle journal off");
+
+    dev.forget_detached_metadata(SECOND)
+        .expect("forget detached metadata without a journal");
+
+    assert!(revoked_blocks(&dev).is_empty());
+}

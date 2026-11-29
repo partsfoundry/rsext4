@@ -539,6 +539,8 @@ mod tests {
 
     use super::*;
 
+    mod kills;
+
     const SECTOR_SIZE: usize = 512;
 
     struct StrictSectorDevice {
