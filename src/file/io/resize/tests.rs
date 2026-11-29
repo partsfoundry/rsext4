@@ -542,3 +542,30 @@ fn a_block_at_the_end_of_a_group_counts_that_group_alone() {
     m.truncate(file, 0).expect("shrink");
     assert_eq!(m.mapped(file), []);
 }
+
+#[test]
+fn a_write_that_grows_a_file_finishes_its_pending_shrink_first() {
+    let mut m = mount();
+    let file = m.file("/file", false);
+    m.write(file, 0, 0);
+    m.write(file, 1, 0);
+    m.fs.datablock_cache
+        .use_shared_device_cache(&mut m.dev)
+        .expect("shared cache");
+    let tail = m.physical(file, 0);
+    m.fail_write.set(Some(tail));
+    assert_eq!(m.truncate(file, 500).unwrap_err().kind(), Ext4ErrorKind::Io);
+    assert!(m.pending(file));
+    let end = BLOCK as u64 + 11;
+    crate::file::write_inode_data(&mut m.dev, &mut m.fs, file, end - 1, &[7]).expect("write");
+    assert!(!m.pending(file));
+    assert_eq!(m.size(file), end);
+    let mut contents = alloc::vec![0xaa; end as usize];
+    let read = crate::file::read_inode_data_into(&mut m.dev, &mut m.fs, file, 0, &mut contents)
+        .expect("read");
+    assert_eq!(read, contents.len());
+    let mut wanted = alloc::vec![0; end as usize];
+    wanted[..500].fill(0x5a);
+    wanted[end as usize - 1] = 7;
+    assert!(contents == wanted);
+}
