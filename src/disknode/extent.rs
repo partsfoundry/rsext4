@@ -164,4 +164,17 @@ mod tests {
         let unwritten = Ext4Extent::new_unwritten(0, 1, 1).expect("valid unwritten extent");
         assert!(unwritten.is_unwritten());
     }
+
+    #[test]
+    fn an_extent_of_length_zero_is_empty() {
+        assert!(Ext4Extent::new(0, 1, 0).is_empty());
+        assert!(!Ext4Extent::new(0, 1, 1).is_empty());
+    }
+
+    #[test]
+    fn an_unwritten_extent_is_not_initialized() {
+        let unwritten = Ext4Extent::new_unwritten(0, 1, 1).expect("valid unwritten extent");
+        assert!(!unwritten.is_initialized());
+        assert!(Ext4Extent::new(0, 1, 1).is_initialized());
+    }
 }
