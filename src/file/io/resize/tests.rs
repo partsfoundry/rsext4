@@ -520,3 +520,25 @@ fn a_restarted_legacy_recovery_keeps_a_size_past_four_gibibytes() {
     assert_eq!(m.mapped(file), []);
     assert_eq!(m.size(file), size);
 }
+
+#[test]
+fn a_block_at_the_end_of_a_group_counts_that_group_alone() {
+    let mut m = mount();
+    let file = m.file("/file", false);
+    // Group 0 is full and group 1 keeps only its last block, so logical 0
+    // lands on the last block of group 1.
+    for group in 0..2 {
+        let free = m.fs.group_descs[group].free_blocks_count();
+        let keep = if group == 1 { 1 } else { 0 };
+        m.fs.alloc_blocks(&mut m.dev, free - keep)
+            .expect("fill the group");
+    }
+    m.write(file, 0, 0);
+    assert_eq!(m.physical(file, 0), 2 * 8192);
+    m.write(file, 1, 2);
+    // Removing one group's blocks takes four credits, and two groups do not
+    // fit, so each block goes in its own step.
+    m.install_journal(FIVE_CREDIT_JOURNAL, 5);
+    m.truncate(file, 0).expect("shrink");
+    assert_eq!(m.mapped(file), []);
+}

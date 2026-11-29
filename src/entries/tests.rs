@@ -178,3 +178,14 @@ fn a_name_of_the_longest_length_the_format_stores_parses() {
     let info = Ext4DirEntryInfo::parse_from_bytes(&bytes).unwrap();
     assert_eq!(info.name, &name[..]);
 }
+
+#[test]
+fn the_iterator_moves_past_each_record_it_reads() {
+    let mut block = entry(2, 12, b"abcd", 24);
+    block[12..].copy_from_slice(&entry(3, 12, b"efgh", 12));
+    let found: Vec<(u32, usize)> = DirEntryIterator::new(&block)
+        .take(3)
+        .map(|(info, offset)| (info.inode, offset))
+        .collect();
+    assert_eq!(found, [(2, 0), (3, 12)]);
+}

@@ -271,4 +271,13 @@ mod tests {
 
         sb.check_features(false).unwrap();
     }
+
+    #[test]
+    fn the_highest_known_default_directory_hash_is_accepted() {
+        let sb = Ext4Superblock {
+            s_def_hash_version: MAX_DEFAULT_DIRECTORY_HASH_VERSION,
+            ..Default::default()
+        };
+        sb.check_features(true).unwrap();
+    }
 }

@@ -6,6 +6,9 @@ use crate::{blockdev::*, bmalloc::AbsoluteBN, disknode::*, endian::*, error::*, 
 
 mod convert;
 mod insert;
+#[cfg(test)]
+#[cfg(not(miri))]
+mod kills;
 mod node;
 mod parse;
 mod remove;
