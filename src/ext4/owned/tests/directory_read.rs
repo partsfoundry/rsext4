@@ -412,10 +412,11 @@ pub(super) fn observe_read() -> Ext4Result<()> {
     }
 }
 
-struct ForkFailure;
+/// Makes this thread's memory devices refuse to fork until dropped.
+pub(super) struct ForkFailure;
 
 impl ForkFailure {
-    fn new(error: Ext4Error) -> Self {
+    pub(super) fn new(error: Ext4Error) -> Self {
         assert!(FORK_ERROR.replace(Some(error)).is_none());
         Self
     }

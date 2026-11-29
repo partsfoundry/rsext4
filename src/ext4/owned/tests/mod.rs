@@ -14,6 +14,7 @@ mod inode_writeback;
 mod metadata;
 mod pending_shrink;
 mod read;
+mod shutdown;
 mod write;
 
 type TestMount = Ext4<MemoryDevice, MountedServices<(), NoopObserver>>;
@@ -93,7 +94,9 @@ impl BlockIo for MemoryDevice {
     }
 
     fn geometry(&self) -> DeviceGeometry {
-        DeviceGeometry::new(512, (64 * 1024 * 1024) / 512)
+        GEOMETRY
+            .get()
+            .unwrap_or_else(|| DeviceGeometry::new(512, (64 * 1024 * 1024) / 512))
     }
 
     fn capabilities(&self) -> DeviceCapabilities {
@@ -119,6 +122,32 @@ impl ForkBlockIo for MemoryDevice {
         Ok(self.clone())
     }
 }
+
+std::thread_local! {
+    static GEOMETRY: core::cell::Cell<Option<DeviceGeometry>> =
+        const { core::cell::Cell::new(None) };
+}
+
+/// Makes this thread's memory devices report another geometry until dropped,
+/// so an endpoint forked meanwhile sees odd sectors or a short device.
+struct GeometryOverride;
+
+impl GeometryOverride {
+    fn new(logical_block_size: u32, block_count: u64) -> Self {
+        let geometry = DeviceGeometry::new(logical_block_size, block_count);
+        assert!(GEOMETRY.replace(Some(geometry)).is_none());
+        Self
+    }
+}
+
+impl Drop for GeometryOverride {
+    fn drop(&mut self) {
+        GEOMETRY.set(None);
+    }
+}
+
+/// Sectors of 512 bytes in each 4096-byte filesystem block of the fixture.
+const SECTORS_PER_BLOCK: u64 = 8;
 
 struct TestClock;
 
