@@ -266,7 +266,11 @@ fn a_read_of_a_file_mapped_by_block_pointers_takes_each_block_and_zeroes_its_hol
         inode.i_block = [0; 15];
     })
     .expect("block pointer inode");
-    let data = numbered_blocks(4);
+    // The bytes differ inside each block, so a read that starts at the wrong
+    // place in a block returns the wrong bytes.
+    let data: Vec<u8> = (0..4 * BLOCK_SIZE)
+        .map(|index| (index % 251) as u8)
+        .collect();
     write_file(&mut dev, &mut fs, "/f", 0, &data[..BLOCK_SIZE]).expect("write");
     write_file(&mut dev, &mut fs, "/f", 2 * BLOCK, &data[2 * BLOCK_SIZE..]).expect("write");
     let mut wanted = data.clone();
@@ -331,5 +335,30 @@ fn a_symlink_whose_sixty_byte_target_is_kept_in_a_data_block_names_that_target()
     assert_eq!(
         read_file(&mut dev, &mut fs, "/link", usize::MAX).expect("read"),
         b"long"
+    );
+}
+
+#[test]
+fn a_read_ending_at_a_block_end_takes_no_block_past_it_from_the_device() {
+    let (mut dev, mut fs, bytes_per_read) = mounted();
+    let data = numbered_blocks(3);
+    let file = file_with(&mut dev, &mut fs, &data);
+    // The three blocks are one contiguous run; the recorded size is cut to
+    // two blocks without unmapping the third.
+    fs.modify_inode(&mut dev, file, |inode| {
+        inode.i_size_lo = (2 * BLOCK) as u32;
+        inode.i_size_high = 0;
+    })
+    .expect("size");
+    bytes_per_read.borrow_mut().clear();
+    let mut buffer = vec![0; 2 * BLOCK_SIZE];
+    let read = read_inode_data_into(&mut dev, &mut fs, file, 0, &mut buffer).expect("read");
+    assert_eq!(read, 2 * BLOCK_SIZE);
+    assert_eq!(buffer, data[..2 * BLOCK_SIZE]);
+    let reads = bytes_per_read.borrow();
+    assert!(reads.contains(&(2 * BLOCK_SIZE)), "reads were {reads:?}");
+    assert!(
+        reads.iter().all(|&bytes| bytes <= 2 * BLOCK_SIZE),
+        "reads were {reads:?}"
     );
 }
