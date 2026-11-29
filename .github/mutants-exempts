@@ -88,6 +88,11 @@ src/disknode/inode.rs:362 # the two set-id bits are distinct, so | and ^ agree
 src/disknode/inode.rs:407 # the two halves of the value do not share bits, so | and ^ agree
 src/disknode/inode.rs:422 # nanoseconds are below 2^30, so they never reach the epoch bits and | and ^ agree
 src/disknode/inode.rs:427 # the epoch bits are only added when set, so | on the mask adds nothing
+src/disknode/device_number.rs:39 # the only caller encodes the legacy form after has_legacy_encoding, so the minor is below 256 and shares no bits with the major shifted left by 8, and | and ^ agree
+src/disknode/device_number.rs:43 # the low minor byte, the major shifted into bits 8 to 19 and the high minor bits shifted into bits 20 to 31 share no bits, so | and ^ agree
+src/disknode/device_number.rs:57 # the low byte and the high minor bits shifted into bits 8 to 19 share no bits, so | and ^ agree
+src/disknode/extent.rs:86 # the high half is shifted past the 32 bits that the low half occupies, so | and ^ agree
+src/disknode/extent.rs:115 # an unwritten length is at most 32767, so bit 15 is clear and | and ^ with the unwritten flag agree
 src/ext4/grow/resize_inode.rs:68 # the shape check above has already refused a zero double-indirect block, and mounted geometry fixes s_first_data_block at 1 for 1 KiB blocks and 0 otherwise, so the block is never below it; a block equal to it holds the primary superblock, which the system-zone check on line 71 refuses with the same error, so `==` and `<=` decide nothing that `<` does not
 src/ext4/grow/step.rs:167 # the high half of the reserved-block count is zero below 2^32 blocks, and shifting left by 32 then truncating to 32 bits is also zero, so the two give the same value for every filesystem a test can hold in memory
 src/ext4/grow/step.rs:222 # a new group's block bitmap lies below 2^32, so the high half is zero whether it is shifted right, shifted left and truncated, or left at the default
