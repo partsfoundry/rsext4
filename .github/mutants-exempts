@@ -143,9 +143,4 @@ src/extents_tree/parse.rs:300 # with `>=` the search returns the extent that end
 src/entries/dir_entry.rs:65 # the masked low field covers bits 2 to 15 and the shifted two bits sit at 16 and 17, so the halves never share a set bit and `^` composes them as `|` does
 src/entries/dir_entry.rs:81 # the masked low field covers bits 2 to 15 and the shifted two bits sit at 0 and 1 of the field, so the halves never share a set bit and `^` composes them as `|` does
 src/entries/iterator.rs:73 # at an offset equal to the length the remaining slice is empty and fails the next length check, which returns None as the loop ending does
-src/bitmap/bitmap_utils.rs:23 # with no remaining bits the mask `(1 << 0) - 1` is zero, so counting the partial byte adds nothing and `>` and `>=` agree
-src/blockdev/journal/block_io.rs:248 # with no journal there is no queued image to overlay, and a zero-length read transfers nothing, so both operands of the guard lead to the same direct read
-src/blockdev/journal/mod.rs:191 # the incompatible-feature flags are distinct single bits, so `^` composes the supported mask as `|` does
-src/blockdev/journal/mod.rs:192 # the incompatible-feature flags are distinct single bits, so `^` composes the supported mask as `|` does
-src/blockdev/journal/mod.rs:193 # the incompatible-feature flags are distinct single bits, so `^` composes the supported mask as `|` does
-src/blockdev/journal/mod.rs:340 # the metadata and force-unit-access write flags are distinct bits, so `^` composes them as `|` does
+src/bitmap/bitmap_utils.rs:23 # `remaining_bits` is a u8, so `>= 0` always holds; with no remaining bits the mask `(1 << 0) - 1` is zero and the partial byte adds nothing, so `>` and `>=` count the same; the `<` and `&&` mutants on this line fail bitmap::bitmap_utils::tests::counting_past_the_end_of_the_data_stops_at_the_data

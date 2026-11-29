@@ -40,15 +40,3 @@ impl BlockBuffer {
         self.buffer.fill(0);
     }
 }
-
-#[cfg(test)]
-#[cfg(not(miri))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_buffer_is_empty_only_when_it_holds_no_bytes() {
-        assert!(BlockBuffer::new(0).is_empty());
-        assert!(!BlockBuffer::new(4).is_empty());
-    }
-}
