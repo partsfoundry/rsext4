@@ -12,3 +12,7 @@ pub use dir_entry::{Ext4DirEntry, Ext4DirEntry2, Ext4DirEntryTail, Ext4ExtentSta
 pub(crate) use dir_entry::{decode_directory_record_length, encode_directory_record_length};
 pub(crate) use htree_dir::{Ext4DxEntry, Ext4DxRootInfo};
 pub use iterator::{DirEntryIterator, Ext4DirEntryInfo};
+
+#[cfg(test)]
+#[cfg(not(miri))]
+mod tests;
