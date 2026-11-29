@@ -101,6 +101,7 @@ src/hashtree/mutation.rs:248 # both blocks are appended to a one-block directory
 src/jbd2/jbd2.rs:227 # the amount reserved only sets spare capacity of the vector, which no result reads, so `-` and `+` change no observable value
 src/jbd2/jbd2.rs:409 # the high half is shifted past bit 32 and the low half has no bits there, so `|` and `^` give the same block number
 src/jbd2/jbd2.rs:459 # the high half is shifted past bit 32 and the low half has no bits there, so `|` and `^` give the same block number
+src/jbd2/jbd2.rs:894 # with `<=` the descriptor loop runs once more after the last update, with an empty tag range that never advances the offset, so a commit of any update writes descriptor blocks forever; the tests that commit metadata spin, so the mutant can only hang, and a hang is all a test of it can see
 src/jbd2/jbd2.rs:899 # the replay stops at the last tag flag, so tags left over from an earlier descriptor are never read and clearing the buffer cannot change a result
 src/jbd2/jbd2.rs:982 # the tag capacity computed from the block size keeps the offset within the descriptor, so this check cannot fail
 src/jbd2/jbd2.rs:1076 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value

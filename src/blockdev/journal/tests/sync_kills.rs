@@ -36,8 +36,11 @@ fn no_credits() -> TransactionCredits {
     }
 }
 
+/// An edit that leaves one owner or pending piece of journal state.
+type LeavePending = fn(&mut Jbd2Dev<MemBlockDev>);
+
 /// Each edit leaves exactly one owner or pending piece of journal state.
-fn single_pending_owners() -> [(&'static str, fn(&mut Jbd2Dev<MemBlockDev>)); 8] {
+fn single_pending_owners() -> [(&'static str, LeavePending); 8] {
     [
         ("a running update", |dev| {
             system(dev).running_transaction.updates.push(Jbd2Update(

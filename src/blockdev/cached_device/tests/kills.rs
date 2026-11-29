@@ -1,5 +1,6 @@
 //! Tests that pin which reads an unpublished held edit blocks, when the held
-//! image serves as a clean before-image, and where the sector windows end.
+//! image serves as a clean before-image, where the sector windows end and
+//! which block sizes a sector size admits.
 
 use alloc::{vec, vec::Vec};
 
@@ -150,4 +151,16 @@ fn byte_reads_refuse_a_sector_size_that_is_not_a_power_of_two() {
 fn a_block_buffer_is_empty_only_when_it_has_no_bytes() {
     assert!(BlockBuffer::new(0).is_empty());
     assert!(!BlockBuffer::new(crate::config::BLOCK_SIZE).is_empty());
+}
+
+#[test]
+fn a_block_smaller_than_the_logical_sector_is_refused() {
+    let mut dev = BlockDev::new(SizedSectorDevice::new(4096, 16));
+
+    let error = dev
+        .set_filesystem_block_size(1024)
+        .expect_err("a block of 1024 bytes cannot be addressed in sectors of 4096");
+    assert_eq!(error.kind(), crate::Ext4ErrorKind::BadSuperblock);
+    dev.set_filesystem_block_size(4096)
+        .expect("a block of one whole sector is valid");
 }
