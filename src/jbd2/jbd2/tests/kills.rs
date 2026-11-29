@@ -1096,3 +1096,17 @@ mod mounted {
         zero_allocated_block_runs(&mut journal, &[]).expect("an empty list is a no-op");
     }
 }
+
+#[test]
+fn a_transaction_that_only_revokes_writes_a_revoke_block_and_a_commit_and_no_descriptor() {
+    let mut writer = system(0);
+    writer.jbd2_super_block.s_maxlen = 1024;
+    writer.max_len = 1024;
+    let mut io = capture();
+    commit_one(&mut writer, &mut io, &[], &[2001]);
+    let revoke = JournalHeaderS::from_disk_bytes(&log_block(&io, 1)[..12]);
+    assert_eq!(revoke.h_blocktype, JBD2_BLOCKTYPE_REVOKE);
+    let commit = JournalHeaderS::from_disk_bytes(&log_block(&io, 2)[..12]);
+    assert_eq!(commit.h_blocktype, JBD2_BLOCKTYPE_COMMIT);
+    assert_eq!(writer.head, 3);
+}
