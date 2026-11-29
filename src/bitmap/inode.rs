@@ -154,4 +154,15 @@ mod tests {
 
         assert_eq!(bitmap.find_first_free(), None);
     }
+
+    #[test]
+    fn allocate_sets_the_bit_of_the_inode() {
+        let mut data = vec![0u8; 2];
+        let mut bitmap = InodeBitmap::new(&mut data, 16);
+
+        bitmap.allocate(3).unwrap();
+        bitmap.allocate(9).unwrap();
+
+        assert_eq!(data, [0b0000_1000, 0b0000_0010]);
+    }
 }

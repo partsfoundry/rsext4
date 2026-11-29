@@ -1033,4 +1033,122 @@ mod tests {
             );
         }
     }
+
+    const TOTAL_BYTES: usize = 16 * crate::config::BLOCK_SIZE;
+
+    fn strict_device() -> BlockDev<StrictSectorDevice> {
+        BlockDev::new(StrictSectorDevice {
+            data: vec![0; TOTAL_BYTES],
+            physical_block_size: SECTOR_SIZE as u32,
+            reads: 0,
+        })
+    }
+
+    struct OddSectorDevice;
+
+    impl BlockIo for OddSectorDevice {
+        fn write(&mut self, _: &[u8], _: SectorId, _: u32) -> Ext4Result<()> {
+            Ok(())
+        }
+
+        fn read(&mut self, _: &mut [u8], _: SectorId, _: u32) -> Ext4Result<()> {
+            Ok(())
+        }
+
+        fn geometry(&self) -> DeviceGeometry {
+            DeviceGeometry::new(1536, 64)
+        }
+
+        fn capabilities(&self) -> DeviceCapabilities {
+            DeviceCapabilities::default()
+        }
+
+        fn flush(&mut self) -> Ext4Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_clean_held_block_serves_only_its_own_block() {
+        let mut dev = strict_device();
+        let block = AbsoluteBN::new(3);
+        assert!(dev.clean_buffer_for_block(block).is_none());
+
+        dev.read_block(block).unwrap();
+        assert_eq!(
+            dev.clean_buffer_for_block(block).map(<[u8]>::len),
+            Some(crate::config::BLOCK_SIZE)
+        );
+        assert!(dev.clean_buffer_for_block(AbsoluteBN::new(4)).is_none());
+
+        dev.buffer_mut()[0] = 1;
+        assert!(dev.clean_buffer_for_block(block).is_none());
+    }
+
+    #[test]
+    fn a_direct_read_refuses_only_ranges_that_cover_the_unpublished_block() {
+        let mut dev = strict_device();
+        dev.read_block(AbsoluteBN::new(3)).unwrap();
+        dev.buffer_mut()[0] = 1;
+        let mut out = vec![0; 4 * crate::config::BLOCK_SIZE];
+
+        // The range [1, 3) ends just before block 3.
+        dev.read_blocks(&mut out, AbsoluteBN::new(1), 2).unwrap();
+        // Block 3 sits after, at, and inside the starts of these ranges.
+        dev.read_blocks(&mut out, AbsoluteBN::new(4), 1).unwrap();
+        for (first, count) in [(2, 2), (3, 1), (0, 4), (3, 3)] {
+            let error = dev
+                .read_blocks(&mut out, AbsoluteBN::new(first), count)
+                .unwrap_err();
+            assert_eq!(error.kind(), crate::Ext4ErrorKind::Busy, "{first}+{count}");
+        }
+    }
+
+    #[test]
+    fn a_clean_held_block_never_blocks_a_direct_read() {
+        let mut dev = strict_device();
+        dev.read_block(AbsoluteBN::new(3)).unwrap();
+        let mut out = vec![0; crate::config::BLOCK_SIZE];
+
+        dev.read_blocks(&mut out, AbsoluteBN::new(3), 1).unwrap();
+    }
+
+    #[test]
+    fn filesystem_block_io_stops_exactly_at_the_end_of_the_device() {
+        let mut dev = strict_device();
+        let mut out = vec![0; 2 * crate::config::BLOCK_SIZE];
+
+        dev.read_blocks(&mut out, AbsoluteBN::new(15), 1).unwrap();
+        dev.read_blocks(&mut out, AbsoluteBN::new(14), 2).unwrap();
+        for (first, count) in [(15, 2), (16, 1)] {
+            let error = dev
+                .read_blocks(&mut out, AbsoluteBN::new(first), count)
+                .unwrap_err();
+            assert_eq!(error.kind(), crate::Ext4ErrorKind::Io, "{first}+{count}");
+        }
+    }
+
+    #[test]
+    fn byte_offset_io_stops_exactly_at_the_end_of_the_device() {
+        let mut dev = strict_device();
+        let mut out = vec![0; 1536];
+
+        dev.read_device_bytes((TOTAL_BYTES - 1024) as u64, &mut out[..1024])
+            .unwrap();
+        for (offset, length) in [(TOTAL_BYTES - 512, 1024), (TOTAL_BYTES - 512, 1536)] {
+            let error = dev
+                .read_device_bytes(offset as u64, &mut out[..length])
+                .unwrap_err();
+            assert_eq!(error.kind(), crate::Ext4ErrorKind::Io, "{offset}+{length}");
+        }
+    }
+
+    #[test]
+    fn byte_offset_io_refuses_a_sector_size_that_is_not_a_power_of_two() {
+        let mut dev = BlockDev::new(OddSectorDevice);
+        let mut out = [0u8; 16];
+
+        let error = dev.read_device_bytes(0, &mut out).unwrap_err();
+        assert_eq!(error.kind(), crate::Ext4ErrorKind::BadSuperblock);
+    }
 }

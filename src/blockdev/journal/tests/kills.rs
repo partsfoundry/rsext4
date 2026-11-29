@@ -195,3 +195,46 @@ fn a_committed_transaction_waiting_for_checkpoint_keeps_the_journal_on() {
     );
     assert!(dev.is_use_journal());
 }
+
+#[test]
+fn a_preview_read_leaves_the_tail_of_an_oversized_buffer_alone() {
+    let mut device = MemBlockDev::new(256);
+    device.data[10 * BLOCK_SIZE..11 * BLOCK_SIZE].fill(0x5a);
+    let mut dev = Jbd2Dev::initial_jbd2dev(0, device, true);
+    dev.set_journal_superblock(small_journal_superblock(), AbsoluteBN::new(128))
+        .expect("install small journal");
+
+    let buffer = dev
+        .validate_replay(|dev| {
+            let mut buffer = vec![0xc3; 2 * BLOCK_SIZE];
+            dev.read_blocks(&mut buffer, AbsoluteBN::new(10), 1)?;
+            Ok(buffer)
+        })
+        .expect("an oversized buffer is a valid preview read");
+    assert!(buffer[..BLOCK_SIZE].iter().all(|byte| *byte == 0x5a));
+    assert!(buffer[BLOCK_SIZE..].iter().all(|byte| *byte == 0xc3));
+}
+
+#[test]
+fn zeroing_a_long_run_stops_at_its_last_block() {
+    let first = 20;
+    let count = crate::blockdev::MAX_BUFFERED_WRITE_BLOCKS + 3;
+    let mut device = MemBlockDev::new(256);
+    device.data[first * BLOCK_SIZE..(first + count + 2) * BLOCK_SIZE].fill(0xff);
+    let mut dev = Jbd2Dev::initial_jbd2dev(0, device, false);
+
+    dev.zero_metadata_blocks(AbsoluteBN::new(first as u64), count as u32)
+        .expect("zero the run");
+
+    let data = dev.into_inner().data;
+    assert!(
+        data[first * BLOCK_SIZE..(first + count) * BLOCK_SIZE]
+            .iter()
+            .all(|byte| *byte == 0)
+    );
+    assert!(
+        data[(first + count) * BLOCK_SIZE..(first + count + 2) * BLOCK_SIZE]
+            .iter()
+            .all(|byte| *byte == 0xff)
+    );
+}
