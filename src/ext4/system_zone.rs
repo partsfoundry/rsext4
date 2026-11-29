@@ -375,6 +375,8 @@ mod tests {
 
     use super::*;
 
+    mod kills;
+
     #[test]
     fn owned_zone_allows_only_its_inode() {
         let owner = InodeNumber::new(8).unwrap();
