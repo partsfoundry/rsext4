@@ -365,4 +365,23 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.kind(), Ext4ErrorKind::Overflow);
     }
+
+    #[test]
+    fn the_first_data_block_is_block_zero_of_group_zero() {
+        let (group, block) = AbsoluteBN::new(1).to_group(1, 8192).unwrap();
+        assert_eq!(group, BGIndex::new(0));
+        assert_eq!(block, RelativeBN::new(0));
+        assert!(AbsoluteBN::new(0).to_group(1, 8192).is_err());
+    }
+
+    #[test]
+    fn block_and_inode_numbers_display_as_their_raw_value() {
+        use alloc::format;
+
+        assert_eq!(format!("{}", BGIndex::new(7)), "7");
+        assert_eq!(format!("{}", AbsoluteBN::new(4_294_967_301)), "4294967301");
+        assert_eq!(format!("{}", RelativeBN::new(17)), "17");
+        assert_eq!(format!("{}", InodeNumber::new(11).unwrap()), "11");
+        assert_eq!(format!("{}", RelativeInodeIndex::new(123)), "123");
+    }
 }
