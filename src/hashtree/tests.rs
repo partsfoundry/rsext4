@@ -693,3 +693,5 @@ fn only_layout_errors_allow_linear_fallback() {
     assert!(!HashTreeError::EntryNotFound.allows_linear_fallback());
     assert!(!HashTreeError::Filesystem(Ext4Error::io()).allows_linear_fallback());
 }
+
+mod kills;
