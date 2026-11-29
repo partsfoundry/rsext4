@@ -55,7 +55,9 @@ pub fn write_inode_data<B: BlockIo>(
 
     let start_lbn = offset / block_bytes;
     let end_lbn = (end - 1) / block_bytes;
-    if end_lbn > u32::MAX as u64 {
+    // An extent ends at or below block 2^32 - 1, so the last logical block a
+    // write can map is 2^32 - 2.
+    if end_lbn >= u64::from(u32::MAX) {
         return Err(Ext4Error::file_too_large());
     }
 
