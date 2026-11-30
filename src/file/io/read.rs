@@ -70,7 +70,10 @@ pub fn read_inode_data_into<B: BlockIo>(
         let mut tree = ExtentTree::with_filesystem(&mut inode, fs, inode_num);
         let runs = tree.initialized_runs_in_range(device, start_lbn as u32, end_lbn as u32)?;
         let mut lbn = start_lbn;
-        let max_run_blocks = (MAX_RUN_IO_BYTES / block_size).max(1) as u32;
+        // Saturate rather than truncate: a block count past u32::MAX would
+        // wrap, and a wrapped count of zero would never advance the run.
+        let max_run_blocks =
+            u32::try_from((MAX_RUN_IO_BYTES / block_size).max(1)).unwrap_or(u32::MAX);
         for run in runs {
             let run_lbn = u64::from(run.logical_start);
             while lbn < run_lbn {
