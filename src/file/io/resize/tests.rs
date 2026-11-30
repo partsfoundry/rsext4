@@ -6,8 +6,10 @@
 //! across several groups cannot fit one transaction but one group can.
 
 use alloc::rc::Rc;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::Cell;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
 use crate::{
@@ -89,19 +91,41 @@ impl Clock for MemoryDevice {
     }
 }
 
+/// The clock the journal stamps its commit records with. While `invalid`
+/// is set it returns a time no commit record can hold, so a commit fails
+/// before it writes anything and leaves the journal running.
+struct CommitClock {
+    invalid: Arc<AtomicBool>,
+}
+
+impl Clock for CommitClock {
+    fn now(&self) -> Ext4Result<Ext4Timestamp> {
+        if self.invalid.load(Ordering::Relaxed) {
+            Ok(Ext4Timestamp { sec: -1, nsec: 0 })
+        } else {
+            Ok(Ext4Timestamp::new(1_700_000_000, 0))
+        }
+    }
+}
+
 struct Mount {
     dev: Jbd2Dev<MemoryDevice>,
     fs: Ext4FileSystem,
     fail_write: Rc<Cell<Option<u64>>>,
+    invalid_commit_time: Arc<AtomicBool>,
 }
 
 fn mount() -> Mount {
     let fail_write = Rc::new(Cell::new(None));
-    let mut dev = Jbd2Dev::initial_jbd2dev(
+    let invalid_commit_time = Arc::new(AtomicBool::new(false));
+    let mut dev = Jbd2Dev::with_clock(
         0,
         MemoryDevice {
             bytes: alloc::vec![0; BLOCKS * BLOCK],
             fail_write: fail_write.clone(),
+        },
+        CommitClock {
+            invalid: invalid_commit_time.clone(),
         },
         true,
     );
@@ -119,10 +143,54 @@ fn mount() -> Mount {
         dev,
         fs,
         fail_write,
+        invalid_commit_time,
     }
 }
 
 impl Mount {
+    /// Loses power: drops everything not yet on the device, then mounts what
+    /// is there with a valid clock, replaying the journal and finishing its
+    /// orphan records.
+    fn power_loss(self) -> Self {
+        let Self {
+            dev,
+            fail_write,
+            invalid_commit_time,
+            ..
+        } = self;
+        invalid_commit_time.store(false, Ordering::Relaxed);
+        let mut dev = Jbd2Dev::with_clock(
+            0,
+            dev.into_inner(),
+            CommitClock {
+                invalid: invalid_commit_time.clone(),
+            },
+            true,
+        );
+        dev.set_filesystem_block_size(BLOCK).expect("block size");
+        let fs = Ext4FileSystem::mount(&mut dev).expect("remount");
+        Self {
+            dev,
+            fs,
+            fail_write,
+            invalid_commit_time,
+        }
+    }
+
+    fn contents(&mut self, number: InodeNumber) -> Vec<u8> {
+        let mut contents = alloc::vec![0xaa; self.size(number) as usize];
+        let read = crate::file::read_inode_data_into(
+            &mut self.dev,
+            &mut self.fs,
+            number,
+            0,
+            &mut contents,
+        )
+        .expect("read");
+        assert_eq!(read, contents.len());
+        contents
+    }
+
     fn number(&mut self, path: &str) -> InodeNumber {
         crate::dir::get_inode_with_num(&mut self.fs, &mut self.dev, path)
             .expect("lookup")
@@ -594,4 +662,87 @@ fn a_write_that_ends_at_the_size_leaves_a_pending_shrink_pending() {
     assert_eq!(read, 500);
     assert_eq!(contents[..499], [0x5a; 499]);
     assert_eq!(contents[499], 7);
+}
+
+/// A file of two full blocks of 0x5a, committed, whose shrink to 500 bytes
+/// fails to commit before it writes a commit record: the journal stays
+/// running, and the new size stays in its running transaction.
+fn shrink_whose_commit_failed(m: &mut Mount) -> InodeNumber {
+    let file = m.file("/file", false);
+    m.write(file, 0, 0);
+    m.write(file, 1, 0);
+    m.fs.datablock_cache
+        .use_shared_device_cache(&mut m.dev)
+        .expect("shared cache");
+    m.fs.sync_filesystem(&mut m.dev).expect("sync");
+    m.invalid_commit_time.store(true, Ordering::Relaxed);
+    assert_eq!(
+        m.truncate(file, 500).unwrap_err().kind(),
+        Ext4ErrorKind::InvalidInput
+    );
+    assert!(m.dev.journal_abort_cause().is_none());
+    assert_eq!(m.size(file), 500);
+    file
+}
+
+#[test]
+fn a_write_after_a_failed_shrink_commit_leaves_the_old_tail_until_a_commit() {
+    let mut m = mount();
+    let file = shrink_whose_commit_failed(&mut m);
+    let end = BLOCK as u64 + 11;
+    // The new size is not durable, so the write must not zero the tail that
+    // the old size still covers on the device.
+    assert_eq!(
+        crate::file::write_inode_data(&mut m.dev, &mut m.fs, file, end - 1, &[7])
+            .unwrap_err()
+            .kind(),
+        Ext4ErrorKind::InvalidInput
+    );
+    assert_eq!(m.size(file), 500);
+    let mut m = m.power_loss();
+    let file = m.number("/file");
+    assert_eq!(m.size(file), 2 * BLOCK as u64);
+    assert!(m.contents(file) == [0x5a; 2 * BLOCK]);
+}
+
+#[test]
+fn a_resumed_shrink_after_a_failed_commit_leaves_the_old_tail_until_a_commit() {
+    let mut m = mount();
+    let file = shrink_whose_commit_failed(&mut m);
+    let mut resize = InodeResize {
+        inode: file,
+        target_size: 500,
+        original_size: Some(2 * BLOCK as u64),
+        complete: false,
+    };
+    assert_eq!(
+        resize.resume(&mut m.dev, &mut m.fs).unwrap_err().kind(),
+        Ext4ErrorKind::InvalidInput
+    );
+    let mut m = m.power_loss();
+    let file = m.number("/file");
+    assert_eq!(m.size(file), 2 * BLOCK as u64);
+    assert!(m.contents(file) == [0x5a; 2 * BLOCK]);
+}
+
+#[test]
+fn a_write_after_a_failed_shrink_commit_finishes_the_shrink_once_a_commit_succeeds() {
+    let mut m = mount();
+    let file = shrink_whose_commit_failed(&mut m);
+    m.invalid_commit_time.store(false, Ordering::Relaxed);
+    let end = BLOCK as u64 + 11;
+    crate::file::write_inode_data(&mut m.dev, &mut m.fs, file, end - 1, &[7]).expect("write");
+    assert!(!m.pending(file));
+    let mut wanted = alloc::vec![0; end as usize];
+    wanted[..500].fill(0x5a);
+    wanted[end as usize - 1] = 7;
+    assert!(m.contents(file) == wanted);
+    // Only the shrink is committed: power loss shows its size and a zero
+    // tail, never the old size over zeroed bytes.
+    let mut m = m.power_loss();
+    let file = m.number("/file");
+    let size = m.size(file);
+    assert!(size == 500 || size == end, "size {size}");
+    let contents = m.contents(file);
+    assert!(contents == wanted[..size as usize]);
 }
