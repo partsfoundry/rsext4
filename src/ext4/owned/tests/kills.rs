@@ -1,4 +1,5 @@
-//! Metadata updates, cached geometry and group descriptor publication.
+//! Metadata updates, cached geometry, group descriptor publication and a
+//! write that starts inside the first block of a file.
 
 use super::*;
 use crate::ext4::fs::GroupCounters;
@@ -118,4 +119,21 @@ fn a_changed_directory_count_alone_publishes_its_group_descriptor() {
         .flush_changed_group_metadata(&mut mount.device, &before)
         .unwrap();
     assert!(!mount.filesystem.dirty_group_descs[0]);
+}
+
+/// A write that starts inside the first block covers logical block 0 alone,
+/// so the walk must start at `offset / block size`, not at the offset itself.
+/// The test sorts before `pending_shrink`, whose fixtures grow a file one
+/// block at a time, so a walk that starts at the wrong block fails here
+/// before those slow fixtures begin.
+#[test]
+fn a_write_inside_the_first_block_lands_at_its_offset() {
+    let mut mount = mounted_filesystem();
+    let number = create_file(&mut mount);
+    mount.write_inode(number, 10, b"abc").unwrap();
+    let mut output = [0xa5; 13];
+    assert_eq!(mount.read_inode(number, 0, &mut output).unwrap(), 13);
+    let mut expected = [0; 13];
+    expected[10..].copy_from_slice(b"abc");
+    assert_eq!(output, expected);
 }
