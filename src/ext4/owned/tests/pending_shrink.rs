@@ -317,12 +317,25 @@ fn resumed_resize_after_a_failed_shrink_commit_waits_for_the_commit() {
     assert_retry_waits_for_the_commit(Retry::ResumedResize);
 }
 
+/// The error of a commit whose time no commit record can hold.
+fn assert_commit_time_rejected(error: Ext4Error) {
+    assert_eq!(error.kind(), Ext4ErrorKind::InvalidInput);
+    assert_eq!(
+        error.context(),
+        Some(crate::error::ErrorContext::Operation {
+            op: "jbd2:commit_time_seconds"
+        })
+    );
+}
+
 /// Fails the commit of a restarted shrink's new size before it writes a
 /// commit record, so the journal keeps running with the new size and the
 /// orphan record in its running transaction, and retries while the clock is
 /// still invalid. Nothing may zero the old tail before that commit: a power
 /// loss must find the old size over the old bytes. Once the clock is valid,
-/// the retry commits the new size and finishes the shrink.
+/// a resumed resize commits the new size itself and finishes the shrink. A
+/// growing write first needs a larger journal, and installing it commits
+/// the new size.
 fn assert_retry_waits_for_the_commit(retry: Retry) {
     let (mut mount, number, first) = fragmented_shared_file();
     install_journal(&mut mount, SMALL_JOURNAL_BLOCKS);
@@ -330,10 +343,7 @@ fn assert_retry_waits_for_the_commit(retry: Retry) {
     original.resize((FILE_BLOCKS * BLOCK) as usize, 0x5a);
     let mut resize = crate::InodeResize::new(number, KEPT as u64);
     INVALID_CLOCK.with(|invalid| invalid.set(true));
-    assert_eq!(
-        mount.resize_inode(&mut resize).unwrap_err().kind(),
-        Ext4ErrorKind::InvalidInput
-    );
+    assert_commit_time_rejected(mount.resize_inode(&mut resize).unwrap_err());
     assert!(mount.device.journal_abort_cause().is_none());
     assert_eq!(mount.inode(number).unwrap().size, KEPT as u64);
     assert!(mount.filesystem.pending_shrinks.contains(&number));
@@ -344,28 +354,14 @@ fn assert_retry_waits_for_the_commit(retry: Retry) {
             .map(drop),
         Retry::ResumedResize => mount.resize_inode(&mut resize),
     };
-    assert_eq!(retried.unwrap_err().kind(), Ext4ErrorKind::InvalidInput);
+    assert_commit_time_rejected(retried.unwrap_err());
     INVALID_CLOCK.with(|invalid| invalid.set(false));
-    let mut remounted = power_loss(&mut mount);
-    assert_eq!(remounted.inode(number).unwrap().size, original.len() as u64);
-    let mut output = alloc::vec![0xa5; original.len()];
-    assert_eq!(
-        remounted.read_inode(number, 0, &mut output).unwrap(),
-        original.len()
-    );
-    assert_eq!(
-        output
-            .iter()
-            .zip(&original)
-            .position(|(now, want)| now != want),
-        None,
-        "after {retry:?}, the old size must keep its old bytes"
-    );
+    assert_power_loss_keeps(&mut mount, number, &original);
 
-    install_journal(&mut mount, LATER_JOURNAL_BLOCKS);
     let mut expected = first[..KEPT].to_vec();
     match retry {
         Retry::GrowingWrite => {
+            install_journal(&mut mount, LATER_JOURNAL_BLOCKS);
             let mut completed = mount
                 .prepare_inode_write(number, LATER_OFFSET, LATER)
                 .unwrap()
@@ -375,7 +371,10 @@ fn assert_retry_waits_for_the_commit(retry: Retry) {
             expected.resize(LATER_OFFSET as usize, 0);
             expected.extend_from_slice(LATER);
         }
-        Retry::ResumedResize => mount.resize_inode(&mut resize).unwrap(),
+        Retry::ResumedResize => {
+            assert!(mount.device.has_running_updates());
+            mount.resize_inode(&mut resize).unwrap();
+        }
     }
     assert!(!mount.filesystem.pending_shrinks.contains(&number));
     let mut output = alloc::vec![0xa5; expected.len()];
@@ -384,6 +383,85 @@ fn assert_retry_waits_for_the_commit(retry: Retry) {
         expected.len()
     );
     assert_eq!(output, expected);
+}
+
+/// With background commits, the commit of a restarted shrink's new size asks
+/// for journal progress instead of committing, and the caller retries once it
+/// has driven that progress. A retry before then must not zero the old tail
+/// either.
+#[test]
+fn resumed_resize_with_background_commits_waits_for_the_commit() {
+    let (mut mount, number, first) = fragmented_shared_file();
+    install_journal(&mut mount, SMALL_JOURNAL_BLOCKS);
+    mount.enable_background_writeback().unwrap();
+    let mut original = first.clone();
+    original.resize((FILE_BLOCKS * BLOCK) as usize, 0x5a);
+    let mut resize = crate::InodeResize::new(number, KEPT as u64);
+    assert!(
+        mount
+            .resize_inode(&mut resize)
+            .unwrap_err()
+            .requires_journal_progress()
+    );
+    assert!(mount.device.journal_abort_cause().is_none());
+    assert_eq!(mount.inode(number).unwrap().size, KEPT as u64);
+    assert!(mount.filesystem.pending_shrinks.contains(&number));
+    assert!(mount.device.has_running_updates());
+
+    assert!(
+        mount
+            .resize_inode(&mut resize)
+            .unwrap_err()
+            .requires_journal_progress()
+    );
+    assert_power_loss_keeps(&mut mount, number, &original);
+
+    // Each removal step that fills the small journal yields again.
+    let mut yields = 0;
+    loop {
+        drive_journal_progress(&mut mount);
+        match mount.resize_inode(&mut resize) {
+            Ok(()) => break,
+            Err(error) => assert!(error.requires_journal_progress(), "{error:?}"),
+        }
+        yields += 1;
+        assert!(yields < 1000, "the shrink never finished");
+    }
+    assert!(!mount.filesystem.pending_shrinks.contains(&number));
+    let mut output = alloc::vec![0xa5; KEPT];
+    assert_eq!(mount.read_inode(number, 0, &mut output).unwrap(), KEPT);
+    assert_eq!(output, first[..KEPT]);
+}
+
+/// Seals and commits the running transaction, and checkpoints the journal
+/// when it asks for that, as a background worker does.
+fn drive_journal_progress(mount: &mut TestMount) {
+    let mut receipt = mount
+        .prepare_writeback_progress_for_checkpoint()
+        .unwrap()
+        .execute();
+    mount.finish_sync(&mut receipt).unwrap();
+    let mut receipt = mount.prepare_writeback_checkpoint().unwrap().execute();
+    mount.finish_sync(&mut receipt).unwrap();
+}
+
+/// A power loss now must remount the old size over all of the old bytes.
+fn assert_power_loss_keeps(mount: &mut TestMount, number: InodeNumber, original: &[u8]) {
+    let mut remounted = power_loss(mount);
+    assert_eq!(remounted.inode(number).unwrap().size, original.len() as u64);
+    let mut output = alloc::vec![0xa5; original.len()];
+    assert_eq!(
+        remounted.read_inode(number, 0, &mut output).unwrap(),
+        original.len()
+    );
+    assert_eq!(
+        output
+            .iter()
+            .zip(original)
+            .position(|(now, want)| now != want),
+        None,
+        "the old size must keep its old bytes"
+    );
 }
 
 /// Mounts a copy of what has reached the device, as after a power loss: the
