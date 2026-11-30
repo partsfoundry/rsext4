@@ -59,3 +59,66 @@ jobs:
         env:
           RSEXT4_REQUIRE_HARDWARE_CRC32C: '1'
         run: cargo +stable test --test hardware_crc32c_random -- --nocapture
+  # rsext4 against debugfs: the read_manifest example and debugfs-compare/debugfs_manifest.py each
+  # print every entry of a generated ext4 corpus (debugfs-compare/make-corpus.sh), and compare.py
+  # holds the differences to debugfs-compare/expected.txt. e2fsprogs is the runner image's own
+  # (Ubuntu 24.04 ships 1.47.0); the first step fails below 1.47, which the corpus's features need.
+  # Each leg requires the CRC32C path it names, so a leg cannot judge the other path unnoticed.
+  debugfs-compare:
+    name: debugfs comparison (${{ matrix.leg }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: x86_64, CRC32C instructions
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            crc32c: instructions
+          - leg: aarch64, CRC32C instructions
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            crc32c: instructions
+          # rsext4 has no CRC32C instructions on riscv64, so this leg runs the table under
+          # qemu-user, on a 64-bit architecture other than the two above.
+          - leg: riscv64, CRC32C table
+            runner: ubuntu-24.04
+            target: riscv64gc-unknown-linux-gnu
+            crc32c: table
+            apt: gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-user
+    env:
+      TARGET: ${{ matrix.target }}
+      RSEXT4_REQUIRE_CRC32C_PATH: ${{ matrix.crc32c }}
+      # Only the x86_64 leg is built with SSE4.2, the promise rsext4's instructions there ask for.
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C target-feature=+sse4.2
+      CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER: riscv64-linux-gnu-gcc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: e2fsprogs 1.47 or later
+        run: |
+          mke2fs -V 2>&1 | head -n 1
+          version=$(mke2fs -V 2>&1 | awk 'NR == 1 { print $2 }')
+          printf '1.47\n%s\n' "$version" | sort -C -V
+      - name: cross toolchain
+        if: matrix.apt
+        env:
+          PACKAGES: ${{ matrix.apt }}
+        run: |
+          sudo apt-get update -q
+          # shellcheck disable=SC2086
+          sudo apt-get install -q -y --no-install-recommends $PACKAGES
+      - run: rustup toolchain install stable --profile minimal --target "$TARGET"
+      - run: cargo +stable build --release --example read_manifest --target "$TARGET"
+      - name: compare with debugfs
+        run: |
+          reader="$PWD/target/$TARGET/release/examples/read_manifest"
+          if [ "$TARGET" = riscv64gc-unknown-linux-gnu ]; then
+            wrapper="$RUNNER_TEMP/read_manifest"
+            printf '#!/bin/sh\nexec qemu-riscv64 -L /usr/riscv64-linux-gnu %s "$@"\n' "$reader" > "$wrapper"
+            chmod +x "$wrapper"
+            reader=$wrapper
+          fi
+          python3 -I debugfs-compare/compare.py "$reader" "$RUNNER_TEMP/debugfs-compare"
