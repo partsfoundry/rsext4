@@ -2,7 +2,7 @@
 # partsfoundry/crate-workflows). Every other gate still reads them.
 src/ upstream rsext4 code from rcore-os/tgoskits fs/rsext4 keeps upstream's names
 tests/ upstream rsext4 code from rcore-os/tgoskits fs/rsext4 keeps upstream's names
-examples/ upstream rsext4 code from rcore-os/tgoskits fs/rsext4 keeps upstream's names
+examples/host_perf.rs upstream rsext4 code from rcore-os/tgoskits fs/rsext4 keeps upstream's names
 fuzz/ the fuzz targets go upstream as item 4 and are written to upstream's names
 README_CN.md upstream's Chinese README, unchanged
 CHANGELOG.md upstream's changelog, unchanged
