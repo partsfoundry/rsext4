@@ -107,8 +107,8 @@ fn select_checksum_path() {
     }
 }
 
-/// aarch64: std reads `HWCAP_CRC32` on Linux, which Linux sets only when every CPU has the CRC32
-/// (cyclic redundancy check) extension and refuses to bring up a later CPU that lacks it; on macOS
+/// aarch64: std reads `HWCAP_CRC32` on Linux, which Linux sets only when every CPU has the `crc`
+/// extension and refuses to bring up a later CPU that lacks it; on macOS
 /// it reads a sysctl that describes the whole machine. Either way the answer covers every CPU this
 /// process may run on.
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
@@ -117,14 +117,14 @@ fn enable_instructions() -> bool {
         return false;
     }
     // SAFETY: the detection above describes every CPU this process may run on (see the function's
-    // comment), and each implements the CRC32 extension.
+    // comment), and each implements the `crc` extension.
     unsafe { rsext4::crc32c::enable_hardware_crc32c() };
     true
 }
 
 /// x86_64: only a build with `-C target-feature=+sse4.2`, which already assumes the `sse4.2`
-/// instructions wherever it runs. A run-time CPUID (CPU identification) read describes only the CPU
-/// that made it, so it is not used.
+/// instructions wherever it runs. A feature check at run time describes only the CPU that
+/// made it, so it is not used.
 #[cfg(all(target_arch = "x86_64", target_feature = "sse4.2"))]
 fn enable_instructions() -> bool {
     // SAFETY: this binary is built with SSE4.2 enabled, so the compiler may already have emitted
@@ -353,8 +353,9 @@ fn attributes_of(file_system: &mut FileSystem, number: InodeNumber) -> String {
     }
 }
 
-/// The prefix an attribute's name carries in its namespace, or the whole name for the two Portable
-/// Operating System Interface (POSIX) access control lists, which have no name of their own.
+/// The prefix an attribute's name carries in its namespace, or the whole name for the two access
+/// control lists (`system.posix_acl_access` and `system.posix_acl_default`), which have no name of
+/// their own.
 fn namespace_prefix(namespace: XattrNamespace) -> String {
     match namespace {
         XattrNamespace::User => "user.".into(),
