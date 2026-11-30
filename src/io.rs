@@ -203,12 +203,20 @@ mod tests {
     use super::*;
     use crate::Ext4ErrorKind;
 
+    /// A device held in memory. It refuses a write of no sectors and every
+    /// write past `writes_left`, so a zeroing loop that never ends returns an
+    /// error instead of running on.
     struct MemoryIo {
         data: Vec<u8>,
+        writes_left: usize,
     }
 
     impl BlockIo for MemoryIo {
-        fn write(&mut self, buffer: &[u8], sector: SectorId, _count: u32) -> Ext4Result<()> {
+        fn write(&mut self, buffer: &[u8], sector: SectorId, count: u32) -> Ext4Result<()> {
+            if count == 0 || self.writes_left == 0 {
+                return Err(Ext4Error::io());
+            }
+            self.writes_left -= 1;
             let start = sector.as_usize()? * 512;
             self.data[start..start + buffer.len()].copy_from_slice(buffer);
             Ok(())
@@ -240,6 +248,7 @@ mod tests {
     fn zero_ranges_validate_before_writing_and_preserve_gaps() {
         let mut io = MemoryIo {
             data: alloc::vec![0xa5; 8 * 512],
+            writes_left: 8,
         };
         let ranges = [
             SectorRange {
@@ -280,6 +289,7 @@ mod tests {
     fn optional_durability_operations_never_fake_success() {
         let mut io = MemoryIo {
             data: alloc::vec![0; 4096],
+            writes_left: 8,
         };
         let data = [0x5a; 512];
 
@@ -308,6 +318,7 @@ mod tests {
     fn plain_and_metadata_writes_reach_the_backend_write() {
         let mut io = MemoryIo {
             data: alloc::vec![0; 4096],
+            writes_left: 8,
         };
         let plain = [0x11; 512];
         let metadata = [0x22; 512];
@@ -366,12 +377,18 @@ mod tests {
     }
 
     /// A device that records each write it is asked for and stores nothing.
+    /// It refuses every write past `limit`, so a zeroing loop that never ends
+    /// returns an error instead of running on.
     struct WriteLog {
         writes: Vec<(u64, u32, usize)>,
+        limit: usize,
     }
 
     impl BlockIo for WriteLog {
         fn write(&mut self, buffer: &[u8], sector: SectorId, count: u32) -> Ext4Result<()> {
+            if self.writes.len() == self.limit {
+                return Err(Ext4Error::io());
+            }
             self.writes.push((sector.raw(), count, buffer.len()));
             Ok(())
         }
@@ -395,12 +412,15 @@ mod tests {
 
     #[test]
     fn zeroing_writes_at_most_two_mebibytes_at_a_time_and_stops_at_the_range_end() {
-        let mut io = WriteLog { writes: Vec::new() };
+        let mut io = WriteLog {
+            writes: Vec::new(),
+            limit: 8,
+        };
         io.write_zeroes(&[SectorRange {
             start: SectorId::new(10),
             count: 5000,
         }])
-        .unwrap();
+        .expect("two writes cover the range, well inside the device's write limit");
         assert_eq!(
             io.writes,
             [(10, 4096, 4096 * 512), (10 + 4096, 904, 904 * 512)]
