@@ -142,6 +142,12 @@ exits 1. Each patch's opening lines name the check it expects to fail.
 
 ## BUGS
 
+- `Ext4::mount` refuses, with `UnsupportedFeature`, an image that sets an incompatible feature
+  outside the set in [src/superblock/features.rs](src/superblock/features.rs). Of the features
+  ext4 defines, that refuses `inline_data`, `meta_bg`, `large_dir`, `ea_inode`, `encrypt`,
+  `journal_dev`, `dirdata` and `compression`. A read-only compatible feature outside its set, such
+  as `bigalloc`, `quota` or `verity`, refuses a read-write mount and allows a read-only one. A
+  journal on a separate device is refused with `UnsupportedCapability`.
 - `read_file` reads a whole file into one buffer, holes included, up to the bound its caller
   passes. On a host whose allocator overcommits, the allocator can grant a reservation within that
   bound and run out of memory only when the read fills it; the caller's bound is the control.
