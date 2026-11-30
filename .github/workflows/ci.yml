@@ -86,7 +86,7 @@ jobs:
             runner: ubuntu-24.04
             target: riscv64gc-unknown-linux-gnu
             crc32c: table
-            apt: gcc-riscv64-linux-gnu qemu-user
+            apt: gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-user
     env:
       TARGET: ${{ matrix.target }}
       RSEXT4_REQUIRE_CRC32C_PATH: ${{ matrix.crc32c }}
