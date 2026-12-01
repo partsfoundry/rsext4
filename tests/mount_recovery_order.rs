@@ -53,15 +53,6 @@ enum Failure {
     Uncertain,
 }
 
-/// Which device operation an injected fault fails.
-#[derive(Clone, Copy, Debug)]
-enum Target {
-    /// The write or flush with this index, counted from when it was armed.
-    Operation(usize),
-    /// The first superblock write without `RECOVER`.
-    CleanSuperblock,
-}
-
 /// What an armed fault hit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Hit {
@@ -78,7 +69,9 @@ struct Storage {
     sector_size: usize,
     fua: bool,
     order: Option<Order>,
-    fault: Option<(Target, Failure)>,
+    /// The write or flush to fail, counted from when the fault was armed, and
+    /// how to fail it.
+    fault: Option<(usize, Failure)>,
     /// Operations seen since the fault was armed.
     operations: usize,
     hit: Option<Hit>,
@@ -90,15 +83,10 @@ struct Storage {
 impl Storage {
     /// Counts one device operation and returns the failure to inject, if any.
     fn inject(&mut self, operation: Hit) -> Option<Failure> {
-        let (target, failure) = self.fault?;
+        let (wanted, failure) = self.fault?;
         let index = self.operations;
         self.operations += 1;
-        let fires = self.hit.is_none()
-            && match target {
-                Target::Operation(wanted) => index == wanted,
-                Target::CleanSuperblock => operation == Hit::Superblock { recover: false },
-            };
-        fires.then(|| {
+        (self.hit.is_none() && index == wanted).then(|| {
             self.hit = Some(operation);
             failure
         })
@@ -136,9 +124,10 @@ impl TraceDevice {
         self.0.borrow_mut().order.take().expect("recording armed")
     }
 
-    fn arm(&self, target: Target, failure: Failure) {
+    /// Fails the write or flush with index `operation`, counted from now.
+    fn arm(&self, operation: usize, failure: Failure) {
         let mut storage = self.0.borrow_mut();
-        storage.fault = Some((target, failure));
+        storage.fault = Some((operation, failure));
         storage.operations = 0;
         storage.hit = None;
         storage.clean_attempted = false;
@@ -383,45 +372,28 @@ fn create_and_sync(filesystem: &mut Owned, name: &[u8]) -> Ext4Result<()> {
     filesystem.sync()
 }
 
+/// Runs on a device without FUA, on one with FUA, and on a volume with
+/// 1 KiB blocks, where the superblock is block 1, not block 0.
 #[test]
 fn writable_mount_publishes_recover_before_the_first_journal_write() {
-    let (device, _) = clean_volume();
-    device.record();
-    let mut journal = Jbd2Dev::initial_jbd2dev(0, device.clone(), true);
-    let filesystem = Ext4FileSystem::mount(&mut journal).unwrap();
-    let order = device.finish();
-    assert_recovery_published_first(&order);
-    assert_eq!(
-        order.recovery_fua_writes, 0,
-        "a device without FUA gets a write and a flush"
-    );
-    umount(filesystem, &mut journal).unwrap();
-}
-
-#[test]
-fn writable_mount_publishes_recover_with_fua_on_a_fua_device() {
-    let (device, _) = clean_volume_with(BLOCK_SIZE, BLOCK_SIZE as u32, true);
-    device.record();
-    let mut journal = Jbd2Dev::initial_jbd2dev(0, device.clone(), true);
-    let filesystem = Ext4FileSystem::mount(&mut journal).unwrap();
-    let order = device.finish();
-    assert_recovery_published_first(&order);
-    assert_ne!(
-        order.recovery_fua_writes, 0,
-        "a device with FUA gets the superblock with RECOVER as a FUA write"
-    );
-    umount(filesystem, &mut journal).unwrap();
-}
-
-/// With 1 KiB blocks the superblock is block 1, not block 0.
-#[test]
-fn writable_mount_on_one_kibibyte_blocks_publishes_recover_before_the_first_journal_write() {
-    let (device, _) = clean_volume_with(1024, 1024, false);
-    device.record();
-    let mut journal = Jbd2Dev::initial_jbd2dev(0, device.clone(), true);
-    let filesystem = Ext4FileSystem::mount(&mut journal).unwrap();
-    assert_recovery_published_first(&device.finish());
-    umount(filesystem, &mut journal).unwrap();
+    for (sector_size, block_size, fua) in [
+        (BLOCK_SIZE, BLOCK_SIZE as u32, false),
+        (BLOCK_SIZE, BLOCK_SIZE as u32, true),
+        (1024, 1024, false),
+    ] {
+        let (device, _) = clean_volume_with(sector_size, block_size, fua);
+        device.record();
+        let mut journal = Jbd2Dev::initial_jbd2dev(0, device.clone(), true);
+        let filesystem = Ext4FileSystem::mount(&mut journal).unwrap();
+        let order = device.finish();
+        assert_recovery_published_first(&order);
+        assert_eq!(
+            order.recovery_fua_writes != 0,
+            fua,
+            "block size {block_size}: a FUA write of RECOVER exactly when the device offers FUA"
+        );
+        umount(filesystem, &mut journal).unwrap();
+    }
 }
 
 #[test]
@@ -456,78 +428,30 @@ fn remount_read_only_writes_a_clean_superblock_over_an_empty_journal() {
     );
 }
 
-/// The clean superblock write fails, whether or not it reached the medium.
-/// The mount must not write to the journal again: it ends, as at unmount.
-#[test]
-fn remount_read_only_ends_the_mount_when_the_clean_superblock_write_fails() {
-    for failure in [Failure::Lost, Failure::Uncertain] {
-        let (volume, journal_superblock) = clean_volume();
-        let device = volume.copy();
-        let mut filesystem = mount_owned(&device, MountOptions::read_write());
-        create_and_sync(&mut filesystem, b"before").unwrap();
-
-        device.arm(Target::CleanSuperblock, failure);
-        let error = filesystem
-            .remount(read_only())
-            .expect_err("the clean superblock write failed");
-        assert_eq!(
-            device.disarm(),
-            Some(Hit::Superblock { recover: false }),
-            "{failure:?}: the fault must hit the clean superblock write"
-        );
-        assert_eq!(error.kind(), Ext4ErrorKind::Io);
-        assert_eq!(
-            has_recover(&device.superblock()),
-            failure == Failure::Lost,
-            "{failure:?}: RECOVER is clear on the medium only if the write reached it"
-        );
-
-        device.record();
-        let after = create_and_sync(&mut filesystem, b"after")
-            .expect_err("the mount must refuse writes after a failed clean superblock write");
-        assert_eq!(after.kind(), Ext4ErrorKind::Io);
-        let sync = filesystem
-            .sync()
-            .expect_err("the mount must refuse a sync after a failed clean superblock write");
-        assert_eq!(sync.kind(), Ext4ErrorKind::Io);
-        let unmount = filesystem
-            .unmount()
-            .expect_err("the mount already ended at the failed clean superblock write");
-        assert_eq!(
-            unmount, error,
-            "the mount keeps reporting the write's error"
-        );
-        assert_eq!(
-            device.finish().journal_writes,
-            0,
-            "{failure:?}: no journal write may follow a failed clean superblock write"
-        );
-        assert_eq!(journal_start(&device, journal_superblock), 0);
-    }
-}
-
-/// Fails each write and flush of a read-only remount in turn. A failure
-/// before the clean superblock write leaves the mount writable with
-/// `RECOVER` on the medium; a failure of that write, or of the flush after
-/// it, ends the mount. Either
-/// way, the medium never ends with a log under a superblock without
-/// `RECOVER`, even after the mount goes on writing.
+/// Fails each write and flush of a read-only remount in turn, once before it
+/// reaches the medium and once after. A failure before the clean superblock
+/// write leaves the mount writable with `RECOVER` on the medium. A failure of
+/// that write, or of the flush after it, ends the mount, as at unmount: later
+/// writes, syncs and the unmount report the error, and nothing more reaches
+/// the journal. Either way, the medium never ends with a log under a
+/// superblock without `RECOVER`, even after the mount goes on writing.
 #[test]
 fn remount_read_only_failures_never_leave_a_log_without_recover() {
     let (volume, journal_superblock) = clean_volume();
     for failure in [Failure::Lost, Failure::Uncertain] {
         let mut failed_steps = 0;
+        let mut clean_write_failed = false;
         for index in 0.. {
             let case = format!("{failure:?} at operation {index}");
             let device = volume.copy();
             let mut filesystem = mount_owned(&device, MountOptions::read_write());
             create_and_sync(&mut filesystem, b"before").unwrap();
-            device.arm(Target::Operation(index), failure);
+            device.arm(index, failure);
             let result = filesystem.remount(read_only());
-            if device.disarm().is_none() {
+            let Some(hit) = device.disarm() else {
                 result.unwrap();
                 break;
-            }
+            };
             failed_steps += 1;
             let error = result.expect_err(&case);
             assert_eq!(error.kind(), Ext4ErrorKind::Io, "{case}");
@@ -535,19 +459,39 @@ fn remount_read_only_failures_never_leave_a_log_without_recover() {
             if device.clean_attempted() {
                 // The failure struck the clean superblock write or the flush
                 // after it, so the mount has ended.
-                device.record();
-                let after = create_and_sync(&mut filesystem, b"after");
-                assert!(after.is_err(), "{case}: the mount must have ended");
-                assert_eq!(device.finish().journal_writes, 0, "{case}");
-            } else {
-                assert!(
+                let lost_clean_write =
+                    hit == (Hit::Superblock { recover: false }) && failure == Failure::Lost;
+                clean_write_failed |= hit == (Hit::Superblock { recover: false });
+                assert_eq!(
                     has_recover(&device.superblock()),
-                    "{case}: RECOVER must stay on the medium while the mount stays writable"
+                    lost_clean_write,
+                    "{case}: RECOVER is clear on the medium once the clean write reached it"
                 );
-                // The mount goes on: it may write to the journal again, or
-                // refuse because the failure aborted the journal.
-                let _ = create_and_sync(&mut filesystem, b"after");
+                device.record();
+                let after = create_and_sync(&mut filesystem, b"after").expect_err(&case);
+                assert_eq!(
+                    after.kind(),
+                    Ext4ErrorKind::Io,
+                    "{case}: the mount must have ended"
+                );
+                let sync = filesystem.sync().expect_err(&case);
+                assert_eq!(sync.kind(), Ext4ErrorKind::Io, "{case}");
+                let unmount = filesystem.unmount().expect_err(&case);
+                assert_eq!(
+                    unmount, error,
+                    "{case}: the mount keeps reporting the error"
+                );
+                assert_eq!(device.finish().journal_writes, 0, "{case}");
+                assert_eq!(journal_start(&device, journal_superblock), 0, "{case}");
+                continue;
             }
+            assert!(
+                has_recover(&device.superblock()),
+                "{case}: RECOVER must stay on the medium while the mount stays writable"
+            );
+            // The mount goes on: it may write to the journal again, or refuse
+            // because the failure aborted the journal.
+            let _ = create_and_sync(&mut filesystem, b"after");
             assert_no_log_without_recover(&device, journal_superblock, &case);
             let _ = filesystem.unmount();
             assert_no_log_without_recover(&device, journal_superblock, &case);
@@ -555,6 +499,10 @@ fn remount_read_only_failures_never_leave_a_log_without_recover() {
         assert!(
             failed_steps > 2,
             "{failure:?}: the sweep must fail several steps"
+        );
+        assert!(
+            clean_write_failed,
+            "{failure:?}: the sweep must fail the clean superblock write"
         );
     }
 }
@@ -571,7 +519,7 @@ fn remount_read_write_failures_keep_the_mount_read_only() {
             let case = format!("{failure:?} at operation {index}");
             let device = volume.copy();
             let mut filesystem = mount_owned(&device, read_only());
-            device.arm(Target::Operation(index), failure);
+            device.arm(index, failure);
             let result = filesystem.remount(MountOptions::read_write());
             let Some(hit) = device.disarm() else {
                 result.unwrap();
