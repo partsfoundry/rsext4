@@ -238,7 +238,7 @@ pub(crate) fn write_superblock_home<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     superblock: &Ext4Superblock,
 ) -> Ext4Result<()> {
-    device.ensure_clean_publication_ready()?;
+    device.ensure_superblock_home_ready()?;
     let block_size = device.block_size() as usize;
     let offset = Ext4Superblock::SUPERBLOCK_OFFSET as usize;
     let block = AbsoluteBN::new((offset / block_size) as u64);
