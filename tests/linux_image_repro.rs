@@ -391,13 +391,12 @@ fn run_debugfs_script(image: &Path, script: &str, context: &str) {
 
     // Feed stdin from its own thread while another thread drains stdout and stderr. Writing the
     // whole script first would block once debugfs filled its stdout pipe, and neither process
-    // would ever move again.
+    // would ever move again. The write result is checked after the exit status: a debugfs that
+    // fails closes the pipe, so its status and output are reported first, and a write error
+    // with a successful exit still fails the test.
     let mut stdin = child.stdin.take().expect("debugfs stdin");
     let script_bytes = script.as_bytes().to_vec();
-    let writer = std::thread::spawn(move || {
-        // A debugfs that exits early closes the pipe; the exit status reports that failure.
-        let _ = stdin.write_all(&script_bytes);
-    });
+    let writer = std::thread::spawn(move || stdin.write_all(&script_bytes));
     let pid = child.id();
     let (sender, receiver) = std::sync::mpsc::channel();
     let waiter = std::thread::spawn(move || {
@@ -420,12 +419,15 @@ fn run_debugfs_script(image: &Path, script: &str, context: &str) {
         }
     };
     waiter.join().expect("debugfs waiter thread");
-    writer.join().expect("debugfs writer thread");
+    let written = writer.join().expect("debugfs writer thread");
     assert!(
         output.status.success(),
         "debugfs {context} failed\n{}",
         command_text(&output)
     );
+    if let Err(err) = written {
+        panic!("failed to write debugfs script for {context}: {err}");
+    }
 }
 
 fn debugfs_query(image: &Path, request: &str) -> String {
