@@ -192,7 +192,6 @@ src/file/write/detached/mod.rs:114 # `>=` also stores the size when the write en
 src/blockdev/journal/mod.rs:191 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
 src/blockdev/journal/mod.rs:192 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
 src/blockdev/journal/mod.rs:193 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
-src/blockdev/journal/mod.rs:340 # `|` to `^` is the same value: METADATA is 1 << 1 and FUA is 1 << 0, so no bit is set in both
 src/extents_tree/parse.rs:56 # unreachable: line 42 bounds entries by eh_max and eh_max by the buffer capacity, so offset + size never passes the length, and offset - size never does either
 src/extents_tree/parse.rs:73 # unreachable: line 42 bounds entries by eh_max and eh_max by the buffer capacity, so offset + size never passes the length, and offset - size never does either
 src/extents_tree/parse.rs:346 # | to ^ is the same value: ei_leaf_hi is shifted past the 32 bits that ei_leaf_lo occupies, so no bit is set in both
