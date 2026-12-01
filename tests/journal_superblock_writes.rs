@@ -11,7 +11,12 @@
 // Miri runs only the tests that reach unsafe code, and this file reaches none.
 #![cfg(not(miri))]
 
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+    rc::Rc,
+};
 
 use rsext4::{error::Ext4Result, *};
 
@@ -288,42 +293,53 @@ fn read_files(fs: &mut Mounted) -> BTreeMap<String, Vec<u8>> {
 fn journal_superblock_writes_stay_few_while_the_ring_wraps() {
     let operations = workload();
     let (_, log) = recorded_workload(&operations);
-    let superblock_writes: Vec<&Write> = log
+    let superblock_writes = log
         .iter()
         .filter(|w| is_journal_superblock(&w.bytes))
-        .collect();
-    let journal_start = superblock_writes[0].block;
-    let journal_length = usize::try_from(u32::from_be_bytes(
-        superblock_writes[0].bytes[JOURNAL_LENGTH_OFFSET_BYTES..JOURNAL_LENGTH_OFFSET_BYTES + 4]
-            .try_into()
-            .unwrap(),
-    ))
-    .unwrap();
-    let journal_writes = log
-        .iter()
-        .filter(|w| (journal_start + 1..journal_start + journal_length).contains(&w.block))
         .count();
+    let ring = journal_ring(&log);
+    let journal_length = ring.len() + 1;
+    let journal_writes = log.iter().filter(|w| ring.contains(&w.block)).count();
     assert!(
         journal_writes > 2 * journal_length,
         "the workload must wrap the ring: {journal_writes} writes, ring of {journal_length}"
     );
     assert_eq!(
-        superblock_writes.len(),
-        JOURNAL_SUPERBLOCK_WRITES,
+        superblock_writes, JOURNAL_SUPERBLOCK_WRITES,
         "journal superblock writes over {journal_writes} journal writes"
     );
 }
 
-/// The write counts at which the power-cut test stops the device: every
-/// count from shortly before each journal superblock write to just after
-/// it, and a sparse sample of the rest.
+/// The journal's log blocks, after its superblock, as the first journal
+/// superblock write records them.
+fn journal_ring(log: &[Write]) -> Range<usize> {
+    let superblock = log
+        .iter()
+        .find(|w| is_journal_superblock(&w.bytes))
+        .unwrap();
+    let length = u32::from_be_bytes(
+        superblock.bytes[JOURNAL_LENGTH_OFFSET_BYTES..JOURNAL_LENGTH_OFFSET_BYTES + 4]
+            .try_into()
+            .unwrap(),
+    );
+    superblock.block + 1..superblock.block + usize::try_from(length).unwrap()
+}
+
+/// The write counts at which the power-cut test stops the device. Around
+/// each journal superblock write, it takes every count from the last log
+/// write before it, the end of the previous commit, to just after it: so
+/// every prefix of each checkpoint, home blocks and tail update. Elsewhere
+/// it takes a sparse sample.
 fn cut_points(log: &[Write]) -> Vec<usize> {
-    const BEFORE_SUPERBLOCK: usize = 32;
-    const SAMPLE_EVERY: usize = 251;
-    let mut cuts = std::collections::BTreeSet::new();
+    const SAMPLE_EVERY: usize = 1009;
+    let ring = journal_ring(log);
+    let mut cuts = BTreeSet::new();
+    let mut last_log_write = 0;
     for (index, write) in log.iter().enumerate() {
-        if is_journal_superblock(&write.bytes) {
-            cuts.extend(index.saturating_sub(BEFORE_SUPERBLOCK)..=(index + 1).min(log.len()));
+        if ring.contains(&write.block) {
+            last_log_write = index;
+        } else if is_journal_superblock(&write.bytes) {
+            cuts.extend(last_log_write..=index + 1);
         }
     }
     cuts.extend((0..=log.len()).step_by(SAMPLE_EVERY));
