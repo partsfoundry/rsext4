@@ -390,8 +390,7 @@ fn writable_mount_publishes_recover_before_the_first_journal_write() {
         assert_eq!(
             order.recovery_fua_writes != 0,
             fua,
-            "block size {block_size}: the superblock with RECOVER goes out as a FUA write \
-             exactly when the device offers FUA"
+            "block size {block_size}: a FUA write of RECOVER exactly when the device offers FUA"
         );
         umount(filesystem, &mut journal).unwrap();
     }
