@@ -66,7 +66,7 @@ struct Counts {
     /// The blocks written that hold a journal superblock.
     journal_superblock_blocks: Vec<usize>,
     /// The journal length, read from the last journal superblock written.
-    journal_length: usize,
+    journal_length_blocks: usize,
     flushes: usize,
 }
 
@@ -102,7 +102,7 @@ impl BlockIo for Device {
             if is_journal_superblock(block) {
                 storage.counts.journal_superblock_blocks.push(first + index);
                 let length = &block[JOURNAL_LENGTH_OFFSET_BYTES..JOURNAL_LENGTH_OFFSET_BYTES + 4];
-                storage.counts.journal_length =
+                storage.counts.journal_length_blocks =
                     u32::from_be_bytes(length.try_into().unwrap()) as usize;
             }
         }
@@ -270,7 +270,7 @@ fn run_once(directory: Option<&str>) -> Run {
 fn report(device: &str, index: usize, mut run: Run) {
     let counts = &run.counts;
     let journal_superblock = counts.journal_superblock_blocks[0];
-    let journal_area = journal_superblock + 1..journal_superblock + counts.journal_length;
+    let journal_area = journal_superblock + 1..journal_superblock + counts.journal_length_blocks;
     let journal_area_writes = counts
         .written_blocks
         .iter()
@@ -285,13 +285,13 @@ fn report(device: &str, index: usize, mut run: Run) {
         "device={device} run={index} workload_nanoseconds={} format_flushes={} \
          workload_flushes={} writes_total={} journal_superblock_writes={journal_superblock_writes} \
          journal_area_writes={journal_area_writes} other_writes={other_writes} \
-         journal_length={} step_median_nanoseconds={} step_percentile_99_nanoseconds={} \
+         journal_length_blocks={} step_median_nanoseconds={} step_percentile_99_nanoseconds={} \
          step_maximum_nanoseconds={}",
         run.workload_nanoseconds,
         run.format_flushes,
         counts.flushes,
         counts.written_blocks.len(),
-        counts.journal_length,
+        counts.journal_length_blocks,
         steps[steps.len() / 2],
         steps[steps.len() * 99 / 100],
         steps[steps.len() - 1],
