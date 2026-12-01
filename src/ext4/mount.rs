@@ -199,10 +199,10 @@ impl Ext4FileSystem {
 
     /// Sets `RECOVER` and publishes it at the superblock's home location with
     /// a Force Unit Access (FUA) write before the journal holds anything to
-    /// replay. Sent through the journal instead, the flag would reach block 0
-    /// only at the checkpoint,
-    /// after the journal start and the commit block, and a power cut between
-    /// them would leave a log that Linux wipes instead of replaying.
+    /// replay. Sent through the journal instead, the flag would reach the
+    /// home location only at the checkpoint, after the journal start and the
+    /// commit block, and a power cut between them would leave a log that
+    /// Linux wipes instead of replaying.
     fn set_recovery_state<B: BlockIo>(&mut self, block_dev: &mut Jbd2Dev<B>) -> Ext4Result<()> {
         self.superblock.s_feature_incompat |= Ext4Superblock::EXT4_FEATURE_INCOMPAT_RECOVER;
         self.mark_superblock_dirty();
@@ -337,20 +337,28 @@ impl Ext4FileSystem {
         // publish RECOVER again before its first journal write.
         let previous_superblock = self.superblock;
         let previous_superblock_dirty = self.superblock_dirty;
-        let result = (|| {
-            self.sync_filesystem(block_dev)?;
-            block_dev.umount_commit()?;
-            let clean = super::sync::clean_superblock(self.superblock);
-            super::sync::write_superblock_home(block_dev, &clean)?;
-            self.superblock = clean;
-            self.superblock_dirty = false;
-            Ok(())
-        })();
-        if let Err(error) = result {
+        let drained = self
+            .sync_filesystem(block_dev)
+            .and_then(|()| block_dev.umount_commit());
+        if let Err(error) = drained {
             self.superblock = previous_superblock;
             self.superblock_dirty = previous_superblock_dirty;
             return Err(error);
         }
+
+        // From the first attempt to write the clean superblock, this mount is
+        // terminal, as at unmount. A failed write may still have reached the
+        // medium, and a later transaction would then sit in a journal under a
+        // superblock without RECOVER. Linux likewise keeps a remount to
+        // read-only even when marking the volume clean fails.
+        let clean = super::sync::clean_superblock(self.superblock);
+        if let Err(error) = super::sync::write_superblock_home(block_dev, &clean) {
+            self.mounted = false;
+            self.mmp.mark_failed(error);
+            return Err(error);
+        }
+        self.superblock = clean;
+        self.superblock_dirty = false;
         Ok(())
     }
 
