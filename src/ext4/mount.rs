@@ -349,8 +349,11 @@ impl Ext4FileSystem {
         // From the first attempt to write the clean superblock, this mount is
         // terminal, as at unmount. A failed write may still have reached the
         // medium, and a later transaction would then sit in a journal under a
-        // superblock without RECOVER. Linux likewise keeps a remount to
-        // read-only even when marking the volume clean fails.
+        // superblock without RECOVER. Linux does not end the mount: it
+        // finishes the remount, and the mount is read-only even though the
+        // volume was not marked clean. Here a failed remount keeps its
+        // previous options, so the mount would stay writable; ending it stops
+        // every later write instead.
         let clean = super::sync::clean_superblock(self.superblock);
         if let Err(error) = super::sync::write_superblock_home(block_dev, &clean) {
             self.mounted = false;
