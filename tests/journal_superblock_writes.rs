@@ -305,7 +305,7 @@ fn journal_superblock_writes_stay_few_while_the_ring_wraps() {
         .count();
     assert!(
         journal_writes > 2 * journal_length,
-        "the workload must wrap the journal ring: {journal_writes} journal writes, ring of {journal_length}"
+        "the workload must wrap the ring: {journal_writes} writes, ring of {journal_length}"
     );
     assert_eq!(
         superblock_writes.len(),
