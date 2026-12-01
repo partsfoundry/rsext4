@@ -1,9 +1,15 @@
 name: architect hold
 on:
   pull_request:
-    types: [opened, reopened, synchronize, labeled, unlabeled]
+    types: [opened, reopened, synchronize, edited, labeled, unlabeled]
+  # A crate repository has no merge queue, so nothing else reruns the check once a `Held on`
+  # target merges; the reusable workflow's rerun job does, every 15 minutes.
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
 permissions:
   pull-requests: read
+  actions: write
 jobs:
   hold:
-    uses: partsfoundry/crate-workflows/.github/workflows/hold.yml@313855c6965b86e0584f8af9ffda9ccf5e69a316
+    uses: partsfoundry/crate-workflows/.github/workflows/hold.yml@cc46931f356a110fcbdb8b5c50ad9d5fd2212a35

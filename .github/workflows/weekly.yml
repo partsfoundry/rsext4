@@ -7,6 +7,6 @@ permissions:
   contents: read
 jobs:
   weekly:
-    uses: partsfoundry/crate-workflows/.github/workflows/weekly.yml@313855c6965b86e0584f8af9ffda9ccf5e69a316
+    uses: partsfoundry/crate-workflows/.github/workflows/weekly.yml@cc46931f356a110fcbdb8b5c50ad9d5fd2212a35
     secrets:
       SETTINGS_TOKEN: ${{ secrets.SETTINGS_TOKEN }}
