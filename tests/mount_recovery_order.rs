@@ -353,7 +353,7 @@ fn assert_no_log_without_recover(device: &TraceDevice, journal_superblock: usize
     let start = journal_start(device, journal_superblock);
     assert!(
         start == 0 || has_recover(&device.superblock()),
-        "{case}: the medium holds a journal with s_start {start} under a superblock without RECOVER"
+        "{case}: a journal with s_start {start} lies under a superblock without RECOVER"
     );
 }
 
