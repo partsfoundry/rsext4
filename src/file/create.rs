@@ -4,7 +4,7 @@ use crate::dir::{CreateEntryRequest, FileName, insert_dir_entry_raw};
 // Linux ext4_create/ext4_mkdir/ext4_symlink reserve DATA_TRANS_BLOCKS,
 // INDEX_EXTRA_TRANS_BLOCKS, and three inode-allocation buffers. Writable quota
 // is not implemented, so extent filesystems reserve 24 + 12 + 3 blocks.
-const CREATE_TRANSACTION_CREDITS: usize = 39;
+pub(crate) const CREATE_TRANSACTION_CREDITS: usize = 39;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CreateInodePayload<'a> {

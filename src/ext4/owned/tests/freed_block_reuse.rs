@@ -11,7 +11,7 @@ use super::{
 use crate::{FileExtentTarget, PreallocationOptions, RangeOperation, XattrNamespace, XattrSetMode};
 
 const BLOCK: usize = 4096;
-const FILE: usize = 8 * BLOCK;
+pub(super) const FILE: usize = 8 * BLOCK;
 /// More than any test frees.
 const LATER: usize = 64 * BLOCK;
 const VALUE: [u8; 1000] = [0x11; 1000];
@@ -25,7 +25,7 @@ enum Free {
 
 const EVERY_FREE: [Free; 3] = [Free::Punch, Free::Truncate, Free::Unlink];
 
-fn new_file(mount: &mut TestMount, name: &str) -> InodeNumber {
+pub(super) fn new_file(mount: &mut TestMount, name: &str) -> InodeNumber {
     mount
         .create_regular_file(
             MutationContext::new(0, 0, 0, 0),
@@ -43,7 +43,7 @@ fn commit(mount: &mut TestMount) {
 }
 
 /// A mount with a committed file of `0x11` bytes.
-fn committed_file() -> (TestMount, InodeNumber) {
+pub(super) fn committed_file() -> (TestMount, InodeNumber) {
     let mut mount = mounted_filesystem();
     let old = create_file(&mut mount);
     mount.use_shared_device_cache().unwrap();
@@ -256,8 +256,8 @@ fn a_freed_extended_attribute_block_is_not_overwritten_before_the_freeing_commit
     );
 }
 
-/// Reserves every free block but the few that a later inode may need.
-fn fill(mount: &mut TestMount) {
+/// Reserves every free block.
+pub(super) fn fill(mount: &mut TestMount) {
     let filler = new_file(mount, "filler");
     let mut offset = 0;
     let mut length = 8192 * BLOCK as u64;
