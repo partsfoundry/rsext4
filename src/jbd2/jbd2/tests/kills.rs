@@ -1118,8 +1118,8 @@ fn a_replay_buffer_reserves_what_it_is_asked_for_and_reports_a_reservation_it_ca
     assert!(buffer.is_empty());
     assert!(buffer.capacity() >= 3 * BLOCK_SIZE);
 
-    // A capacity past isize::MAX is refused before any allocation is tried, so the test needs no
-    // memory to exhaust.
+    // try_reserve_exact returns an error for a capacity past isize::MAX bytes, so the test reaches
+    // the refusal without exhausting memory.
     let failure = JBD2DEVSYSTEM::allocate_replay_buffer(usize::MAX, 7, "jbd2:test_buffer")
         .expect_err("a reservation past isize::MAX is refused");
     assert_eq!(failure.phase(), JournalReplayPhase::Replay);
