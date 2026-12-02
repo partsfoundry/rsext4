@@ -106,9 +106,10 @@ pub fn truncate_inode<B: BlockIo>(
 /// never reached the device.
 /// The inode stays in `pending_shrinks` until the shrink finishes, whether
 /// it is still linked or only held open. Orphan recovery finishes it at the
-/// next mount. On a mounted filesystem, truncate, writes that grow the file
-/// and preallocation call this first, so those bytes are zero or unmapped
-/// before they can become part of the file.
+/// next mount. On a mounted filesystem, truncate, writes that grow the file,
+/// preallocation and hole punching call this first, so those bytes are zero
+/// or unmapped before they can become part of the file, and a hole punch
+/// never zeroes them in place before the new size is durable.
 pub(crate) fn finish_pending_truncate<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     fs: &mut Ext4FileSystem,
@@ -392,13 +393,13 @@ pub fn truncate<B: BlockIo>(
 /// new size in the running transaction, and `commit_published_shrink`
 /// commits it before anything finishes the shrink; a failed zeroing is not
 /// undone, orphan recovery finishes the shrink after a crash, and on a
-/// mounted filesystem a later truncate, growing write or preallocation
-/// finishes it first, even after the inode loses its last name. Without the commit, these updates would stay in the running
-/// transaction, and a failed or interrupted commit of that transaction would
-/// bring back the old size over a zeroed tail. A shrink to a block boundary
-/// that fits in one transaction zeroes nothing and needs neither. Orphan
-/// recovery and the final reap shrink an inode whose size is already on
-/// disk.
+/// mounted filesystem a later truncate, growing write, preallocation or hole
+/// punch finishes it first, even after the inode loses its last name. Without
+/// the commit, these updates would stay in the running transaction, and a
+/// failed or interrupted commit of that transaction would bring back the old
+/// size over a zeroed tail. A shrink to a block boundary that fits in one
+/// transaction zeroes nothing and needs neither. Orphan recovery and the final
+/// reap shrink an inode whose size is already on disk.
 fn publish_truncate_before_zeroing<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     fs: &mut Ext4FileSystem,
