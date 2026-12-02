@@ -86,18 +86,29 @@ impl<B: BlockIo> Jbd2Dev<B> {
             .filter(|(from, to)| from < to)
     }
 
-    /// Commits whatever still holds freed blocks, making them allocatable.
+    /// Commits the running transaction, making the blocks it freed
+    /// allocatable. With background commits this requests one.
     ///
-    /// Inside a handle the commit must wait for the handle to end, so this
-    /// does nothing. A sealed transaction belongs to another endpoint: the
-    /// caller gets the same progress request as when the log is full.
+    /// No commit can run inside a handle or while a sealed transaction is
+    /// unpublished. The operation then has the blocks that nothing holds, and
+    /// [`Self::require_published_freeing`] answers if it runs out.
     pub(crate) fn commit_freed_blocks(&mut self) -> Ext4Result<()> {
-        if self.active_handle.is_some() || self.held_freed_block_count() == 0 {
+        if self.active_handle.is_some() || self.commits.ensure_idle().is_err() {
             return Ok(());
         }
-        self.commits.require_published_commit()?;
         self.commit_pending_transaction()?;
         Ok(())
+    }
+
+    /// Refuses when publishing a sealed transaction could free blocks.
+    ///
+    /// With background commits the error requests that progress; without them
+    /// the owner of the sealed transaction must publish it.
+    pub(crate) fn require_published_freeing(&mut self) -> Ext4Result<()> {
+        if self.held_freed_block_count() == 0 {
+            return Ok(());
+        }
+        self.commits.require_published_commit()
     }
 }
 

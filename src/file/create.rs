@@ -158,27 +158,32 @@ pub(crate) fn create_inode_at<B: BlockIo>(
     {
         return Err(Ext4Error::invalid_input().with_operation("symlink:target_too_long"));
     }
-    if let CreateInodePayload::Data(data) = payload {
-        // Initial data may take more blocks than the transaction's credits.
-        let data_blocks = data.len().div_ceil(fs.block_size());
-        let data_blocks = u64::try_from(data_blocks).map_err(|_| Ext4Error::overflow())?;
-        fs.release_freed_blocks_for(device, CREATE_TRANSACTION_CREDITS, data_blocks)?;
-    }
+    // Initial data may take more blocks than the transaction's credits.
+    let data_blocks = match payload {
+        CreateInodePayload::Data(data) => u64::try_from(data.len().div_ceil(fs.block_size()))
+            .map_err(|_| Ext4Error::overflow())?,
+        _ => 0,
+    };
     let counters_before = fs.group_counter_snapshot();
-    fs.with_metadata_transaction(device, CREATE_TRANSACTION_CREDITS, |fs, device| {
-        let created = create_inode_at_inner(device, fs, request, payload, file_type)?;
+    fs.with_allocating_transaction(
+        device,
+        CREATE_TRANSACTION_CREDITS,
+        data_blocks,
+        |fs, device| {
+            let created = create_inode_at_inner(device, fs, request, payload, file_type)?;
 
-        // Ordered create writes initialized payload blocks before the metadata
-        // transaction can commit their inode mapping and directory entry.
-        for &block in &created.data_blocks {
-            fs.datablock_cache.flush(device, block)?;
-        }
-        fs.inodetable_cache.flush(device, created.number)?;
-        fs.inodetable_cache.flush(device, request.parent)?;
-        fs.flush_changed_group_metadata(device, &counters_before)?;
-        fs.sync_superblock(device)?;
-        Ok(created.inode)
-    })
+            // Ordered create writes initialized payload blocks before the metadata
+            // transaction can commit their inode mapping and directory entry.
+            for &block in &created.data_blocks {
+                fs.datablock_cache.flush(device, block)?;
+            }
+            fs.inodetable_cache.flush(device, created.number)?;
+            fs.inodetable_cache.flush(device, request.parent)?;
+            fs.flush_changed_group_metadata(device, &counters_before)?;
+            fs.sync_superblock(device)?;
+            Ok(created.inode)
+        },
+    )
 }
 
 fn create_inode_at_inner<B: BlockIo>(

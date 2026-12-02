@@ -189,9 +189,9 @@ fn the_last_run_reserves_the_credits_that_convert_it() {
 #[test]
 fn no_reservation_is_taken_when_preparing_and_converting_do_not_fit_one_transaction() {
     let mut mounted = file_with_blocks(&[0, 2]);
-    // Preparing one run of a tree held in the inode takes eight credits and
-    // converting it two; ten do not fit in nine, though two fit in half.
-    // The hole is preallocated first, because filling it does not fit nine.
+    // Preparing one run of a tree held in the inode takes six credits and
+    // converting it two; eight do not fit in seven, though two fit in half.
+    // The hole is preallocated first, because filling it does not fit seven.
     preallocate_inode(
         &mut mounted.dev,
         &mut mounted.fs,
@@ -201,7 +201,7 @@ fn no_reservation_is_taken_when_preparing_and_converting_do_not_fit_one_transact
         PreallocationOptions::KEEP_SIZE,
     )
     .expect("preallocate");
-    mounted.install_journal(33, 9);
+    mounted.install_journal(27, 7);
     let prepared = mounted.prepare(1, 1);
     assert_eq!(prepared.prepared.len(), 1);
     assert!(prepared.finish_reservation.is_none());
@@ -211,7 +211,7 @@ fn no_reservation_is_taken_when_preparing_and_converting_do_not_fit_one_transact
 #[test]
 fn no_reservation_is_taken_when_converting_needs_more_than_half_a_transaction() {
     // Eleven written blocks with a hole after each of the first ten: the
-    // tree needs an external leaf, so preparing a run takes ten credits and
+    // tree needs an external leaf, so preparing a run takes eight credits and
     // converting the ten runs eleven. Both fit in twenty-one, but eleven is
     // more than half of it.
     let written: Vec<u8> = (0..11).map(|block| 2 * block).collect();

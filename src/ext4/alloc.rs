@@ -129,6 +129,10 @@ impl Ext4FileSystem {
             return Ok(blocks);
         }
 
+        // A caller that asked for a run may still ask for single blocks.
+        if count == 1 {
+            block_dev.require_published_freeing()?;
+        }
         Err(Ext4Error::no_space())
     }
 
@@ -173,9 +177,8 @@ impl Ext4FileSystem {
     /// Commits held freed blocks when an operation may need them.
     ///
     /// Call before the operation's handle starts: a commit cannot run inside
-    /// it. `credits` bounds the metadata blocks the operation allocates and
-    /// `data_blocks` the others. An operation that still finds no space then
-    /// finds none that a commit could give.
+    /// it, so a nested call does nothing. `credits` bounds the metadata blocks
+    /// the operation allocates and `data_blocks` the others.
     pub(crate) fn release_freed_blocks_for<B: BlockIo>(
         &self,
         block_dev: &mut Jbd2Dev<B>,
