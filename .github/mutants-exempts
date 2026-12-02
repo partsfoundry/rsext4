@@ -95,9 +95,9 @@ src/jbd2/jbd2.rs:1076 # the metadata and forced unit access flags share no bits,
 src/jbd2/jbd2.rs:1082 # the committing transaction always ends in the journal flush phase with the current sequence, so neither half can be true on its own
 src/jbd2/jbd2.rs:611 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
 src/jbd2/jbd2.rs:626 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
-src/jbd2/jbd2.rs:1133 # the set is only extended to filter transactions that are still to be scanned, and after the oldest selected transaction there are none, so extending it one step earlier or later changes no write
-src/jbd2/jbd2.rs:1161 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
-src/jbd2/jbd2.rs:1862 # the file type bits and the permission bits share no bits, so `|` and `^` are the same value
+src/jbd2/jbd2.rs:1132 # the set is only extended to filter transactions that are still to be scanned, and after the oldest selected transaction there are none, so extending it one step earlier or later changes no write
+src/jbd2/jbd2.rs:1160 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
+src/jbd2/jbd2.rs:1861 # the file type bits and the permission bits share no bits, so `|` and `^` are the same value
 src/disknode/inode.rs:75 # the header bytes that these indices reach are all zero
 src/disknode/inode.rs:76 # the header bytes that these indices reach are all zero
 src/disknode/inode.rs:114 # the two halves of the value do not share bits, so | and ^ agree
