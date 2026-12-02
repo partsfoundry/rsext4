@@ -9,18 +9,14 @@
 //! - Supporting configuration and utilities (`config`, `endian`, `tool`)
 
 #![no_std]
-// Unsafe code lives only in `crc32c`, which allows it for the CPU instructions of its hardware path
-// and their tests; every other module is safe code.
+// Unsafe code lives only in `crc32c`, which allows it for the CPU instructions of its hardware path,
+// the `unsafe fn` that turns that path on, and their tests; every other module is safe code.
 #![deny(unsafe_code)]
 extern crate alloc;
 
 #[cfg(test)]
 extern crate std;
-// Under Miri only the tests of `crc32c`, the one module that holds unsafe code, are built. Every
-// other test module is `not(miri)`: it reaches no unsafe code of this crate, and its filesystem
-// images take minutes per test under Miri, so the whole suite would run for many hours.
 #[cfg(test)]
-#[cfg(not(miri))]
 mod test_contracts;
 
 // Re-export shared configuration constants for external callers.
