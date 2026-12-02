@@ -1,8 +1,8 @@
 # Only the weekly mutation run (.github/workflows/mutation.yml, test-tool nextest) runs this
 # crate's tests under nextest. Every other run uses cargo test, which never reads this file.
 #
-# A test that runs for two minutes is ended and counts as failed. The slowest test takes about two
-# seconds on a hosted runner, so no test that passes comes near it. A mutant that turns a loop
+# A test that runs for two minutes is ended and counts as failed. Outside the growth
+# interruption tests, no test that passes comes near it on a hosted runner. A mutant that turns a loop
 # into one that never ends spins the tests that reach it, and nextest's `--max-fail=1:immediate`,
 # which the mutation run passes, ends the run at the first failure. Without a limit here the
 # first tests to spin take all four of a hosted runner's test threads, no test is left to fail,
@@ -11,9 +11,9 @@
 #
 # The growth interruption tests in `tests/filesystem_growth.rs` grow an image through many
 # interruption points and check each with e2fsck. As one test that took about 70 seconds at the
-# median, up to 120 seconds on a busy runner, and once over 300 seconds on a slow one: it timed out
-# under mutants that change no behavior, which counted those mutants as caught and called their
-# exemptions stale. They are now several tests, the slowest about a third of that time, and keep
+# median, up to 120 seconds on a busy runner and 200 seconds on a slow one, where it passed five
+# minutes under a mutant that changes no behavior, which counted that mutant as caught and called
+# its exemption stale. They are now several tests, the slowest about a third of that time, and keep
 # five minutes because they run at once on a busy runner; a mutant that makes one spin is still
 # ended.
 #
@@ -23,5 +23,5 @@
 slow-timeout = { period = "60s", terminate-after = 2 }
 
 [[profile.default.overrides]]
-filter = 'binary(filesystem_growth) and test(/^growth_(with|under)_/)'
+filter = 'binary(filesystem_growth) and test(/^growth_(with_(checksummed|legacy)_descriptors_recovers_interruptions|under_journal_pressure_recovers_interruptions_share_[1-4]_of_4)$/)'
 slow-timeout = { period = "60s", terminate-after = 5 }

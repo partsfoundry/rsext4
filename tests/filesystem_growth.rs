@@ -520,7 +520,9 @@ fn fault_device(
 // test. Each test selects cuts around journal descriptors, commits, home superblock/GDT
 // writes and flushes, then proves a fresh growing mount preserves files and passes
 // e2fsck, and compares already-grown I/O with an ordinary mount. The journal-pressure
-// image has the most cuts, so four tests divide them; each cut belongs to exactly one.
+// image has the most cuts, so four tests divide them. Each builds its own image, and the
+// cut positions follow from the geometry, which is the same for all four, so each cut
+// belongs to exactly one.
 
 /// Cuts a growth whose descriptors are 64 bytes and checksummed.
 #[test]
@@ -544,44 +546,44 @@ fn growth_with_legacy_descriptors_recovers_interruptions() {
     );
 }
 
-/// Cuts a growth that reclaims its journal before it ends, at the first of every four cuts.
+/// Cuts a growth that reclaims its journal before it ends, at the first cut of every four.
 #[test]
-fn growth_under_journal_pressure_recovers_the_first_quarter_of_interruptions() {
+fn growth_under_journal_pressure_recovers_interruptions_share_1_of_4() {
     interrupted_growth_round_trip(
-        "pressure-first",
+        "pressure-1",
         "metadata_csum,64bit,orphan_file",
         true,
         CutShare { index: 0, of: 4 },
     );
 }
 
-/// Cuts a growth that reclaims its journal before it ends, at the second of every four cuts.
+/// Cuts a growth that reclaims its journal before it ends, at the second cut of every four.
 #[test]
-fn growth_under_journal_pressure_recovers_the_second_quarter_of_interruptions() {
+fn growth_under_journal_pressure_recovers_interruptions_share_2_of_4() {
     interrupted_growth_round_trip(
-        "pressure-second",
+        "pressure-2",
         "metadata_csum,64bit,orphan_file",
         true,
         CutShare { index: 1, of: 4 },
     );
 }
 
-/// Cuts a growth that reclaims its journal before it ends, at the third of every four cuts.
+/// Cuts a growth that reclaims its journal before it ends, at the third cut of every four.
 #[test]
-fn growth_under_journal_pressure_recovers_the_third_quarter_of_interruptions() {
+fn growth_under_journal_pressure_recovers_interruptions_share_3_of_4() {
     interrupted_growth_round_trip(
-        "pressure-third",
+        "pressure-3",
         "metadata_csum,64bit,orphan_file",
         true,
         CutShare { index: 2, of: 4 },
     );
 }
 
-/// Cuts a growth that reclaims its journal before it ends, at the fourth of every four cuts.
+/// Cuts a growth that reclaims its journal before it ends, at the fourth cut of every four.
 #[test]
-fn growth_under_journal_pressure_recovers_the_fourth_quarter_of_interruptions() {
+fn growth_under_journal_pressure_recovers_interruptions_share_4_of_4() {
     interrupted_growth_round_trip(
-        "pressure-fourth",
+        "pressure-4",
         "metadata_csum,64bit,orphan_file",
         true,
         CutShare { index: 3, of: 4 },
