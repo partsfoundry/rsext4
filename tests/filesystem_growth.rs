@@ -520,9 +520,10 @@ fn fault_device(
 // test. Each test selects cuts around journal descriptors, commits, home superblock/GDT
 // writes and flushes, then proves a fresh growing mount preserves files and passes
 // e2fsck, and compares already-grown I/O with an ordinary mount. The journal-pressure
-// image has the most cuts, so four tests divide them. Each builds its own image, and the
-// cut positions follow from the geometry, which is the same for all four, so each cut
-// belongs to exactly one.
+// image has the most cuts, so four tests divide them. Each builds its own image,
+// and the cut positions follow from the geometry and features, which are the same for all
+// four; what differs, such as the UUID, changes bytes and not the order of writes. So each
+// cut belongs to exactly one.
 
 /// Cuts a growth whose descriptors are 64 bytes and checksummed.
 #[test]
