@@ -169,7 +169,11 @@ impl Fuzz {
     }
 
     fn commit(&mut self, choice: u64) -> Ext4Result<()> {
-        if self.mode == Mode::Background || self.sealed.is_some() {
+        if self.sealed.is_some() {
+            return Ok(());
+        }
+        if self.mode == Mode::Background {
+            drive_journal_progress(&mut self.mount);
             return Ok(());
         }
         if self.mode == Mode::Sealed && choice > 96 {
