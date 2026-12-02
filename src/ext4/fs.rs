@@ -115,10 +115,12 @@ impl Ext4FileSystem {
         credits: impl Into<TransactionCredits>,
         operation: impl FnOnce(&mut Self, &mut Jbd2Dev<B>) -> Ext4Result<T>,
     ) -> Ext4Result<T> {
+        let credits = credits.into();
+        self.release_freed_blocks_for(block_dev, credits, 1)?;
         let _read_visibility = self.inodetable_cache.pause_readers();
         let snapshot = MetadataTransactionSnapshot::capture(self);
-        let result = block_dev
-            .with_transaction_credits(credits.into(), |block_dev| operation(self, block_dev));
+        let result =
+            block_dev.with_transaction_credits(credits, |block_dev| operation(self, block_dev));
         if result.is_err() {
             snapshot.restore(self);
         }

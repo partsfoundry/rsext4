@@ -246,6 +246,7 @@ fn convert_initialized_range_to_unwritten<B: BlockIo>(
                 .checked_mul(2)
                 .and_then(|value| value.checked_add(8))
                 .ok_or_else(Ext4Error::overflow)?;
+            fs.release_freed_blocks_for(device, credits, 0)?;
             device.with_transaction_handle(credits, |device| {
                 ExtentTree::with_filesystem(inode, fs, inode_num).prepare_initialized_zero(
                     fs,

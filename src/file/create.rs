@@ -158,6 +158,12 @@ pub(crate) fn create_inode_at<B: BlockIo>(
     {
         return Err(Ext4Error::invalid_input().with_operation("symlink:target_too_long"));
     }
+    if let CreateInodePayload::Data(data) = payload {
+        // Initial data may take more blocks than the transaction's credits.
+        let data_blocks = data.len().div_ceil(fs.block_size());
+        let data_blocks = u64::try_from(data_blocks).map_err(|_| Ext4Error::overflow())?;
+        fs.release_freed_blocks_for(device, CREATE_TRANSACTION_CREDITS, data_blocks)?;
+    }
     let counters_before = fs.group_counter_snapshot();
     fs.with_metadata_transaction(device, CREATE_TRANSACTION_CREDITS, |fs, device| {
         let created = create_inode_at_inner(device, fs, request, payload, file_type)?;

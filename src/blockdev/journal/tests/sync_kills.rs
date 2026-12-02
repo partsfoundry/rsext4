@@ -61,6 +61,7 @@ fn single_pending_owners() -> [(&'static str, LeavePending); 8] {
                 phase: Jbd2CommitPhase::Flush,
                 updates: empty_update_list(),
                 revoked_blocks: empty_revoke_list(),
+                freed_blocks: FreedBlocks::default(),
             });
         }),
         ("a checkpoint transaction", |dev| {
@@ -86,6 +87,7 @@ fn single_pending_owners() -> [(&'static str, LeavePending); 8] {
                 touched_metadata_blocks: Vec::new(),
                 queue_snapshot: Vec::new(),
                 revoke_snapshot: Vec::new(),
+                freed_snapshot: FreedBlocks::default(),
             });
         }),
         ("an active direct handle", |dev| {

@@ -89,6 +89,7 @@ pub(super) fn prepare_unwritten_write<B: BlockIo>(
                         .checked_add(reserved_finish_credits)
                         .is_some_and(|total| total <= limit)
             });
+        fs.release_freed_blocks_for(device, prepare_credits, 0)?;
         let prepare = |device: &mut Jbd2Dev<B>| {
             {
                 let mut tree = ExtentTree::with_filesystem(&mut inode, fs, inode_num);

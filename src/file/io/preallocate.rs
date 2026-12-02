@@ -81,6 +81,7 @@ pub fn preallocate_inode<B: BlockIo>(
             .unwrap_or(end_lbn)
             .min(max_run_end);
         let requested = u32::try_from(hole_end - logical).map_err(|_| Ext4Error::overflow())?;
+        fs.release_freed_blocks_for(device, transaction_credits, u64::from(requested))?;
         let counters_before = fs.group_counter_snapshot();
         let current_inode = inode;
         let chunk = fs.with_metadata_transaction(device, transaction_credits, |fs, device| {
