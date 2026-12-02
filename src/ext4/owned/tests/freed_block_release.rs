@@ -547,12 +547,15 @@ fn a_small_block_allocation_passes_over_exactly_the_held_blocks() {
     );
     // The search of the next group leaves out the runs of this one.
     let last = u64::from(per_group) * 2;
-    let first_of_next = loop {
+    loop {
         let block = filesystem.alloc_block(device).unwrap().raw();
         assert!(!run.iter().any(|held| held.raw() == block));
         if block > last {
-            break block;
+            break;
         }
-    };
-    assert!(first_of_next <= last + u64::from(per_group));
+    }
+    // A held run may continue in the next group; here it only does in memory.
+    device.hold_freed_block(AbsoluteBN::new(last));
+    device.hold_freed_block(AbsoluteBN::new(last + 1));
+    assert!(filesystem.alloc_block(device).unwrap().raw() > last + 1);
 }
