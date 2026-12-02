@@ -370,3 +370,23 @@ fn an_unwritten_write_that_splits_a_full_leaf_above_32_bits_points_at_the_new_le
     expected.insert((count - 9) as usize, (target + 1, true));
     assert_eq!(reached(&mut tree, &mut dev), expected);
 }
+
+#[test]
+fn a_split_reserves_its_nodes_and_the_groups_it_can_allocate_in() {
+    let (_, mut fs) = high_filesystem(false);
+    for (groups, depth, credits) in [
+        (1, 0, 7),
+        (1, 3, 13),
+        (2, 0, 10),
+        (3, 0, 10),
+        (3, 1, 15),
+        (100, 3, 25),
+    ] {
+        fs.group_count = groups;
+        assert_eq!(
+            extent_split_transaction_credits(&fs, depth),
+            Ok(credits),
+            "{groups} groups, depth {depth}"
+        );
+    }
+}
