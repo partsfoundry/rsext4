@@ -1,21 +1,21 @@
 # Only the weekly mutation run (.github/workflows/mutation.yml, test-tool nextest) runs this
 # crate's tests under nextest. Every other run uses cargo test, which never reads this file.
 #
-# A test that runs for two minutes is ended and counts as failed. The slowest test takes about two
-# seconds on a hosted runner, so no test that passes comes near it. A mutant that turns a loop
-# into one that never ends spins the tests that reach it, and nextest's `--max-fail=1:immediate`,
-# which the mutation run passes, ends the run at the first failure. Without a limit here the
-# first tests to spin take all four of a hosted runner's test threads, no test is left to fail,
-# and cargo-mutants reports a timeout at three times the unmutated run. With it the spinning tests
-# fail at two minutes, the run stops, and the mutant is caught.
+# A test that runs for two minutes is ended and counts as failed. Outside the growth interruption
+# tests, no test that passes comes near it on a hosted runner. A mutant that turns a loop into one
+# that never ends spins the tests that reach it, and nextest's `--max-fail=1:immediate`, which the
+# mutation run passes, ends the run at the first failure. Without a limit here the first tests to
+# spin take all four of a hosted runner's test threads, no test is left to fail, and cargo-mutants
+# reports a timeout at three times the unmutated run. With it the spinning tests fail at two
+# minutes, the run stops, and the mutant is caught.
 #
-# Most tests take under a second on a hosted runner, and every test but one passes well inside two
-# minutes (the next slowest peaks near 70 seconds). The exception is
-# `growth_recovers_commit_checkpoint_and_flush_interruptions` in `tests/filesystem_growth.rs`, which
-# grows three images through every interruption point and checks each with e2fsck: it takes about
-# 70 seconds at the median and up to 120 seconds when the runner is busy. At the two-minute limit
-# it timed out under a mutant that changes no behavior, which counted that mutant as caught and
-# called its exemption stale. It gets five minutes; a mutant that makes it spin is still ended.
+# The growth interruption tests in `tests/filesystem_growth.rs` grow an image through many
+# interruption points and check each with e2fsck. As a single test they took about 70 seconds at the
+# median, up to 120 seconds on a busy runner and 200 seconds on a slow one, where it passed five
+# minutes under a mutant that changes no behavior, which counted that mutant as caught and called
+# its exemption stale. They are now several tests, the slowest about a third of that time, and keep
+# five minutes because they run at once on a busy runner; a mutant that makes one spin is still
+# ended.
 #
 # The memory a runaway test takes is bounded by the mutation template, which runs each test
 # process under an address-space limit.
@@ -23,5 +23,5 @@
 slow-timeout = { period = "60s", terminate-after = 2 }
 
 [[profile.default.overrides]]
-filter = 'binary(filesystem_growth) and test(=growth_recovers_commit_checkpoint_and_flush_interruptions)'
+filter = 'binary(filesystem_growth) and test(/^growth_(with_(checksummed|legacy)_descriptors_recovers_interruptions|under_journal_pressure_recovers_interruptions_share_[1-4]_of_4)$/)'
 slow-timeout = { period = "60s", terminate-after = 5 }
