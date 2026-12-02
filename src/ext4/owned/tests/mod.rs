@@ -9,6 +9,7 @@ use crate::{DeviceCapabilities, DeviceGeometry, ForkBlockIo, NoopObserver, Secto
 
 mod directory;
 mod directory_read;
+mod freed_block_fuzz;
 mod freed_block_release;
 mod freed_block_reuse;
 mod inode_load;
