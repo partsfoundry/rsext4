@@ -292,6 +292,32 @@ fn a_preallocation() {
     .check();
 }
 
+/// The free blocks exceed the credits, but the data takes them all.
+#[test]
+fn a_preallocation_that_takes_tree_blocks_after_its_data() {
+    Case {
+        prepare: file_with_a_full_root,
+        operate: |mount, number| {
+            let options = PreallocationOptions::KEEP_SIZE;
+            mount.preallocate_inode(number, 100 * BLOCK, 40 * BLOCK, options)
+        },
+        spare: 40,
+    }
+    .check();
+}
+
+#[test]
+fn a_write_that_takes_tree_blocks_after_its_data() {
+    Case {
+        prepare: file_with_a_full_root,
+        operate: |mount, number| {
+            mount.write_inode(number, 100 * BLOCK, &alloc::vec![7; 40 * BLOCK as usize])
+        },
+        spare: 40,
+    }
+    .check();
+}
+
 #[test]
 fn a_split_by_a_write_that_takes_two_tree_blocks() {
     Case {
@@ -438,6 +464,54 @@ fn an_unlink_on_a_full_filesystem_commits_nothing() {
     assert_eq!(full.mount.device.held_freed_block_count(), 8 + 16);
 }
 
+#[test]
+fn an_extended_attribute_in_the_inode_commits_nothing() {
+    let case = Case {
+        prepare: empty_file,
+        operate: |mount, number| {
+            let mode = XattrSetMode::Upsert;
+            mount.set_xattr(number, XattrNamespace::User, b"name", &[7; 8], mode)
+        },
+        spare: 0,
+    };
+    let mut full = case.full_with_held_blocks();
+    (case.operate)(&mut full.mount, full.subject).unwrap();
+    assert_eq!(full.mount.device.held_freed_block_count(), 8);
+}
+
+#[test]
+fn a_commit_runs_only_when_the_blocks_do_not_suffice() {
+    let case = Case {
+        spare: 10,
+        ..MAKE_DIRECTORY
+    };
+    let mut full = case.full_with_held_blocks();
+    for (data_blocks, held) in [(2, 8), (3, 0)] {
+        let (filesystem, device) = (&mut full.mount.filesystem, &mut full.mount.device);
+        filesystem
+            .release_freed_blocks_for(device, 8, data_blocks)
+            .unwrap();
+        assert_eq!(device.held_freed_block_count(), held);
+    }
+}
+
+#[test]
+fn a_sealed_commit_that_frees_nothing_leaves_no_space() {
+    let mut full = MAKE_DIRECTORY.full();
+    full.mount
+        .set_xattr(
+            full.old,
+            XattrNamespace::User,
+            b"name",
+            &[7; 8],
+            XattrSetMode::Upsert,
+        )
+        .unwrap();
+    let _sealed = full.mount.prepare_sync().unwrap();
+    let error = (MAKE_DIRECTORY.operate)(&mut full.mount, full.subject).unwrap_err();
+    assert_eq!(error.kind(), Ext4ErrorKind::NoSpace);
+}
+
 /// The first data block of a filesystem with 1 KiB blocks is block 1, so a
 /// block number and its bit differ in every group.
 #[test]
@@ -471,4 +545,14 @@ fn a_small_block_allocation_passes_over_exactly_the_held_blocks() {
         filesystem.alloc_blocks(device, 2).unwrap()[0].raw(),
         next.raw() + 1
     );
+    // The search of the next group leaves out the runs of this one.
+    let last = u64::from(per_group) * 2;
+    let first_of_next = loop {
+        let block = filesystem.alloc_block(device).unwrap().raw();
+        assert!(!run.iter().any(|held| held.raw() == block));
+        if block > last {
+            break block;
+        }
+    };
+    assert!(first_of_next <= last + u64::from(per_group));
 }
