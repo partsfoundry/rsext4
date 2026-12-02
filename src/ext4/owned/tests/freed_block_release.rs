@@ -198,17 +198,7 @@ fn legacy_file(mount: &mut TestMount) -> InodeNumber {
 
 #[test]
 fn a_directory() {
-    Case {
-        prepare: root,
-        operate: |mount, root| {
-            let permissions = FilePermissions::new(0o700).unwrap();
-            mount
-                .create_directory(context(), root, name(b"directory"), permissions)
-                .map(drop)
-        },
-        spare: 0,
-    }
-    .check();
+    MAKE_DIRECTORY.check();
 }
 
 #[test]
@@ -342,6 +332,69 @@ fn a_write_to_a_legacy_file() {
         spare: 0,
     }
     .check();
+}
+
+#[test]
+fn a_write_to_a_legacy_file_that_takes_an_indirect_block() {
+    Case {
+        prepare: legacy_file,
+        operate: |mount, number| mount.write_inode(number, 12 * BLOCK, &[7; BLOCK as usize]),
+        spare: 1,
+    }
+    .check();
+}
+
+const MAKE_DIRECTORY: Case = Case {
+    prepare: root,
+    operate: |mount, root| {
+        let permissions = FilePermissions::new(0o700).unwrap();
+        mount
+            .create_directory(context(), root, name(b"directory"), permissions)
+            .map(drop)
+    },
+    spare: 0,
+};
+
+#[test]
+fn the_blocks_that_nothing_holds_serve_while_a_commit_is_sealed() {
+    let case = Case {
+        spare: 1,
+        ..MAKE_DIRECTORY
+    };
+    let mut full = case.full_with_held_blocks();
+    let sealed = full.mount.prepare_sync().unwrap();
+    full.mount.truncate_inode(full.old, BLOCK).unwrap();
+    (case.operate)(&mut full.mount, full.subject).unwrap();
+    let mut receipt = sealed.execute();
+    full.mount.finish_sync(&mut receipt).unwrap();
+}
+
+#[test]
+fn a_run_that_does_not_fit_leaves_single_blocks_to_try() {
+    let mut full = Case {
+        spare: 1,
+        ..MAKE_DIRECTORY
+    }
+    .full_with_held_blocks();
+    let _sealed = full.mount.prepare_sync().unwrap();
+    let (filesystem, device) = (&mut full.mount.filesystem, &mut full.mount.device);
+    let error = filesystem.alloc_blocks(device, 2).unwrap_err();
+    assert_eq!(error.kind(), Ext4ErrorKind::NoSpace);
+    filesystem.alloc_block(device).unwrap();
+    let error = filesystem.alloc_block(device).unwrap_err();
+    assert_eq!(error.kind(), Ext4ErrorKind::Busy);
+}
+
+#[test]
+fn no_commit_is_tried_inside_a_handle() {
+    let mut full = MAKE_DIRECTORY.full_with_held_blocks();
+    full.mount
+        .filesystem
+        .with_metadata_transaction(&mut full.mount.device, 1, |filesystem, device| {
+            filesystem.release_freed_blocks_for(device, 1, 0)
+        })
+        .unwrap();
+    assert_eq!(full.mount.device.held_freed_block_count(), 8);
 }
 
 /// Frees and shifts blocks but takes none.
