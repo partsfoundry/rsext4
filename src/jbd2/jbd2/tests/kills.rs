@@ -1110,3 +1110,20 @@ fn a_transaction_that_only_revokes_writes_a_revoke_block_and_a_commit_and_no_des
     assert_eq!(commit.h_blocktype, JBD2_BLOCKTYPE_COMMIT);
     assert_eq!(writer.head, 3);
 }
+
+#[test]
+fn a_replay_buffer_reserves_what_it_is_asked_for_and_reports_a_reservation_it_cannot_make() {
+    let buffer = JBD2DEVSYSTEM::allocate_replay_buffer(3 * BLOCK_SIZE, 5, "jbd2:test_buffer")
+        .expect("a small reservation succeeds");
+    assert!(buffer.is_empty());
+    assert!(buffer.capacity() >= 3 * BLOCK_SIZE);
+
+    // try_reserve_exact returns an error for a capacity past isize::MAX bytes, so the test reaches
+    // the refusal without exhausting memory.
+    let failure = JBD2DEVSYSTEM::allocate_replay_buffer(usize::MAX, 7, "jbd2:test_buffer")
+        .expect_err("a reservation past isize::MAX is refused");
+    assert_eq!(failure.phase(), JournalReplayPhase::Replay);
+    assert_eq!(failure.cause().kind(), Ext4ErrorKind::NoMemory);
+    assert_eq!(operation::<()>(Err(failure.cause())), "jbd2:test_buffer");
+    assert_eq!(failure.restart_rel(), Some(7));
+}
