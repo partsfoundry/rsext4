@@ -18,6 +18,7 @@ mod mmp;
 mod pending_shrink;
 mod read;
 mod shutdown;
+mod split_power_loss;
 mod write;
 
 type TestMount = Ext4<MemoryDevice, MountedServices<(), NoopObserver>>;
