@@ -10,7 +10,7 @@ use crate::{
     PreallocationOptions, RangeOperation, ZeroRangeOptions,
     blockgroup_description::Ext4GroupDesc,
     bmalloc::{AbsoluteBN, BGIndex},
-    cache::bitmap::CacheKey,
+    cache::bitmap::{BitmapCache, CacheKey},
     extents_tree::{ExtentNode, ExtentTree},
 };
 
@@ -106,6 +106,68 @@ fn a_bitmap_changed_without_changing_its_count_is_committed() {
     let mut remounted = power_loss(&mut mount);
     assert!(block_is_used(&mut remounted, other));
     assert!(!block_is_used(&mut remounted, taken));
+    assert_allocation_agrees(&mut remounted, number);
+}
+
+#[test]
+fn a_split_publishes_the_free_block_count_of_the_superblock() {
+    let (mut mount, number) = file_with_one_split(Extent::Unwritten);
+    let free = free_blocks(&mount);
+    write_second_block(&mut mount, number);
+    assert_eq!(free_blocks(&mount), free - 2);
+    mount.device.commit().unwrap();
+    let mut bytes = [0; BLOCK as usize];
+    mount
+        .device
+        .read_blocks(&mut bytes, AbsoluteBN::new(0), 1)
+        .unwrap();
+    let superblock = &bytes[1024..];
+    assert_eq!(superblock[0x0c..0x10], (free as u32 - 2).to_le_bytes());
+}
+
+#[test]
+fn a_split_can_write_a_dirty_bitmap_out_of_a_full_cache() {
+    for extent in [Extent::Unwritten, Extent::Written] {
+        let (mut mount, number) = file_with_one_split(extent);
+        mount.filesystem.bitmap_cache = BitmapCache::new(1);
+        mount.filesystem.alloc_inode(&mut mount.device).unwrap();
+        match extent {
+            Extent::Unwritten => write_second_block(&mut mount, number),
+            Extent::Written => zero_block(&mut mount, number, SECOND_SPLIT),
+        }
+    }
+}
+
+#[test]
+fn a_committed_write_past_the_end_keeps_the_size_with_the_written_extent() {
+    let mut mount = mounted_filesystem();
+    let number = create_file(&mut mount);
+    mount
+        .preallocate_inode(
+            number,
+            0,
+            FILE_BLOCKS * BLOCK,
+            PreallocationOptions::KEEP_SIZE,
+        )
+        .unwrap();
+    mount.write_inode(number, 0, &[7; BLOCK as usize]).unwrap();
+    mount
+        .write_inode(number, SECOND_SPLIT * BLOCK, &[7; BLOCK as usize])
+        .unwrap();
+    mount.sync().unwrap();
+    mount
+        .write_inode(number, 10 * BLOCK, &[7; BLOCK as usize])
+        .unwrap();
+    mount.device.commit().unwrap();
+
+    let mut remounted = power_loss(&mut mount);
+    let size = remounted
+        .filesystem
+        .get_inode_by_num(&mut remounted.device, number)
+        .unwrap()
+        .size();
+    assert_eq!(size, 11 * BLOCK);
+    assert_eq!(tree_blocks(&mut remounted, number).len(), 2);
     assert_allocation_agrees(&mut remounted, number);
 }
 
