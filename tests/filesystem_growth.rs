@@ -515,26 +515,100 @@ fn fault_device(
     )
 }
 
-/// Selects cuts around journal descriptors, commits, home superblock/GDT writes
-/// and flushes, then proves a fresh growing mount preserves files and passes
-/// e2fsck. Also compares already-grown I/O with an ordinary mount.
+// Several tests rather than one, because every cut grows an image again and checks it
+// with e2fsck: in series the cuts can pass the time limit the mutation run sets on one
+// test. Each test selects cuts around journal descriptors, commits, home superblock/GDT
+// writes and flushes, then proves a fresh growing mount preserves files and passes
+// e2fsck, and compares already-grown I/O with an ordinary mount. The journal-pressure
+// image has the most cuts, so four tests divide them; each cut belongs to exactly one.
+
+/// Cuts a growth whose descriptors are 64 bytes and checksummed.
 #[test]
-fn growth_recovers_commit_checkpoint_and_flush_interruptions() {
-    for features in [
+fn growth_with_checksummed_descriptors_recovers_interruptions() {
+    interrupted_growth_round_trip(
+        "checksummed",
         "metadata_csum,64bit,orphan_file",
+        false,
+        CutShare { index: 0, of: 1 },
+    );
+}
+
+/// Cuts a growth whose legacy descriptors are 32 bytes, with resize-inode pointers.
+#[test]
+fn growth_with_legacy_descriptors_recovers_interruptions() {
+    interrupted_growth_round_trip(
+        "legacy",
         "^metadata_csum,^64bit,^uninit_bg,^orphan_file",
-    ] {
-        interrupted_growth_round_trip(features, false);
-    }
-    interrupted_growth_round_trip("metadata_csum,64bit,orphan_file", true);
+        false,
+        CutShare { index: 0, of: 1 },
+    );
+}
+
+/// Cuts a growth that reclaims its journal before it ends, at the first of every four cuts.
+#[test]
+fn growth_under_journal_pressure_recovers_the_first_quarter_of_interruptions() {
+    interrupted_growth_round_trip(
+        "pressure-first",
+        "metadata_csum,64bit,orphan_file",
+        true,
+        CutShare { index: 0, of: 4 },
+    );
+}
+
+/// Cuts a growth that reclaims its journal before it ends, at the second of every four cuts.
+#[test]
+fn growth_under_journal_pressure_recovers_the_second_quarter_of_interruptions() {
+    interrupted_growth_round_trip(
+        "pressure-second",
+        "metadata_csum,64bit,orphan_file",
+        true,
+        CutShare { index: 1, of: 4 },
+    );
+}
+
+/// Cuts a growth that reclaims its journal before it ends, at the third of every four cuts.
+#[test]
+fn growth_under_journal_pressure_recovers_the_third_quarter_of_interruptions() {
+    interrupted_growth_round_trip(
+        "pressure-third",
+        "metadata_csum,64bit,orphan_file",
+        true,
+        CutShare { index: 2, of: 4 },
+    );
+}
+
+/// Cuts a growth that reclaims its journal before it ends, at the fourth of every four cuts.
+#[test]
+fn growth_under_journal_pressure_recovers_the_fourth_quarter_of_interruptions() {
+    interrupted_growth_round_trip(
+        "pressure-fourth",
+        "metadata_csum,64bit,orphan_file",
+        true,
+        CutShare { index: 3, of: 4 },
+    );
+}
+
+/// The share of an image's cuts one test takes: each cut whose position among them, modulo
+/// `of`, is `index`.
+struct CutShare {
+    /// Which of the `of` shares, counting from zero.
+    index: usize,
+    /// How many shares the cuts divide into.
+    of: usize,
 }
 
 /// Exercises the same durable growth/recovery contract with `features` selecting
 /// checksummed descriptors or legacy reserved-GDT pointer records. Every cut
 /// reopens the image and must preserve files, capacity and Linux consistency.
-fn interrupted_growth_round_trip(features: &str, journal_pressure: bool) {
+/// `name` keeps the images apart from those of a test running at the same time.
+fn interrupted_growth_round_trip(
+    name: &str,
+    features: &str,
+    journal_pressure: bool,
+    share: CutShare,
+) {
     let directory =
-        std::env::temp_dir().join(format!("rsext4-growth-fault-{}", std::process::id()));
+        std::env::temp_dir().join(format!("rsext4-growth-fault-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let original = directory.join("original.img");
     let baseline = directory.join("baseline.img");
@@ -794,7 +868,7 @@ fn interrupted_growth_round_trip(features: &str, journal_pressure: bool) {
         "must exercise partial-group, new-group and GDT-boundary transactions"
     );
     drop(operations);
-    for cut in cuts {
+    for cut in cuts.into_iter().skip(share.index).step_by(share.of) {
         copy_image(&original, &attempt);
         let (mut device, _) = fault_device(&attempt, Some(cut));
         if let Ok(filesystem) = Ext4FileSystem::mount_growing(&mut device) {

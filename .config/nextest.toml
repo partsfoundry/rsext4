@@ -9,13 +9,13 @@
 # and cargo-mutants reports a timeout at three times the unmutated run. With it the spinning tests
 # fail at two minutes, the run stops, and the mutant is caught.
 #
-# Most tests take under a second on a hosted runner, and every test but one passes well inside two
-# minutes (the next slowest peaks near 70 seconds). The exception is
-# `growth_recovers_commit_checkpoint_and_flush_interruptions` in `tests/filesystem_growth.rs`, which
-# grows three images through every interruption point and checks each with e2fsck: it takes about
-# 70 seconds at the median and up to 120 seconds when the runner is busy. At the two-minute limit
-# it timed out under a mutant that changes no behavior, which counted that mutant as caught and
-# called its exemption stale. It gets five minutes; a mutant that makes it spin is still ended.
+# The growth interruption tests in `tests/filesystem_growth.rs` grow an image through many
+# interruption points and check each with e2fsck. As one test that took about 70 seconds at the
+# median, up to 120 seconds on a busy runner, and once over 300 seconds on a slow one: it timed out
+# under mutants that change no behavior, which counted those mutants as caught and called their
+# exemptions stale. They are now several tests, the slowest about a third of that time, and keep
+# five minutes because they run at once on a busy runner; a mutant that makes one spin is still
+# ended.
 #
 # The memory a runaway test takes is bounded by the mutation template, which runs each test
 # process under an address-space limit.
@@ -23,5 +23,5 @@
 slow-timeout = { period = "60s", terminate-after = 2 }
 
 [[profile.default.overrides]]
-filter = 'binary(filesystem_growth) and test(=growth_recovers_commit_checkpoint_and_flush_interruptions)'
+filter = 'binary(filesystem_growth) and test(/^growth_(with|under)_/)'
 slow-timeout = { period = "60s", terminate-after = 5 }
