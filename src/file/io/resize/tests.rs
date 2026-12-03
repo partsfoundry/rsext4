@@ -19,6 +19,8 @@ use crate::{
     mkfs_with_options,
 };
 
+mod orphan_walk;
+
 const BLOCK: usize = 1024;
 const BLOCKS: usize = 30000;
 const GIB: u64 = 1 << 30;
