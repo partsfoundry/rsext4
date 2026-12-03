@@ -65,3 +65,10 @@ path = "fuzz_targets/journal_replay.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "power_loss"
+path = "fuzz_targets/power_loss.rs"
+test = false
+doc = false
+bench = false
