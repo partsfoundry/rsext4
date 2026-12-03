@@ -23,7 +23,7 @@ The body of each target is a function of the same name in `src/targets.rs`, and 
 
 The walks are bounded (at most 512 inodes, and at most 256 KiB read from each file), so no single input can hold up an iteration with a huge image or a directory cycle.
 
-The body of `power_loss` is the model in `../tests/power_loss_fuzz/model.rs`, which the test `../tests/power_loss_fuzz.rs` runs with fixed seeds. The target reads at most 1024 bytes, some 120 operations, so that one input ends within seconds.
+The body of `power_loss` is the model in `../tests/power_loss_fuzz/model.rs`, which the test `../tests/power_loss_fuzz.rs` runs with fixed seeds. The target reads at most 1024 bytes, at most 146 operations, so that one input ends within seconds.
 
 ## Seed corpus
 
@@ -33,7 +33,7 @@ sh make-seeds.sh            # writes ./corpus/<target>/
 
 The script uses `mke2fs` (e2fsprogs 1.47 or later) and a fixed time to build a few small images: 1 KiB and 4 KiB blocks, with and without `metadata_csum`, a large directory indexed by `e2fsck -D`, and an image with one committed journal transaction that needs recovery. The seeds of each parser target are cut from these images.
 
-The seeds of `power_loss` are committed under `seeds/power_loss/`: one per block size and way of committing, recorded from the fixed-seed test, and one sequence that failed before fix 29 of `../CHANGES.md`. libFuzzer needs them, since without a seed it starts with inputs of a few bytes, too short for two operations.
+The seeds of `power_loss` are committed under `seeds/power_loss/`: one per block size and way of committing, fifty steps of the generator of the fixed-seed test, and one sequence that failed before fix 29 of `../CHANGES.md`. libFuzzer needs them, since without a seed it starts with inputs of a few bytes, too short for two operations.
 
 ## Running
 
@@ -44,7 +44,8 @@ cargo fuzz run -O mount_and_walk corpus/mount_and_walk -- -max_total_time=600 -m
 The whole-image targets need `-max_len` at least the size of the seed image (the `journal_replay` seed is 3 MiB).
 
 ```sh
-cargo fuzz run power_loss corpus/power_loss seeds/power_loss -- -max_total_time=600
+mkdir -p corpus/power_loss
+cargo fuzz run power_loss corpus/power_loss seeds/power_loss -- -max_total_time=600 -max_len=1024
 ```
 
 A failing `power_loss` input prints its operations before the panic message, and replays the same way each time. With `RSEXT4_POWER_LOSS_TRACE` set, each operation is also printed as it starts, which shows where a run that does not end is:

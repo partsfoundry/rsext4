@@ -137,7 +137,7 @@ pub fn journal_replay(data: &[u8]) {
     let _ = filesystem.unmount();
 }
 
-/// Most bytes [`power_loss`] reads of one input, some 120 operations.
+/// Most bytes [`power_loss`] reads of one input, at most 146 operations.
 const POWER_LOSS_INPUT_LIMIT: usize = 1024;
 
 /// The choices an input makes: one byte each, modulo the number of choices there are.

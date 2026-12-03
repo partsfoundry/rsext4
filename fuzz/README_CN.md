@@ -23,7 +23,7 @@
 
 遍历有上限（最多 512 个 inode，每个文件最多读 256 KiB），单个输入不会因镜像过大或目录成环而拖住一次迭代。
 
-`power_loss` 的主体是 `../tests/power_loss_fuzz/model.rs` 中的模型，测试 `../tests/power_loss_fuzz.rs` 以固定种子运行同一模型。该目标最多读取 1024 字节，约 120 个操作，使单个输入在数秒内结束。
+`power_loss` 的主体是 `../tests/power_loss_fuzz/model.rs` 中的模型，测试 `../tests/power_loss_fuzz.rs` 以固定种子运行同一模型。该目标最多读取 1024 字节，最多 146 个操作，使单个输入在数秒内结束。
 
 ## 种子语料
 
@@ -33,7 +33,7 @@ sh make-seeds.sh            # 写入 ./corpus/<目标>/
 
 脚本用 `mke2fs`（e2fsprogs 1.47 或更新）和固定时间生成几个小镜像：1 KiB 和 4 KiB 块、有无 `metadata_csum`、一个由 `e2fsck -D` 建立索引的大目录，以及一个带一条已提交日志事务、需要恢复的镜像。每个解析器目标的种子从这些镜像中截取。
 
-`power_loss` 的种子提交在 `seeds/power_loss/`：每种块大小和提交方式各一个，录自固定种子测试；另有一个在 `../CHANGES.md` 的修复 29 之前会失败的序列。libFuzzer 需要这些种子：没有种子时它从几个字节的输入开始，连两个操作都不够。
+`power_loss` 的种子提交在 `seeds/power_loss/`：每种块大小和提交方式各一个，取固定种子测试所用生成器的前五十步；另有一个在 `../CHANGES.md` 的修复 29 之前会失败的序列。libFuzzer 需要这些种子：没有种子时它从几个字节的输入开始，连两个操作都不够。
 
 ## 运行
 
@@ -44,7 +44,8 @@ cargo fuzz run -O mount_and_walk corpus/mount_and_walk -- -max_total_time=600 -m
 整镜像目标需要把 `-max_len` 设为不小于种子镜像的大小（`journal_replay` 的种子为 3 MiB）。
 
 ```sh
-cargo fuzz run power_loss corpus/power_loss seeds/power_loss -- -max_total_time=600
+mkdir -p corpus/power_loss
+cargo fuzz run power_loss corpus/power_loss seeds/power_loss -- -max_total_time=600 -max_len=1024
 ```
 
 失败的 `power_loss` 输入会在 panic 信息之前打印它的操作，每次重放结果相同。设置 `RSEXT4_POWER_LOSS_TRACE` 后，每个操作开始时也会打印，可以看出不结束的运行停在哪里：

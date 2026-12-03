@@ -1,6 +1,6 @@
 //! Shared pieces of the rsext4 fuzz targets: an in-memory block device over the fuzz input, a
-//! fixed clock, a bounded walk of a mounted filesystem, the model of the power-loss test of the crate, and the
-//! body of every target ([`targets`]).
+//! fixed clock, a bounded walk of a mounted filesystem, the model of the
+//! power-loss test of the crate, and the body of every target ([`targets`]).
 
 #[path = "../../tests/power_loss_fuzz/model.rs"]
 mod power_loss;
