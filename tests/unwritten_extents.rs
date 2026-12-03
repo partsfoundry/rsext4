@@ -1896,6 +1896,38 @@ fn file_extent_inspection_reports_legacy_blocks_past_the_end_of_the_file() {
         // The end of the range bounds the report, rounded up to a block.
         assert_eq!(blocks(0, 14 * BLOCK), (0..14).collect::<Vec<_>>());
         assert_eq!(blocks(0, 13 * BLOCK + 1), (0..14).collect::<Vec<_>>());
+        assert_eq!(*blocks(13 * BLOCK, BLOCK).last().unwrap(), 13);
         assert!(blocks(15 * BLOCK, u64::MAX).is_empty());
     }
+
+    // A recorded size larger than the block map can address does not matter.
+    filesystem
+        .modify_inode(&mut journal, file, |inode| inode.i_size_high = 1 << 20)
+        .expect("size change failed");
+    let map = data_map(&mut journal, &mut filesystem, file, 0, u64::MAX, 100);
+    assert_eq!(map.extents.last().unwrap().logical_start, 12 * BLOCK);
+
+    // A bad pointer past the end of the file fails a range that reaches it, and
+    // no other: the double indirect block starts at block 12 + 1024.
+    let double_start = (12 + BLOCK / 4) * BLOCK;
+    filesystem
+        .modify_inode(&mut journal, file, |inode| {
+            inode.i_size_lo = 100;
+            inode.i_size_high = 0;
+            inode.i_block[13] = u32::MAX;
+        })
+        .expect("block map damage failed");
+    let map = data_map(&mut journal, &mut filesystem, file, 0, double_start, 100);
+    assert_eq!(map.extents.last().unwrap().logical_start, 12 * BLOCK);
+    let error = rsext4::inspect_inode_extents(
+        &mut journal,
+        &mut filesystem,
+        file,
+        0,
+        double_start + 1,
+        rsext4::FileExtentTarget::Data,
+        100,
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), rsext4::Ext4ErrorKind::Corrupted);
 }

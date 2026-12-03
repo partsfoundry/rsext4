@@ -54,8 +54,8 @@ pub struct FileExtentMap {
 
 /// Inspects allocated inode mappings in a byte range without exposing disk structs.
 ///
-/// The range may reach past the end of the file, where preallocation can hold
-/// blocks: a mapping there is reported like any other.
+/// The range may reach past the end of the file, where preallocation or an
+/// unfinished shrink can hold blocks: a mapping there is reported like any other.
 pub fn inspect_inode_extents<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     filesystem: &mut Ext4FileSystem,
