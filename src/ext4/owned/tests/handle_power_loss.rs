@@ -382,6 +382,12 @@ fn make_legacy(mount: &mut TestMount, number: InodeNumber) {
         .unwrap();
 }
 
+fn lookup(mount: &mut TestMount, path: &str) -> Option<InodeNumber> {
+    crate::dir::get_inode_with_num(&mut mount.filesystem, &mut mount.device, path)
+        .unwrap()
+        .map(|(number, _)| number)
+}
+
 fn delete_tree(mount: &mut TestMount) -> Ext4Result<()> {
     crate::delete_dir(&mut mount.filesystem, &mut mount.device, "/tree")
 }
@@ -427,11 +433,7 @@ fn a_tree_removal_cut_at_any_commit_leaves_a_valid_image() {
     let (result, commits) = cut_at_every_commit(&mut mount, delete_tree, |_| {});
     result.unwrap();
     assert!(commits >= 1);
-    assert!(
-        crate::dir::get_inode_with_num(&mut mount.filesystem, &mut mount.device, "/tree")
-            .unwrap()
-            .is_none()
-    );
+    assert_eq!(lookup(&mut mount, "/tree"), None);
 }
 
 #[test]
@@ -441,6 +443,36 @@ fn a_tree_removal_in_a_small_log_cut_at_any_commit_leaves_a_valid_image() {
     let (result, commits) = cut_at_every_commit(&mut mount, delete_tree, |_| {});
     result.unwrap();
     assert!(commits > 2, "{commits}");
+}
+
+/// A file with a name outside the tree loses only the names inside it.
+#[test]
+fn a_tree_removal_keeps_a_file_that_has_another_name() {
+    let mut mount = mount_with_tree();
+    let root = mount.root_inode();
+    let file = make_file(&mut mount, root, b"kept", 1);
+    let tree = lookup(&mut mount, "/tree").unwrap();
+    for link in [&b"one"[..], b"two"] {
+        mount.hard_link(file, tree, name(link)).unwrap();
+    }
+    mount.sync().unwrap();
+    let (result, _) = cut_at_every_commit(&mut mount, delete_tree, |cut| {
+        assert!(inode(cut, file).i_links_count >= 1);
+    });
+    result.unwrap();
+    assert_eq!(inode(&mut mount, file).i_links_count, 1);
+    assert_no_stale_data(&mut mount, file, &[7]);
+}
+
+#[test]
+fn a_tree_removal_takes_a_path_without_a_slash() {
+    let mut mount = mount_with_tree();
+    crate::delete_dir(&mut mount.filesystem, &mut mount.device, "tree").unwrap();
+    assert_eq!(lookup(&mut mount, "/tree"), None);
+    assert!(lookup(&mut mount, "/beside").is_some());
+    let error = crate::delete_dir(&mut mount.filesystem, &mut mount.device, "").unwrap_err();
+    assert_eq!(error.kind(), Ext4ErrorKind::InvalidInput);
+    assert!(lookup(&mut mount, "/beside").is_some());
 }
 
 /// A tree removal follows names, so a directory that it meets twice is

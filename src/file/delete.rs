@@ -632,7 +632,10 @@ pub fn delete_dir<B: BlockIo>(
     if !inode.is_dir() {
         return Err(Ext4Error::not_dir());
     }
-    let (parent_path, name) = path.rsplit_once('/').ok_or_else(Ext4Error::corrupted)?;
+    let (parent_path, name) = path.rsplit_once('/').unwrap_or(("", &path));
+    if name.is_empty() {
+        return Err(Ext4Error::invalid_input());
+    }
     let parent_path = if parent_path.is_empty() {
         "/"
     } else {

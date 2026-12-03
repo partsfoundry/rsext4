@@ -32,16 +32,16 @@ pub(super) fn write_legacy_inode_data<B: BlockIo>(
 
     let mut lbn = start;
     while lbn < end {
-        let step = largest_step(device, fs, lbn..end)?;
+        let step = fitting_step(device, fs, lbn..end)?;
         lbn = step.end;
         write_step(device, fs, inode_num, &write, step)?;
     }
     Ok(())
 }
 
-/// The largest beginning of `range` that a transaction of the journal can
-/// hold, or its first block.
-fn largest_step<B: BlockIo>(
+/// A beginning of `range` that a transaction of the journal can hold, halved
+/// until it fits, or its first block.
+fn fitting_step<B: BlockIo>(
     device: &Jbd2Dev<B>,
     fs: &Ext4FileSystem,
     range: Range<u64>,
