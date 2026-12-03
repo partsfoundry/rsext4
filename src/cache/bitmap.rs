@@ -106,8 +106,15 @@ impl BitmapCache {
 
     /// Whether the block and inode bitmaps of `group_count` groups are more
     /// than the cache holds, so that loading one can write another out.
-    pub(crate) fn can_evict(&self, group_count: u32) -> bool {
+    fn can_evict(&self, group_count: u32) -> bool {
         u64::from(group_count) * 2 > self.max_entries as u64
+    }
+
+    /// Journal credits for each group whose block bitmap an operation changes:
+    /// the bitmap, its descriptor, and a dirty bitmap that a full cache writes
+    /// out to make room for this one.
+    pub(crate) fn change_credits(&self, group_count: u32) -> usize {
+        if self.can_evict(group_count) { 3 } else { 2 }
     }
 
     /// Returns a cached bitmap, loading it from disk on demand.
@@ -622,6 +629,13 @@ mod tests {
         // once, and group 4 twice, as it was never cached.
         let reads = jbd2_dev.into_inner().read_calls;
         assert_eq!(reads, [10, 11, 12, 13, 14, 14]);
+    }
+
+    #[test]
+    fn a_group_costs_a_write_out_credit_only_when_its_bitmaps_may_not_fit() {
+        let cache = BitmapCache::new(4);
+        assert_eq!(cache.change_credits(2), 2);
+        assert_eq!(cache.change_credits(3), 3);
     }
 
     #[test]

@@ -243,14 +243,14 @@ fn shifted_extent_transaction_credits(
         .ok_or_else(Ext4Error::overflow)?
         .min(group_count);
     let changed_group_credits = changed_groups
-        .checked_mul(2)
+        .checked_mul(fs.bitmap_cache.change_credits(fs.group_count))
         .ok_or_else(Ext4Error::overflow)?;
 
     // Every replacement node has one home block, while every old external
     // node is detached through an independent revoke before allocator reuse.
     // Each potentially affected allocation group contributes at most one
-    // bitmap and one primary GDT block; the inode-table block and primary
-    // superblock are fixed credits.
+    // bitmap, one primary GDT block and one dirty bitmap that a full cache
+    // writes out; the inode-table block and primary superblock are fixed.
     let metadata_credits = replacement_nodes
         .checked_add(changed_group_credits)
         .and_then(|credits| credits.checked_add(2))

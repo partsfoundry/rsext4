@@ -432,3 +432,28 @@ fn a_committed_removal_publishes_a_size_past_four_gibibytes() {
     assert_eq!(inode.i_size_lo, 0x1234);
     assert_eq!(inode.i_size_high, 5);
 }
+
+#[test]
+fn a_removal_can_write_a_dirty_bitmap_out_of_a_full_cache() {
+    let mut f = fixture();
+    f.fs.bitmap_cache = crate::cache::bitmap::BitmapCache::new(1);
+    f.fs.alloc_inode(&mut f.journal).unwrap();
+    let error = f.mapping_chunk(0, 8, ONE_GROUP).unwrap_err();
+    assert_eq!(operation(error), "indirect:restart_credits");
+    assert_eq!(
+        f.mapping_chunk(0, 8, ONE_GROUP + 1).unwrap(),
+        chunk(7, &[3])
+    );
+    let block = BLOCK as u64;
+    punch_legacy_blocks(
+        &mut f.journal,
+        &mut f.fs,
+        f.inode_num,
+        f.inode,
+        7 * block,
+        8 * block,
+    )
+    .expect("punch");
+    f.inode = f.fs.get_inode_by_num(&mut f.journal, f.inode_num).unwrap();
+    assert_eq!(f.mapped(), [0, 1, 2, 3, 5, 6]);
+}
