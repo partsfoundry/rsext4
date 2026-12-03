@@ -785,10 +785,16 @@ mod mounted {
                     .unwrap()
                     .block_bitmap(),
             );
-            fs.bitmap_cache
-                .modify(&mut dev, key, bitmap, |_| ())
-                .unwrap();
-            for (groups, data) in [(0, 2), (2, 5), (40, 81)] {
+            let clean = crate::cache::bitmap::CacheKey::new_inode(crate::bmalloc::BGIndex::new(0));
+            // A full cache of two, one of them dirty, then one with room.
+            for (max_entries, groups, data) in [(2, 0, 2), (2, 2, 5), (2, 40, 81), (128, 2, 4)] {
+                fs.bitmap_cache = crate::cache::bitmap::BitmapCache::new(max_entries);
+                fs.bitmap_cache
+                    .get_or_load(&mut dev, clean, bitmap)
+                    .unwrap();
+                fs.bitmap_cache
+                    .modify(&mut dev, key, bitmap, |_| ())
+                    .unwrap();
                 assert_eq!(
                     reap_transaction_credits(&fs, &inode, false, 0, groups).unwrap(),
                     TransactionCredits::metadata_with_revokes(

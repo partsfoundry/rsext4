@@ -202,8 +202,13 @@ fn reap_transaction_credits(
         .div_ceil(sectors_per_block)
         .clamp(2, REAP_MAX_TRANSACTION_DATA);
     // Each group's block bitmap and descriptor change in this transaction.
-    // Loading the bitmap may also write out one that was dirty before.
-    let evicted = group_count.min(fs.bitmap_cache.stats().dirty_entries);
+    // Loading the bitmaps may also write out ones that were dirty before, as
+    // far as the cache has no room. The base has room for the two bitmaps
+    // loaded for the inode and an external xattr.
+    let cache = fs.bitmap_cache.stats();
+    let evicted = (cache.total_entries.saturating_add(group_count))
+        .saturating_sub(cache.max_entries)
+        .min(cache.dirty_entries);
     let group_credits = group_count
         .checked_mul(2)
         .and_then(|credits| credits.checked_add(evicted))
