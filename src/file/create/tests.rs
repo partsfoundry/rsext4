@@ -13,6 +13,8 @@ use crate::{
     runtime::Clock,
 };
 
+mod credits;
+
 struct MemoryDevice {
     bytes: Vec<u8>,
 }
