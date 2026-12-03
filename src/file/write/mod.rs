@@ -63,7 +63,7 @@ pub fn write_inode_data<B: BlockIo>(
 
     let write = WriteSlice { offset, end, data };
     if !inode.uses_extents() {
-        return write_legacy_inode_data(device, fs, inode_num, inode, write);
+        return write_legacy_inode_data(device, fs, inode_num, write);
     }
 
     if extent_write_needs_preparation(

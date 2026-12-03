@@ -74,54 +74,31 @@ fn an_extent_inode_is_not_given_a_legacy_block() {
 }
 
 #[test]
-fn a_mapped_block_is_not_a_new_allocation() {
+fn a_mapped_block_is_not_allocated_again() {
     let (mut device, mut filesystem) = setup_filesystem();
     let inode_number = InodeNumber::new(12).unwrap();
     let mut inode = file_inode();
     let first =
         allocate_legacy_inode_block(&mut filesystem, &mut device, inode_number, &mut inode, 0)
             .unwrap();
-    assert!(first.is_new());
     let again =
         allocate_legacy_inode_block(&mut filesystem, &mut device, inode_number, &mut inode, 0)
             .unwrap();
-    assert!(!again.is_new());
-    assert_eq!(again.physical(), first.physical());
+    assert_eq!(again, first);
 }
 
 #[test]
-fn allocation_and_rollback_keep_the_other_flags_of_a_small_file() {
+fn allocation_keeps_the_other_flags_of_a_small_file() {
     let (mut device, mut filesystem) = setup_filesystem();
     let inode_number = InodeNumber::new(12).unwrap();
     let mut inode = file_inode();
     inode.i_flags = Ext4Inode::EXT4_NOATIME_FL;
-    let allocation =
-        allocate_legacy_inode_block(&mut filesystem, &mut device, inode_number, &mut inode, 0)
-            .unwrap();
+    allocate_legacy_inode_block(&mut filesystem, &mut device, inode_number, &mut inode, 0).unwrap();
     assert_eq!(inode.i_flags, Ext4Inode::EXT4_NOATIME_FL);
-    allocation
-        .rollback(&mut filesystem, &mut device, inode_number, &mut inode)
-        .unwrap();
-    assert_eq!(inode.i_flags, Ext4Inode::EXT4_NOATIME_FL);
-    assert_eq!(inode.i_block, [0; 15]);
 }
 
 #[test]
-fn rollback_leaves_a_file_with_no_flags_without_the_huge_file_flag() {
-    let (mut device, mut filesystem) = setup_filesystem();
-    let inode_number = InodeNumber::new(12).unwrap();
-    let mut inode = file_inode();
-    let allocation =
-        allocate_legacy_inode_block(&mut filesystem, &mut device, inode_number, &mut inode, 0)
-            .unwrap();
-    allocation
-        .rollback(&mut filesystem, &mut device, inode_number, &mut inode)
-        .unwrap();
-    assert_eq!(inode.i_flags, 0);
-}
-
-#[test]
-fn allocation_and_rollback_keep_the_huge_file_flag_and_the_other_flags() {
+fn allocation_keeps_the_huge_file_flag_and_the_other_flags() {
     let (mut device, mut filesystem) = setup_filesystem();
     filesystem.superblock.s_feature_ro_compat |= Ext4Superblock::EXT4_FEATURE_RO_COMPAT_HUGE_FILE;
     let inode_number = InodeNumber::new(12).unwrap();
@@ -130,16 +107,9 @@ fn allocation_and_rollback_keep_the_huge_file_flag_and_the_other_flags() {
     inode.i_flags = flags;
     // 2^45 filesystem blocks, counted in blocks because the huge file flag is set.
     inode.l_i_blocks_high = 1 << 13;
-    let allocation =
-        allocate_legacy_inode_block(&mut filesystem, &mut device, inode_number, &mut inode, 0)
-            .unwrap();
+    allocate_legacy_inode_block(&mut filesystem, &mut device, inode_number, &mut inode, 0).unwrap();
     assert_eq!(inode.i_flags, flags);
     assert_eq!(inode.i_blocks_lo, 1);
-    allocation
-        .rollback(&mut filesystem, &mut device, inode_number, &mut inode)
-        .unwrap();
-    assert_eq!(inode.i_flags, flags);
-    assert_eq!((inode.l_i_blocks_high, inode.i_blocks_lo), (1 << 13, 0));
 }
 
 #[test]
