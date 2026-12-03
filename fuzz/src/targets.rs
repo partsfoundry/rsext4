@@ -13,7 +13,11 @@ use rsext4::{
     superblock::Ext4Superblock,
 };
 
-use crate::{mount, read_inode_fully, walk_directories};
+use crate::{
+    mount,
+    power_loss::{Choices, Mode, run},
+    read_inode_fully, walk_directories,
+};
 
 /// Decodes a 1024-byte ext4 superblock and runs every check mount runs on it before it reads
 /// anything else.
@@ -131,4 +135,44 @@ pub fn journal_replay(data: &[u8]) {
     let root = filesystem.root_inode();
     let _ = filesystem.read_directory(root, DirectoryCursor::Start, 64);
     let _ = filesystem.unmount();
+}
+
+/// Most bytes [`power_loss`] reads of one input, at most 146 operations.
+const POWER_LOSS_INPUT_LIMIT: usize = 1024;
+
+/// The choices an input makes: one byte each, modulo the number of choices there are.
+struct InputChoices<'a>(&'a [u8]);
+
+impl Choices for InputChoices<'_> {
+    fn next_step(&mut self) -> bool {
+        !self.0.is_empty()
+    }
+
+    fn below(&mut self, limit: u64) -> u64 {
+        match self.0.split_first() {
+            Some((&byte, rest)) => {
+                self.0 = rest;
+                u64::from(byte) % limit
+            }
+            None => 0,
+        }
+    }
+}
+
+/// Runs the operations the input chooses on a fresh volume, with a power loss wherever the input
+/// puts one, and checks that each surviving file holds only its own bytes. The first byte chooses
+/// the block size, the second how the volume commits, and the rest are the choices of
+/// the model in `tests/power_loss_fuzz/model.rs`.
+pub fn power_loss(data: &[u8]) {
+    let data = &data[..data.len().min(POWER_LOSS_INPUT_LIMIT)];
+    let [block_size, mode, choices @ ..] = data else {
+        return;
+    };
+    let block_size = [1024, 2048, 4096][usize::from(*block_size) % 3];
+    let mode = match mode % 3 {
+        0 => Mode::Synchronous,
+        1 => Mode::Sealed,
+        _ => Mode::Background,
+    };
+    run(InputChoices(choices), block_size, mode);
 }
