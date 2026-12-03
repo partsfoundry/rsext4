@@ -345,3 +345,34 @@ fn a_removal_in_steps_splits_a_full_root() {
     // one leaf for each half of the old root.
     assert_eq!(sectors, (100 + 400 + 2) * 2);
 }
+
+#[test]
+fn a_removal_that_splits_nothing_leaves_held_blocks_to_the_next_commit() {
+    let mut f = fixture();
+    // Every free block is one that the first removal holds.
+    for (start, end, held) in [(700, 1100, 400), (600, 700, 500)] {
+        let plan = prepare_extent_mapping_removal(
+            &mut f.journal,
+            &mut f.fs,
+            f.number,
+            &f.inode,
+            start,
+            end,
+        )
+        .unwrap();
+        commit_extent_mapping_removal(
+            &mut f.journal,
+            &mut f.fs,
+            f.number,
+            &mut f.inode,
+            Ext4InodeMetadataUpdate::default(),
+            None,
+            MetadataTransactionStep {
+                start: MetadataTransactionStart::Join,
+                payload: plan,
+            },
+        )
+        .unwrap();
+        assert_eq!(f.journal.held_freed_block_count(), held);
+    }
+}

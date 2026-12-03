@@ -464,3 +464,24 @@ fn splitting_an_extent_above_32_bits_keeps_the_high_half_of_the_right_part() {
         (lbn + 4, 4, start + 4)
     );
 }
+
+#[test]
+fn a_range_across_the_end_of_an_extent_trims_both_extents() {
+    let (mut dev, mut fs) = setup_fs(32 * 1024);
+    let mut inode = new_extent_inode();
+    let base = alloc_contiguous(&mut fs, &mut dev, 9).raw();
+    for (logical, physical) in [(0, base), (4, base + 5)] {
+        insert_data_extent(
+            &mut fs,
+            &mut dev,
+            &mut inode,
+            Ext4Extent::new(logical, physical, 4),
+        );
+    }
+    remove(&mut fs, &mut dev, &mut inode, 2, 4).unwrap();
+    let left: Vec<_> = collect_extents_from_inode(&mut inode, &mut dev)
+        .iter()
+        .map(|extent| (extent.ee_block, extent.len(), extent.start_block()))
+        .collect();
+    assert_eq!(left, [(0, 2, base), (6, 2, base + 7)]);
+}

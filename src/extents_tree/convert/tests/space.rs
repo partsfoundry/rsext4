@@ -150,3 +150,63 @@ fn the_block_count_follows_the_full_nodes_above_the_leaf() {
     tree.store_root_to_inode(&root).unwrap();
     assert_eq!(count(&tree, TARGET + 1, 2, MiddleExtent::Hole), Ok(1));
 }
+
+#[test]
+fn the_block_count_stops_at_the_lowest_index_node_with_room() {
+    let (mut dev, mut fs) = setup_fs();
+    let mut inode = new_extent_inode();
+    let mut tree = ExtentTree::new(&mut inode, BLOCK_SIZE);
+    store_full_two_level_tree(&mut fs, &mut dev, &mut tree, false);
+    let ExtentNode::Index { entries, .. } = tree.load_root_from_inode().unwrap() else {
+        panic!("expected an index root");
+    };
+    // A full index block whose last child is the full leaf, under a root with
+    // room. Only the nodes on the path to the leaf are read.
+    let max = tree.calc_block_eh_max();
+    let leaf = entries[3];
+    let full: Vec<Ext4ExtentIdx> = (0..u32::from(max))
+        .map(|slot| Ext4ExtentIdx {
+            ei_block: leaf.ei_block - (u32::from(max) - 1 - slot),
+            ..leaf
+        })
+        .collect();
+    let block = fs.alloc_block(&mut dev).unwrap();
+    let node = ExtentNode::Index {
+        header: header(full.len(), max, 1),
+        entries: full,
+    };
+    tree.write_node_to_block(&mut dev, block, &node).unwrap();
+    let root = ExtentNode::Index {
+        header: header(1, 4, 2),
+        entries: vec![Ext4ExtentIdx {
+            ei_block: leaf.ei_block - (u32::from(max) - 1),
+            ei_leaf_lo: block.raw() as u32,
+            ei_leaf_hi: (block.raw() >> 32) as u16,
+            ei_unused: 0,
+        }],
+    };
+
+    let rewrite = ExtentRewrite {
+        start: TARGET + 1,
+        len: 2,
+        expected_unwritten: None,
+        middle: MiddleExtent::Hole,
+    };
+    // The leaf and the index block split; the root takes the new key.
+    assert_eq!(tree.rewrite_block_count(&mut dev, &root, &rewrite), Ok(2));
+}
+
+#[test]
+fn a_hole_splits_a_full_root_only_when_both_ends_of_the_extent_stay() {
+    let (mut dev, _) = setup_fs();
+    let mut inode = new_extent_inode();
+    let mut tree = ExtentTree::new(&mut inode, BLOCK_SIZE);
+    let entries = (0..4)
+        .map(|slot| build_extent_with_state(slot * 20, 4000, 10, false, "test").unwrap())
+        .collect();
+    store_leaf_root(&mut tree, entries);
+
+    assert_eq!(tree.hole_splits_node(&mut dev, 1, 9), Ok(true));
+    assert_eq!(tree.hole_splits_node(&mut dev, 1, 10), Ok(false));
+    assert_eq!(tree.hole_splits_node(&mut dev, 0, 9), Ok(false));
+}
