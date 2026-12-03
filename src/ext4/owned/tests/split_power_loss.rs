@@ -171,6 +171,97 @@ fn a_committed_write_past_the_end_keeps_the_size_with_the_written_extent() {
     assert_allocation_agrees(&mut remounted, number);
 }
 
+#[test]
+fn a_committed_split_by_a_punch_keeps_its_tree_blocks_allocated() {
+    let (mut mount, number) = file_with_one_split(Extent::Written);
+    let free = free_blocks(&mount);
+    punch(&mut mount, number, SECOND_SPLIT, 1).unwrap();
+    assert!(tree_blocks(&mut mount, number).is_empty());
+    punch(&mut mount, number, 10, 1).unwrap();
+    assert_eq!(tree_blocks(&mut mount, number).len(), 2);
+    // Two tree blocks came and two data blocks went.
+    assert_eq!(free_blocks(&mount), free);
+    assert_allocation_agrees(&mut mount, number);
+    mount.device.commit().unwrap();
+
+    let mut remounted = power_loss(&mut mount);
+    assert_eq!(tree_blocks(&mut remounted, number).len(), 2);
+    assert_eq!(free_blocks(&remounted), free);
+    assert_allocation_agrees(&mut remounted, number);
+    remounted.truncate_inode(number, 0).unwrap();
+    assert_allocation_agrees(&mut remounted, number);
+}
+
+#[test]
+fn a_punch_without_room_for_its_split_changes_nothing() {
+    let (mut mount, number) = file_with_four_extents();
+    leave_one_free_block(&mut mount);
+    let blocks = |mount: &mut TestMount| {
+        let inode = mount
+            .filesystem
+            .get_inode_by_num(&mut mount.device, number)
+            .unwrap();
+        (inode.i_block, inode.i_blocks_lo)
+    };
+    let before = blocks(&mut mount);
+    let error = punch(&mut mount, number, 10, 1).unwrap_err();
+    assert_eq!(error.kind(), crate::Ext4ErrorKind::NoSpace);
+    assert_eq!(blocks(&mut mount), before);
+    assert_eq!(free_blocks(&mount), 1);
+
+    // Removing an end of an extent needs no block.
+    punch(&mut mount, number, 15, 1).unwrap();
+    mount.device.commit().unwrap();
+    let mut remounted = power_loss(&mut mount);
+    assert!(tree_blocks(&mut remounted, number).is_empty());
+    assert_eq!(free_blocks(&remounted), 2);
+    assert_allocation_agrees(&mut remounted, number);
+}
+
+#[test]
+fn a_truncate_inside_an_extent_needs_no_free_block() {
+    let (mut mount, number) = file_with_four_extents();
+    leave_one_free_block(&mut mount);
+    mount.filesystem.alloc_block(&mut mount.device).unwrap();
+    mount.sync().unwrap();
+    mount.truncate_inode(number, 10 * BLOCK).unwrap();
+    assert!(tree_blocks(&mut mount, number).is_empty());
+    assert_eq!(free_blocks(&mount), FILE_BLOCKS - 10);
+    mount.device.commit().unwrap();
+    assert_allocation_agrees(&mut power_loss(&mut mount), number);
+}
+
+#[test]
+fn a_punch_that_needs_blocks_takes_the_ones_earlier_punches_freed() {
+    let (mut mount, number) = file_with_four_extents();
+    leave_one_free_block(&mut mount);
+    mount.filesystem.alloc_block(&mut mount.device).unwrap();
+    mount.sync().unwrap();
+    punch(&mut mount, number, 14, 2).unwrap();
+    punch(&mut mount, number, 10, 1).unwrap();
+    assert_eq!(tree_blocks(&mut mount, number).len(), 2);
+    assert_eq!(free_blocks(&mount), 1);
+    mount.device.commit().unwrap();
+    let mut remounted = power_loss(&mut mount);
+    assert_eq!(tree_blocks(&mut remounted, number).len(), 2);
+    assert_allocation_agrees(&mut remounted, number);
+}
+
+#[test]
+fn a_punch_can_write_a_dirty_bitmap_out_of_a_full_cache() {
+    // A split and a trim, then a truncate.
+    for (start, count) in [(10, 1), (15, 1), (10, 6)] {
+        let (mut mount, number) = file_with_four_extents();
+        mount.filesystem.bitmap_cache = BitmapCache::new(1);
+        mount.filesystem.alloc_inode(&mut mount.device).unwrap();
+        punch(&mut mount, number, start, count).unwrap();
+    }
+    let (mut mount, number) = file_with_four_extents();
+    mount.filesystem.bitmap_cache = BitmapCache::new(1);
+    mount.filesystem.alloc_inode(&mut mount.device).unwrap();
+    mount.truncate_inode(number, 0).unwrap();
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Extent {
     Written,
@@ -227,6 +318,23 @@ fn zero_block(mount: &mut TestMount, number: InodeNumber, block: u64) {
             RangeOperation::Zero(ZeroRangeOptions::KEEP_SIZE),
         )
         .unwrap();
+}
+
+fn punch(mount: &mut TestMount, number: InodeNumber, block: u64, count: u64) -> Ext4Result<()> {
+    mount.operate_inode_range(
+        number,
+        block * BLOCK,
+        count * BLOCK,
+        RangeOperation::PunchHole,
+    )
+}
+
+/// A synced file whose four extents fill its inode, the last from block 7.
+fn file_with_four_extents() -> (TestMount, InodeNumber) {
+    let (mut mount, number) = file_with_one_split(Extent::Written);
+    punch(&mut mount, number, SECOND_SPLIT, 1).unwrap();
+    mount.sync().unwrap();
+    (mount, number)
 }
 
 fn leave_one_free_block(mount: &mut TestMount) {

@@ -155,6 +155,10 @@ exits 1. Each patch's opening lines name the check it expects to fail.
 - The aarch64 hardware CRC32C path is little-endian only. On big-endian aarch64 the crate has only
   the table-driven path, and `enable_hardware_crc32c` has no effect, as on an architecture with no
   hardware path.
+- `punch_hole_inode` needs free blocks when the hole lies inside one extent and the extent tree has
+  no room for one more: at most one block for each level of the tree, and one more. Without them it
+  returns `NoSpace` and removes nothing. A block range that the same call zeroed at either end of
+  the hole stays zeroed.
 - The crate's names, comments and documentation follow upstream's conventions, not those of the
   other crates that share these workflows, because a change written to upstream's conventions can go
   upstream unchanged.

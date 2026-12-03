@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    split::{ExtentRewrite, MiddleExtent},
+    *,
+};
 
 impl<'a> ExtentTree<'a> {
     /// Removes an allocated logical extent range from the tree.
@@ -168,6 +171,13 @@ impl<'a> ExtentTree<'a> {
             }
         }
 
+        if let Some(extent) = self.find_extent(block_dev, del_start)?
+            && extent.ee_block < del_start
+            && del_len < extent.len() - (del_start - extent.ee_block)
+        {
+            return self.remove_inside_extent(fs, block_dev, extent, del_start, del_len);
+        }
+
         // Phase 2: perform the actual deletion and rewrite touched nodes on unwind.
         let mut root = self.load_root_from_inode()?;
         self.validate_node(&root, None, None, block_dev.total_blocks(), true)?;
@@ -313,28 +323,13 @@ impl<'a> ExtentTree<'a> {
                 new_e.ee_start_lo = (new_start_phys & 0xFFFF_FFFF) as u32;
                 new_e.ee_start_hi = (new_start_phys >> 32) as u16;
                 entries[i] = new_e;
-            } else if seg_end == e_end {
+            } else {
+                // `remove_inside_extent` handles a range that ends inside this
+                // extent too, so the rest of the extent goes.
                 let new_len = seg_start.saturating_sub(e_start);
                 let mut new_e = e;
                 new_e.ee_len = build_extent_len(&e, new_len)?;
                 entries[i] = new_e;
-            } else {
-                let left_len = seg_start.saturating_sub(e_start);
-                let right_len = e_end.saturating_sub(seg_end);
-
-                let mut left_e = e;
-                left_e.ee_len = build_extent_len(&e, left_len)?;
-
-                let right_start_phys =
-                    extent_start_phys(&e) + seg_end.saturating_sub(e_start) as u64;
-                let mut right_e = e;
-                right_e.ee_block = seg_end;
-                right_e.ee_len = build_extent_len(&e, right_len)?;
-                right_e.ee_start_lo = (right_start_phys & 0xFFFF_FFFF) as u32;
-                right_e.ee_start_hi = (right_start_phys >> 32) as u16;
-
-                entries[i] = left_e;
-                entries.insert(i + 1, right_e);
             }
 
             entries.sort_unstable_by_key(|e| e.ee_block);
@@ -548,6 +543,38 @@ impl<'a> ExtentTree<'a> {
                 self.store_root_to_inode(&root)
             }
         }
+    }
+
+    /// Removes a range that ends inside one extent on both sides. The rest of
+    /// the extent takes one entry more than the extent did, which can split
+    /// its leaf.
+    fn remove_inside_extent<B: BlockIo>(
+        &mut self,
+        fs: &mut Ext4FileSystem,
+        block_dev: &mut Jbd2Dev<B>,
+        extent: Ext4Extent,
+        start: u32,
+        len: u32,
+    ) -> Ext4Result<()> {
+        self.can_sub_inode_sectors_for_blocks(fs, u64::from(len))?;
+        let physical_start =
+            AbsoluteBN::new(extent.start_block()).checked_add(start - extent.ee_block)?;
+        self.rewrite_extent_range(
+            fs,
+            block_dev,
+            &ExtentRewrite {
+                start,
+                len,
+                expected_unwritten: None,
+                middle: MiddleExtent::Hole,
+            },
+        )?;
+        // The tree no longer refers to these blocks.
+        for offset in 0..len {
+            fs.free_block(block_dev, physical_start.checked_add(offset)?)?;
+            self.sub_inode_sectors_for_block(fs)?;
+        }
+        Ok(())
     }
 }
 

@@ -12,10 +12,9 @@ src/ext4/grow/step.rs Ext4FileSystem::prepare_growth_step 200 upstream code, unc
 src/ext4/mkfs.rs compute_fs_layout 112 upstream code, unchanged
 src/ext4/mount.rs Ext4FileSystem::mount_inner 320 upstream code, plus 1 line of fix 2b, which upstream pull request 2829 adds to the same function
 src/ext4/owned/directory.rs Ext4::read_directory_with_reader 122 upstream code, unchanged
-src/extents_tree/convert.rs ExtentTree::split_extent_recursive 132 upstream code, unchanged
 src/extents_tree/insert.rs ExtentTree::insert_recursive 150 upstream code, unchanged
-src/extents_tree/remove.rs ExtentTree::remove_extent 469 upstream code, plus 2 lines of fix 2a, which upstream pull request 2827 adds to the same function
-src/extents_tree/remove.rs remove_extent::leaf_step 130 upstream code, unchanged
+src/extents_tree/remove.rs ExtentTree::remove_extent 461 upstream code, plus 2 lines of fix 2a, which upstream pull request 2827 adds to the same function
+src/extents_tree/remove.rs remove_extent::leaf_step 116 upstream code, less its insert of a split that fix 38 moves
 src/file/create.rs create_inode_at_inner 225 upstream code, plus 8 lines of fix 36
 src/file/delete.rs delete_dir 131 upstream code, unchanged
 src/file/io/resize.rs truncate_inode_mapping 173 upstream code, plus 16 lines of fixes 2b and 2c, which upstream pull requests 2829 and 2845 add to the same function
