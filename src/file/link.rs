@@ -3,11 +3,16 @@ use crate::{
     bmalloc::BGIndex,
     cache::bitmap::CacheKey,
     dir::{FileName, LinkEntryRequest, insert_dir_entry_raw},
+    file::create::{
+        credits::{credits_within_journal, link_credits},
+        parent_of_new_entry,
+    },
 };
 
 // Linux reserves EXT4_DATA_TRANS_BLOCKS + EXT4_INDEX_EXTRA_TRANS_BLOCKS + 1
 // for ext4_link(). On an extent filesystem without quota this is 24 + 12 + 1.
-// Quota is not yet accepted for writable mounts by this core.
+// Quota is not yet accepted for writable mounts by this core. A link reserves
+// at least that; `link_credits` counts the blocks it can need beyond it.
 const HARD_LINK_TRANSACTION_CREDITS: usize = 37;
 
 /// Creates a hard link below an already resolved parent directory.
@@ -16,12 +21,23 @@ pub(crate) fn link_inode_at<B: BlockIo>(
     block_dev: &mut Jbd2Dev<B>,
     request: LinkEntryRequest<'_>,
 ) -> Ext4Result<Ext4Inode> {
-    fs.with_allocating_transaction(
-        block_dev,
-        HARD_LINK_TRANSACTION_CREDITS,
-        0,
-        |fs, block_dev| link_inode_at_in_transaction(fs, block_dev, request),
-    )
+    let bound = match parent_of_new_entry(block_dev, fs, request.parent)? {
+        Some(parent) => link_credits(fs, &parent, HARD_LINK_TRANSACTION_CREDITS)?,
+        None => HARD_LINK_TRANSACTION_CREDITS,
+    };
+    let credits = credits_within_journal(block_dev, bound, HARD_LINK_TRANSACTION_CREDITS)?;
+    link_inode_with_credits(fs, block_dev, request, credits)
+}
+
+pub(crate) fn link_inode_with_credits<B: BlockIo>(
+    fs: &mut Ext4FileSystem,
+    block_dev: &mut Jbd2Dev<B>,
+    request: LinkEntryRequest<'_>,
+    credits: usize,
+) -> Ext4Result<Ext4Inode> {
+    fs.with_allocating_transaction(block_dev, credits, 0, |fs, block_dev| {
+        link_inode_at_in_transaction(fs, block_dev, request)
+    })
 }
 
 fn link_inode_at_in_transaction<B: BlockIo>(

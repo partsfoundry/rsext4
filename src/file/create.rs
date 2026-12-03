@@ -1,9 +1,13 @@
 use super::*;
 use crate::dir::{CreateEntryRequest, FileName, insert_dir_entry_raw};
 
+pub(crate) mod credits;
+mod staged;
+
 // Linux ext4_create/ext4_mkdir/ext4_symlink reserve DATA_TRANS_BLOCKS,
 // INDEX_EXTRA_TRANS_BLOCKS, and three inode-allocation buffers. Writable quota
-// is not implemented, so extent filesystems reserve 24 + 12 + 3 blocks.
+// is not implemented, so extent filesystems reserve 24 + 12 + 3 blocks. A create
+// reserves at least that; `credits` counts the blocks it can need beyond it.
 pub(crate) const CREATE_TRANSACTION_CREDITS: usize = 39;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +162,43 @@ pub(crate) fn create_inode_at<B: BlockIo>(
     {
         return Err(Ext4Error::invalid_input().with_operation("symlink:target_too_long"));
     }
+    let data_blocks = match payload {
+        CreateInodePayload::Data(data) => data.len().div_ceil(fs.block_size()),
+        _ => 0,
+    };
+    let bound = match parent_of_new_entry(device, fs, request.parent)? {
+        Some(parent) => credits::create_credits(fs, &parent, data_blocks)?,
+        None => CREATE_TRANSACTION_CREDITS,
+    };
+    if let CreateInodePayload::Data(data) = payload
+        && staged::takes_several_transactions(device, fs, request.mode, bound)?
+    {
+        return staged::create_file_in_stages(device, fs, request, data, file_type);
+    }
+    let credits = credits::credits_within_journal(device, bound, CREATE_TRANSACTION_CREDITS)?;
+    create_inode_with_credits(device, fs, request, payload, file_type, credits)
+}
+
+/// Reads the directory a new entry goes into, to count the blocks it can need.
+/// The operation itself refuses a parent that is not a directory.
+pub(crate) fn parent_of_new_entry<B: BlockIo>(
+    device: &mut Jbd2Dev<B>,
+    fs: &mut Ext4FileSystem,
+    parent: InodeNumber,
+) -> Ext4Result<Option<Ext4Inode>> {
+    let inode = fs.get_inode_by_num(device, parent)?;
+    Ok(inode.is_dir().then_some(inode))
+}
+
+/// Creates an inode, its initial data and its entry in one transaction.
+fn create_inode_with_credits<B: BlockIo>(
+    device: &mut Jbd2Dev<B>,
+    fs: &mut Ext4FileSystem,
+    request: CreateEntryRequest<'_>,
+    payload: CreateInodePayload<'_>,
+    file_type: u8,
+    credits: usize,
+) -> Ext4Result<Ext4Inode> {
     // Initial data may take more blocks than the transaction's credits.
     let data_blocks = match payload {
         CreateInodePayload::Data(data) => u64::try_from(data.len().div_ceil(fs.block_size()))
@@ -165,25 +206,30 @@ pub(crate) fn create_inode_at<B: BlockIo>(
         _ => 0,
     };
     let counters_before = fs.group_counter_snapshot();
-    fs.with_allocating_transaction(
-        device,
-        CREATE_TRANSACTION_CREDITS,
-        data_blocks,
-        |fs, device| {
-            let created = create_inode_at_inner(device, fs, request, payload, file_type)?;
+    fs.with_allocating_transaction(device, credits, data_blocks, |fs, device| {
+        let created =
+            create_inode_at_inner(device, fs, request, payload, file_type, Publication::Entry)?;
 
-            // Ordered create writes initialized payload blocks before the metadata
-            // transaction can commit their inode mapping and directory entry.
-            for &block in &created.data_blocks {
-                fs.datablock_cache.flush(device, block)?;
-            }
-            fs.inodetable_cache.flush(device, created.number)?;
-            fs.inodetable_cache.flush(device, request.parent)?;
-            fs.flush_changed_group_metadata(device, &counters_before)?;
-            fs.sync_superblock(device)?;
-            Ok(created.inode)
-        },
-    )
+        // Ordered create writes initialized payload blocks before the metadata
+        // transaction can commit their inode mapping and directory entry.
+        for &block in &created.data_blocks {
+            fs.datablock_cache.flush(device, block)?;
+        }
+        fs.inodetable_cache.flush(device, created.number)?;
+        fs.inodetable_cache.flush(device, request.parent)?;
+        fs.flush_changed_group_metadata(device, &counters_before)?;
+        fs.sync_superblock(device)?;
+        Ok(created.inode)
+    })
+}
+
+/// How a new inode is recorded in the transaction that allocates it.
+#[derive(Clone, Copy)]
+enum Publication {
+    /// With one link, from its entry in the parent.
+    Entry,
+    /// With no link, on the orphan list.
+    Orphan,
 }
 
 fn create_inode_at_inner<B: BlockIo>(
@@ -192,6 +238,7 @@ fn create_inode_at_inner<B: BlockIo>(
     request: CreateEntryRequest<'_>,
     payload: CreateInodePayload<'_>,
     file_type: u8,
+    publication: Publication,
 ) -> Ext4Result<CreatedInode> {
     if request.name.is_reserved() || request.mode & Ext4Inode::S_IFMT == Ext4Inode::S_IFDIR {
         return Err(Ext4Error::invalid_input());
@@ -326,7 +373,10 @@ fn create_inode_at_inner<B: BlockIo>(
         new_inode.write_extend_header();
     }
 
-    new_inode.i_links_count = 1;
+    new_inode.i_links_count = match publication {
+        Publication::Entry => 1,
+        Publication::Orphan => 0,
+    };
 
     let size_lo = (total_written & 0xffffffff) as u32;
     let size_hi = ((total_written as u64) >> 32) as u32;
@@ -400,34 +450,41 @@ fn create_inode_at_inner<B: BlockIo>(
         return Err(error);
     }
 
-    let mut parent_inode_copy = parent_inode;
-    if let Err(error) = insert_dir_entry_raw(
-        fs,
-        device,
-        request.parent,
-        &mut parent_inode_copy,
-        new_file_ino,
-        request.name,
-        file_type,
-    ) {
-        let entry_absent = matches!(
-            find_named_entry_in_parent(
+    match publication {
+        // The caller ends the transaction with this error, which takes back
+        // the inode too.
+        Publication::Orphan => fs.add_orphan(device, new_file_ino)?,
+        Publication::Entry => {
+            let mut parent_inode_copy = parent_inode;
+            if let Err(error) = insert_dir_entry_raw(
                 fs,
                 device,
                 request.parent,
-                &parent_inode_copy,
-                request.name.as_bytes(),
-            ),
-            Err(lookup_error) if lookup_error.kind() == Ext4ErrorKind::NotFound
-        );
-        if !entry_absent {
-            return Err(error);
+                &mut parent_inode_copy,
+                new_file_ino,
+                request.name,
+                file_type,
+            ) {
+                let entry_absent = matches!(
+                    find_named_entry_in_parent(
+                        fs,
+                        device,
+                        request.parent,
+                        &parent_inode_copy,
+                        request.name.as_bytes(),
+                    ),
+                    Err(lookup_error) if lookup_error.kind() == Ext4ErrorKind::NotFound
+                );
+                if !entry_absent {
+                    return Err(error);
+                }
+                let error = error_after_cleanup(
+                    error,
+                    discard_unpublished_inode(fs, device, new_file_ino, &data_blocks),
+                );
+                return Err(error);
+            }
         }
-        let error = error_after_cleanup(
-            error,
-            discard_unpublished_inode(fs, device, new_file_ino, &data_blocks),
-        );
-        return Err(error);
     }
 
     let inode = fs.get_inode_by_num(device, new_file_ino)?;
