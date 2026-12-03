@@ -358,8 +358,8 @@ impl Ext4FileSystem {
         let bitmap_block = AbsoluteBN::new(desc.inode_bitmap());
         let cache_key = CacheKey::new_inode(group_idx);
 
-        // The orphan walk reads one bitmap per orphan, and the active handle
-        // has no credits for writing others out to make room.
+        // This only looks at the bitmap, once per orphan in a walk of the
+        // list, so it takes no credits for writing others out to make room.
         let bitmap = self
             .bitmap_cache
             .read_without_writeback(device, cache_key, bitmap_block)?;
