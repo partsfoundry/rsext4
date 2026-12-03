@@ -8,7 +8,9 @@ use std::{cell::Cell, rc::Rc};
 use rsext4::{
     BLOCK_SIZE, BlockIo, Clock, DeviceCapabilities, DeviceGeometry, Ext4Error, Ext4FileSystem,
     Ext4Result, Ext4Timestamp, Jbd2Dev, PreallocationOptions, RangeOperation, SectorId,
-    ZeroRangeOptions, dir,
+    ZeroRangeOptions,
+    bmalloc::InodeNumber,
+    dir,
     disknode::{Ext4Extent, Ext4ExtentHeader},
     extents_tree::{ExtentBlockMapping, ExtentNode, ExtentTree},
     mkfile, mkfs, operate_inode_range, preallocate_inode, punch_hole_inode, read_file,
@@ -1745,4 +1747,155 @@ fn insert_range_requires_bigalloc_cluster_alignment() {
             op: "fallocate:insert_alignment"
         })
     );
+}
+
+const BLOCK: u64 = BLOCK_SIZE as u64;
+
+fn mounted_file(path: &str) -> (Jbd2Dev<MemoryDevice>, Ext4FileSystem, InodeNumber) {
+    let mut journal = Jbd2Dev::initial_jbd2dev(0, MemoryDevice::new(32 * 1024), true);
+    mkfs(&mut journal).expect("mkfs failed");
+    let mut filesystem = Ext4FileSystem::mount(&mut journal).expect("mount failed");
+    mkfile(&mut journal, &mut filesystem, path, None, None).expect("file creation failed");
+    let inode_number = dir::get_inode_with_num(&mut filesystem, &mut journal, path)
+        .expect("lookup failed")
+        .expect("created inode missing")
+        .0;
+    (journal, filesystem, inode_number)
+}
+
+fn data_map(
+    journal: &mut Jbd2Dev<MemoryDevice>,
+    filesystem: &mut Ext4FileSystem,
+    inode_number: InodeNumber,
+    start: u64,
+    length: u64,
+    extent_limit: usize,
+) -> rsext4::FileExtentMap {
+    rsext4::inspect_inode_extents(
+        journal,
+        filesystem,
+        inode_number,
+        start,
+        length,
+        rsext4::FileExtentTarget::Data,
+        extent_limit,
+    )
+    .expect("extent inspection failed")
+}
+
+/// The extents as (logical start, length) in blocks.
+fn block_runs(map: &rsext4::FileExtentMap) -> Vec<(u64, u64)> {
+    map.extents
+        .iter()
+        .map(|extent| (extent.logical_start / BLOCK, extent.length / BLOCK))
+        .collect()
+}
+
+#[test]
+fn file_extent_inspection_reports_unwritten_blocks_past_the_end_of_the_file() {
+    let (mut journal, mut filesystem, file) = mounted_file("/keep-size");
+    write_file(&mut journal, &mut filesystem, "/keep-size", 0, &[0x5a; 100]).expect("write failed");
+    preallocate_inode(
+        &mut journal,
+        &mut filesystem,
+        file,
+        0,
+        16 * BLOCK,
+        PreallocationOptions::KEEP_SIZE,
+    )
+    .expect("preallocation failed");
+    let mut map =
+        |start, length, limit| data_map(&mut journal, &mut filesystem, file, start, length, limit);
+
+    let whole = map(0, 1 << 30, 100);
+    assert_eq!(block_runs(&whole), [(0, 1), (1, 15)]);
+    assert!(whole.complete);
+    assert_eq!(whole.mapped_extents, 2);
+    assert_eq!(whole.extents[0].state, rsext4::FileExtentState::Initialized);
+    assert_eq!(whole.extents[1].state, rsext4::FileExtentState::Unwritten);
+
+    // A limit that stops at the extent holding the end of the file is not complete.
+    let first = map(0, 1 << 30, 1);
+    assert_eq!(block_runs(&first), [(0, 1)]);
+    assert!(!first.complete);
+    let count = map(0, u64::MAX, 0);
+    assert_eq!(count.mapped_extents, 2);
+    assert!(count.complete);
+
+    // The asked range still bounds the report.
+    let inside = map(0, BLOCK, 100);
+    assert_eq!(block_runs(&inside), [(0, 1)]);
+    assert!(inside.complete);
+
+    // A range that starts past the end of the file.
+    let past = map(4 * BLOCK, 1, 100);
+    assert_eq!(block_runs(&past), [(1, 15)]);
+    assert!(past.complete);
+    let beyond = map(16 * BLOCK, 1 << 30, 100);
+    assert_eq!(block_runs(&beyond), []);
+    assert!(beyond.complete);
+}
+
+#[test]
+fn file_extent_inspection_reports_the_preallocation_of_an_empty_file() {
+    let (mut journal, mut filesystem, file) = mounted_file("/empty");
+    preallocate_inode(
+        &mut journal,
+        &mut filesystem,
+        file,
+        2 * BLOCK,
+        BLOCK,
+        PreallocationOptions::KEEP_SIZE,
+    )
+    .expect("preallocation failed");
+    let map = data_map(&mut journal, &mut filesystem, file, 0, u64::MAX, 8);
+    assert_eq!(block_runs(&map), [(2, 1)]);
+    assert!(map.complete);
+}
+
+#[test]
+fn file_extent_inspection_reports_legacy_blocks_past_the_end_of_the_file() {
+    let (mut journal, mut filesystem, file) = mounted_file("/legacy-past-end");
+    filesystem
+        .modify_inode(&mut journal, file, |inode| {
+            inode.i_flags &= !rsext4::disknode::Ext4Inode::EXT4_EXTENTS_FL;
+            inode.i_block = [0; 15];
+        })
+        .expect("legacy inode conversion failed");
+    // Blocks 0 to 14, so the last three are behind the single indirect block.
+    write_file(
+        &mut journal,
+        &mut filesystem,
+        "/legacy-past-end",
+        0,
+        &vec![0x5a; 15 * BLOCK_SIZE],
+    )
+    .expect("legacy write failed");
+    for size in [100, 0] {
+        filesystem
+            .modify_inode(&mut journal, file, |inode| inode.i_size_lo = size)
+            .expect("size change failed");
+        let mut blocks = |start, length| -> Vec<u64> {
+            let map = data_map(
+                &mut journal,
+                &mut filesystem,
+                file,
+                start,
+                length,
+                usize::MAX,
+            );
+            assert!(map.complete);
+            assert!(map.extents.iter().all(|extent| extent.merged));
+            block_runs(&map)
+                .into_iter()
+                .flat_map(|(start, length)| start..start + length)
+                .collect()
+        };
+        assert_eq!(blocks(0, u64::MAX), (0..15).collect::<Vec<_>>());
+        assert_eq!(*blocks(13 * BLOCK, u64::MAX).last().unwrap(), 14);
+        // The end of the range bounds the report, rounded up to a block.
+        assert_eq!(blocks(0, 14 * BLOCK), (0..14).collect::<Vec<_>>());
+        assert_eq!(blocks(0, 13 * BLOCK + 1), (0..14).collect::<Vec<_>>());
+        assert!(blocks(15 * BLOCK, u64::MAX).is_empty());
+    }
 }

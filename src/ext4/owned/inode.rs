@@ -153,7 +153,8 @@ where
         self.inspect_inode(number, inode)
     }
 
-    /// Returns a bounded, byte-addressed view of allocated file mappings.
+    /// Returns a bounded, byte-addressed view of allocated file mappings,
+    /// including those past the end of the file.
     pub fn inode_extents(
         &mut self,
         number: InodeNumber,
