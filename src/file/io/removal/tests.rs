@@ -68,6 +68,8 @@ struct Fixture {
     fs: Ext4FileSystem,
     number: InodeNumber,
     inode: Ext4Inode,
+    /// Allocated blocks that no file holds.
+    spare: [AbsoluteBN; 2],
 }
 
 /// A segment, whether its step splits, and where the next step looks.
@@ -109,6 +111,7 @@ fn fixture_with_extents(count: u16) -> Fixture {
     let (number, _) = crate::dir::get_inode_with_num(&mut fs, &mut journal, "/file")
         .unwrap()
         .unwrap();
+    let spare = [(); 2].map(|()| fs.alloc_block(&mut journal).unwrap());
     while fs.alloc_block(&mut journal).is_ok() {}
     fs.sync_filesystem(&mut journal).unwrap();
     let boundary = u64::from(fs.superblock.s_first_data_block)
@@ -141,6 +144,7 @@ fn fixture_with_extents(count: u16) -> Fixture {
         fs,
         number,
         inode,
+        spare,
     }
 }
 
@@ -286,7 +290,10 @@ fn a_range_inside_an_extent_is_planned_with_both_of_its_groups() {
 
 /// The extents that stay after a removal in steps, and the sectors charged.
 fn removed(start: u64, end: u64) -> (Vec<(u32, u32)>, u32) {
-    let mut f = fixture();
+    removed_from(fixture(), start, end)
+}
+
+fn removed_from(mut f: Fixture, start: u64, end: u64) -> (Vec<(u32, u32)>, u32) {
     remove_extent_mapping_with_restarts(
         &mut f.journal,
         &mut f.fs,
@@ -320,4 +327,21 @@ fn a_removal_in_steps_leaves_what_lies_outside_its_range() {
         (alloc::vec![(100, 100), (700, 400)], 1000)
     );
     assert_eq!(removed(0, 5000), (Vec::new(), 0));
+}
+
+#[test]
+fn a_removal_in_steps_splits_a_full_root() {
+    let mut f = full_fixture();
+    for block in f.spare {
+        f.fs.free_block(&mut f.journal, block).unwrap();
+    }
+    f.fs.sync_filesystem(&mut f.journal).unwrap();
+    let (shapes, sectors) = removed_from(f, 200, 700);
+    assert_eq!(
+        shapes,
+        [(100, 100), (700, 400), (10002, 1), (10004, 1), (10006, 1)]
+    );
+    // The fixture charges the blocks of the long extent, and the split adds
+    // one leaf for each half of the old root.
+    assert_eq!(sectors, (100 + 400 + 2) * 2);
 }
