@@ -17,14 +17,21 @@ use crate::{
     entries::*,
     error::*,
     ext4::*,
-    file::*,
+    file::{
+        create::{
+            credits::{credits_within_journal, mkdir_credits},
+            parent_of_new_entry,
+        },
+        *,
+    },
     loopfile::*,
     metadata::Ext4InodeMetadataUpdate,
     superblock::Ext4Superblock,
 };
 
 // Linux ext4_mkdir uses the same DATA + INDEX + inode-allocation budget as
-// create and symlink. Writable quota is not implemented yet.
+// create and symlink. Writable quota is not implemented yet. A mkdir reserves at
+// least that; `mkdir_credits` counts the blocks it can need beyond it.
 const MKDIR_TRANSACTION_CREDITS: usize = 39;
 
 struct CreatedDirectory {
@@ -72,8 +79,22 @@ pub(crate) fn create_directory_at<B: BlockIo>(
     fs: &mut Ext4FileSystem,
     request: CreateEntryRequest<'_>,
 ) -> Ext4Result<Ext4Inode> {
+    let bound = match parent_of_new_entry(device, fs, request.parent)? {
+        Some(parent) => mkdir_credits(fs, &parent, MKDIR_TRANSACTION_CREDITS)?,
+        None => MKDIR_TRANSACTION_CREDITS,
+    };
+    let credits = credits_within_journal(device, bound, MKDIR_TRANSACTION_CREDITS)?;
+    create_directory_with_credits(device, fs, request, credits)
+}
+
+pub(crate) fn create_directory_with_credits<B: BlockIo>(
+    device: &mut Jbd2Dev<B>,
+    fs: &mut Ext4FileSystem,
+    request: CreateEntryRequest<'_>,
+    credits: usize,
+) -> Ext4Result<Ext4Inode> {
     let counters_before = fs.group_counter_snapshot();
-    fs.with_allocating_transaction(device, MKDIR_TRANSACTION_CREDITS, 0, |fs, device| {
+    fs.with_allocating_transaction(device, credits, 0, |fs, device| {
         let created = create_directory_at_inner(device, fs, request)?;
         fs.inodetable_cache.flush(device, created.number)?;
         fs.inodetable_cache.flush(device, request.parent)?;

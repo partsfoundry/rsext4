@@ -131,6 +131,8 @@ mod credits;
 mod detached;
 mod freed;
 mod handles;
+#[cfg(test)]
+pub(crate) use handles::COMMIT_EACH_HANDLE;
 mod preview;
 mod sync;
 use detached::CommitLedger;
