@@ -370,6 +370,20 @@ fn a_write_to_a_legacy_file_that_takes_an_indirect_block() {
     .check();
 }
 
+#[test]
+fn a_write_to_a_legacy_file_that_takes_three_levels_of_pointer_blocks() {
+    Case {
+        prepare: legacy_file,
+        operate: |mount, number| {
+            let pointers = BLOCK / 4;
+            let first = 12 + pointers + pointers * pointers;
+            mount.write_inode(number, first * BLOCK, &[7; BLOCK as usize])
+        },
+        spare: 3,
+    }
+    .check();
+}
+
 const MAKE_DIRECTORY: Case = Case {
     prepare: root,
     operate: |mount, root| {
@@ -586,8 +600,12 @@ fn a_small_block_allocation_passes_over_exactly_the_held_blocks() {
             break;
         }
     }
+    // The last block of a group is held like any other.
+    filesystem
+        .free_block(device, AbsoluteBN::new(last))
+        .unwrap();
+    assert!(filesystem.alloc_block(device).unwrap().raw() > last);
     // A held run may continue in the next group; here it only does in memory.
-    device.hold_freed_block(AbsoluteBN::new(last));
     device.hold_freed_block(AbsoluteBN::new(last + 1));
     assert!(filesystem.alloc_block(device).unwrap().raw() > last + 1);
 }
