@@ -16,13 +16,13 @@ struct ExtentRemovalSegment {
 pub(super) struct ExtentRemovalPlan {
     segments: Vec<ExtentRemovalSegment>,
     credits: TransactionCredits,
-    /// Whether the removal can allocate tree blocks.
+    /// Whether the removal allocates tree blocks.
     splits: bool,
 }
 
 /// Whether a removal ends inside one extent on both sides, and so leaves one
 /// extent more than it found.
-fn removal_splits_extent(extent_start: u64, extent_end: u64, start: u64, end: u64) -> bool {
+fn removal_is_inside_extent(extent_start: u64, extent_end: u64, start: u64, end: u64) -> bool {
     extent_start < start && end < extent_end
 }
 
@@ -37,7 +37,7 @@ fn bitmap_change_credits(fs: &Ext4FileSystem) -> usize {
     }
 }
 
-/// Journal credits for a removal that splits an extent.
+/// Journal credits for a removal that splits a node.
 ///
 /// The split takes the credits of any other split of the tree. Each group that
 /// holds removed data adds its own.
@@ -58,7 +58,7 @@ fn extent_removal_split_credits(
 /// The durable tree is read completely before any data or metadata mutation.
 /// The returned credit budget covers every existing extent node, every block
 /// allocation group that may change, the inode-table block, and superblock. A
-/// range inside one extent takes the budget of a split instead.
+/// range inside one extent of a full node takes the budget of a split instead.
 pub(super) fn prepare_extent_mapping_removal<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     fs: &mut Ext4FileSystem,
@@ -87,7 +87,9 @@ pub(super) fn prepare_extent_mapping_removal<B: BlockIo>(
         let extent_end = extent_start
             .checked_add(u64::from(extent.len()))
             .ok_or_else(|| Ext4Error::corrupted().with_operation("extent:logical_overflow"))?;
-        splits |= removal_splits_extent(extent_start, extent_end, full_start, full_end);
+        if removal_is_inside_extent(extent_start, extent_end, full_start, full_end) {
+            splits = tree.hole_splits_node(device, full_start, full_end)?;
+        }
         let mut segment_start = core::cmp::max(full_start, extent_start);
         let removal_end = core::cmp::min(extent_end, full_end);
         while segment_start < removal_end {
@@ -163,7 +165,7 @@ pub(super) fn extent_removal_restart_limit<B: BlockIo>(
     // Validate that even the first bounded step fits before zeroing a partial
     // block or publishing truncate intent. Later steps cannot require more:
     // each covers one allocation group and extent depth can only stay equal or
-    // decrease as removal collapses the tree. A step that splits an extent can
+    // decrease as removal collapses the tree. A step that splits a node can
     // add a level, but only the first step of a range inside one extent splits,
     // and the credits it takes cover any later step of the tree it leaves.
     let _ = prepare_extent_mapping_removal_chunk(
@@ -234,7 +236,8 @@ fn prepare_extent_mapping_removal_chunk<B: BlockIo>(
         }
         let segment_len =
             u32::try_from(segment_end - segment_start).map_err(|_| Ext4Error::overflow())?;
-        let splits = removal_splits_extent(extent_start, extent_end, segment_start, segment_end);
+        let splits = removal_is_inside_extent(extent_start, extent_end, segment_start, segment_end)
+            && tree.hole_splits_node(device, segment_start, segment_end)?;
         let credits = if splits {
             extent_removal_split_credits(fs, depth, 1)?
         } else {
@@ -313,7 +316,8 @@ fn extent_removal_chunk_credits(
     // that hold the tree's nodes, and there are at most `released_nodes` of
     // them, so the smaller count bounds the groups they add. Neither count depends on where the step's data lies, and removal
     // without a split only shrinks the tree, so no later step needs more than
-    // the first. The inode-table block and superblock consume the final two credits.
+    // the first. The inode-table block and superblock consume the final two
+    // credits.
     let data_groups = extent_allocation_groups(fs, &[(physical_start, len)], &[], &[])?.len();
     let node_groups = extent_allocation_groups(fs, &[], node_blocks, &[])?.len();
     let allocation_groups = data_groups

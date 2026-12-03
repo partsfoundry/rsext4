@@ -144,6 +144,24 @@ impl<'a> ExtentTree<'a> {
         Ok(2 + full_parents)
     }
 
+    /// Whether the tree has no room for the extent that a hole inside one
+    /// extent adds, so that the hole takes new tree blocks.
+    pub(crate) fn hole_splits_node<B: BlockIo>(
+        &self,
+        block_dev: &mut Jbd2Dev<B>,
+        start: u64,
+        end: u64,
+    ) -> Ext4Result<bool> {
+        let rewrite = ExtentRewrite {
+            start: u32::try_from(start).map_err(|_| Ext4Error::file_too_large())?,
+            len: u32::try_from(end - start).map_err(|_| Ext4Error::overflow())?,
+            expected_unwritten: None,
+            middle: MiddleExtent::Hole,
+        };
+        let root = self.load_root_from_inode()?;
+        Ok(self.rewrite_block_count(block_dev, &root, &rewrite)? != 0)
+    }
+
     /// Allocates the blocks of a split, or none of them.
     pub(super) fn allocate_split_blocks<B: BlockIo>(
         &self,

@@ -74,6 +74,17 @@ struct Fixture {
 type Step = (u32, u16, bool, u64);
 
 fn fixture() -> Fixture {
+    fixture_with_extents(1)
+}
+
+/// A file whose root has no room for one more extent.
+fn full_fixture() -> Fixture {
+    fixture_with_extents(4)
+}
+
+/// One long extent across the group boundary, and one-block extents far past
+/// it.
+fn fixture_with_extents(count: u16) -> Fixture {
     let mut journal = Jbd2Dev::initial_jbd2dev(
         0,
         MemoryDevice {
@@ -104,20 +115,25 @@ fn fixture() -> Fixture {
         + 2 * u64::from(fs.superblock.s_blocks_per_group);
     let mut inode = fs.get_inode_by_num(&mut journal, number).unwrap();
     inode.i_blocks_lo = u32::from(LENGTH) * (BLOCK / 512) as u32;
+    let mut entries = alloc::vec![Ext4Extent::new(
+        FIRST,
+        boundary - u64::from(BEFORE_BOUNDARY),
+        LENGTH
+    )];
+    entries.extend(
+        (1..count)
+            .map(|index| Ext4Extent::new(10000 + 2 * u32::from(index), 2 * u64::from(index), 1)),
+    );
     ExtentTree::with_filesystem(&mut inode, &fs, number)
         .store_root_to_inode(&ExtentNode::Leaf {
             header: Ext4ExtentHeader {
                 eh_magic: Ext4ExtentHeader::EXT4_EXT_MAGIC,
-                eh_entries: 1,
+                eh_entries: count,
                 eh_max: 4,
                 eh_depth: 0,
                 eh_generation: 0,
             },
-            entries: alloc::vec![Ext4Extent::new(
-                FIRST,
-                boundary - u64::from(BEFORE_BOUNDARY),
-                LENGTH
-            )],
+            entries,
         })
         .unwrap();
     Fixture {
@@ -185,8 +201,8 @@ fn a_removal_from_the_start_of_an_extent_takes_the_first_group_first() {
 }
 
 #[test]
-fn only_the_step_inside_an_extent_splits_it() {
-    let mut f = fixture();
+fn only_the_step_inside_an_extent_splits_a_full_node() {
+    let mut f = full_fixture();
     assert_eq!(f.step(200, 700), Ok(Some((200, 285, true, BOUNDARY))));
     let end = u64::from(FIRST) + u64::from(LENGTH);
     assert_eq!(f.step(200, end - 1), Ok(Some((200, 285, true, BOUNDARY))));
@@ -196,7 +212,7 @@ fn only_the_step_inside_an_extent_splits_it() {
 
 #[test]
 fn a_splitting_step_is_charged_for_the_split() {
-    let mut f = fixture();
+    let mut f = full_fixture();
     let credits = extent_removal_split_credits(&f.fs, 0, 1).unwrap();
     let split = extent_split_transaction_credits(&f.fs, 0).unwrap();
     assert_eq!(credits, TransactionCredits::metadata(split + 2));
@@ -208,6 +224,20 @@ fn a_splitting_step_is_charged_for_the_split() {
     );
     // The end of the extent needs no more than before.
     assert!(f.step_within(700, 1100, cost - 1).unwrap().is_some());
+}
+
+#[test]
+fn a_step_inside_an_extent_with_room_is_charged_as_any_other() {
+    let mut f = fixture();
+    assert_eq!(f.step(200, 300), Ok(Some((200, 100, false, 300))));
+    let credits = TransactionCredits::metadata(4);
+    let cost = f.journal.transaction_credit_cost(credits).unwrap();
+    assert!(f.step_within(200, 300, cost).unwrap().is_some());
+    let plan =
+        prepare_extent_mapping_removal(&mut f.journal, &mut f.fs, f.number, &f.inode, 200, 300)
+            .unwrap();
+    assert!(!plan.splits);
+    assert_eq!(plan.credits, credits);
 }
 
 #[test]
@@ -241,7 +271,7 @@ fn a_full_bitmap_cache_adds_a_credit_for_each_group() {
 
 #[test]
 fn a_range_inside_an_extent_is_planned_with_both_of_its_groups() {
-    let mut f = fixture();
+    let mut f = full_fixture();
     let number = f.number;
     let mut plan = |start, end| {
         prepare_extent_mapping_removal(&mut f.journal, &mut f.fs, number, &f.inode, start, end)
