@@ -26,17 +26,6 @@ fn removal_is_inside_extent(extent_start: u64, extent_end: u64, start: u64, end:
     extent_start < start && end < extent_end
 }
 
-/// Journal credits for each group whose block bitmap a removal changes: the
-/// bitmap, its descriptor, and a dirty bitmap that a full cache writes out to
-/// make room for this one.
-fn bitmap_change_credits(fs: &Ext4FileSystem) -> usize {
-    if fs.bitmap_cache.can_evict(fs.group_count) {
-        3
-    } else {
-        2
-    }
-}
-
 /// Journal credits for a removal that splits a node.
 ///
 /// The split takes the credits of any other split of the tree. Each group that
@@ -47,7 +36,7 @@ fn extent_removal_split_credits(
     data_groups: usize,
 ) -> Ext4Result<TransactionCredits> {
     data_groups
-        .checked_mul(bitmap_change_credits(fs))
+        .checked_mul(fs.bitmap_cache.change_credits(fs.group_count))
         .and_then(|credits| credits.checked_add(extent_split_transaction_credits(fs, depth).ok()?))
         .map(TransactionCredits::metadata)
         .ok_or_else(Ext4Error::overflow)
@@ -127,7 +116,7 @@ pub(super) fn prepare_extent_mapping_removal<B: BlockIo>(
             .checked_add(
                 allocation_groups
                     .len()
-                    .checked_mul(bitmap_change_credits(fs))
+                    .checked_mul(fs.bitmap_cache.change_credits(fs.group_count))
                     .ok_or_else(Ext4Error::overflow)?,
             )
             .and_then(|credits| credits.checked_add(2))
@@ -326,7 +315,7 @@ fn extent_removal_chunk_credits(
     let metadata_credits = depth
         .checked_add(
             allocation_groups
-                .checked_mul(bitmap_change_credits(fs))
+                .checked_mul(fs.bitmap_cache.change_credits(fs.group_count))
                 .ok_or_else(Ext4Error::overflow)?,
         )
         .and_then(|credits| credits.checked_add(2))

@@ -134,7 +134,11 @@ impl LegacyTruncatePlan {
             .checked_add(
                 allocation_groups
                     .len()
-                    .checked_mul(2)
+                    .checked_mul(
+                        filesystem
+                            .bitmap_cache
+                            .change_credits(filesystem.group_count),
+                    )
                     .ok_or_else(Ext4Error::overflow)?,
             )
             .and_then(|credits| credits.checked_add(2))

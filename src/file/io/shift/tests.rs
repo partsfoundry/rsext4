@@ -333,3 +333,17 @@ fn a_shift_can_write_a_dirty_bitmap_out_of_a_full_cache() {
     insert_range_inode(&mut dev, &mut fs, file, 2 * BLOCK, 2 * BLOCK).unwrap();
     assert_eq!(block_fills(&mut fs, &mut dev), [1, 2, 0, 0, 3]);
 }
+
+#[test]
+fn a_shift_has_a_write_out_credit_only_when_the_cache_can_be_full() {
+    let (_, mut fs, _) = numbered_file(1);
+    let plan = ShiftedExtentPlan {
+        mappings: Vec::new(),
+        released_data: vec![(AbsoluteBN::new(1), 1)],
+        old_external_blocks: Vec::new(),
+    };
+    let credits = |fs: &Ext4FileSystem| shifted_extent_transaction_credits(fs, &plan).unwrap();
+    assert_eq!(credits(&fs), TransactionCredits::metadata(4));
+    fs.bitmap_cache = crate::cache::bitmap::BitmapCache::new(1);
+    assert_eq!(credits(&fs), TransactionCredits::metadata(5));
+}
