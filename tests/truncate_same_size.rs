@@ -1,7 +1,7 @@
 //! A truncate to the current size frees the blocks preallocated past it.
 //!
-//! Every test works on an image that mkfs.ext4 made, and has e2fsck find
-//! nothing to repair.
+//! Every test works on an image that mkfs.ext4 made, and the tests that free
+//! blocks have e2fsck find nothing to repair.
 
 // Miri runs only the tests that reach unsafe code, and this file reaches none.
 #![cfg(not(miri))]

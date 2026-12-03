@@ -378,10 +378,10 @@ const MAPPING_END: u64 = 0x1_0000_0000;
 
 /// Frees the blocks a file maps past its end, keeping its size and contents.
 ///
-/// Nothing is zeroed or published first: no byte of the file changes, and a
-/// later growth zeroes the tail of the last block before it shows it. When
-/// the removal takes several transactions, a power loss or a failure between
-/// them leaves the remaining blocks mapped, and the file as it was.
+/// Nothing is zeroed or published first: no byte of the file changes, and the
+/// last block that stays mapped keeps the tail it had. When the removal takes
+/// several transactions, a power loss or a failure between them leaves the
+/// remaining blocks mapped, and the file as it was.
 fn remove_blocks_past_end<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     fs: &mut Ext4FileSystem,

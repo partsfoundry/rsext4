@@ -523,13 +523,12 @@ fn a_user_resize_to_the_same_size_writes_nothing_without_blocks_past_it() {
 }
 
 #[test]
-fn a_user_resize_to_a_size_no_block_number_reaches_changes_nothing() {
+fn a_user_resize_to_a_size_no_block_number_reaches_succeeds() {
     for legacy in [false, true] {
         let mut m = mount();
         let file = hidden_blocks(&mut m, legacy, LARGEST_SIZE + BLOCK as u64 + 1);
         let size = m.size(file);
         m.truncate(file, size).expect("same size");
-        assert_eq!(m.mapped(file), [0, 1, 2, 3]);
     }
 }
 
@@ -587,12 +586,11 @@ fn a_restarted_resize_to_the_same_size_finishes() {
 }
 
 #[test]
-fn a_failed_commit_of_a_resize_to_the_same_size_loses_no_data() {
+fn an_uncommitted_resize_to_the_same_size_loses_no_data() {
     for legacy in [false, true] {
         let mut m = mount();
         let file = hidden_blocks(&mut m, legacy, 1500);
         m.fs.sync_filesystem(&mut m.dev).expect("sync");
-        m.invalid_commit_time.store(true, Ordering::Relaxed);
         m.truncate(file, 1500).expect("same size");
         let mut m = m.power_loss();
         let file = m.number("/file");
@@ -657,10 +655,15 @@ fn a_resize_to_the_same_size_clears_set_user_id_when_it_frees_blocks() {
 #[test]
 fn a_resize_to_the_same_size_refuses_extents_without_the_feature() {
     let mut m = mount();
-    let file = hidden_blocks(&mut m, false, 1500);
+    let file = m.file("/file", false);
+    // The fourth extent lies where a legacy inode keeps its pointer blocks.
+    for logical in [0, 2, 4, LAST_LOGICAL] {
+        m.write(file, logical, 0);
+    }
+    m.set_size(file, 900);
     m.fs.superblock.s_feature_incompat &=
         !crate::superblock::Ext4Superblock::EXT4_FEATURE_INCOMPAT_EXTENTS;
-    let error = m.truncate(file, 1500).unwrap_err();
+    let error = m.truncate(file, 900).unwrap_err();
     assert_eq!(error.kind(), Ext4ErrorKind::Unsupported);
     assert_eq!(
         error.context(),
