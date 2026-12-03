@@ -5,7 +5,7 @@
 src/dir/bootstrap.rs create_lost_found_directory 101 upstream code, unchanged
 src/dir/insert.rs insert_dir_entry_raw 209 upstream code, unchanged
 src/dir/mkdir.rs create_directory_at_inner 236 upstream code, unchanged
-src/ext4/alloc.rs Ext4FileSystem::alloc_blocks 104 upstream code, unchanged
+src/ext4/alloc.rs Ext4FileSystem::alloc_blocks 104 upstream code, with the bitmap search of fix 28 moved out and 3 lines of that fix added
 src/ext4/alloc.rs Ext4FileSystem::alloc_inodes 113 upstream code, plus 2 lines of fix 9, which upstream pull request 2825 adds to the same function
 src/ext4/grow/resize_inode.rs validate 106 upstream code, unchanged
 src/ext4/grow/step.rs Ext4FileSystem::prepare_growth_step 200 upstream code, unchanged
@@ -19,8 +19,8 @@ src/extents_tree/remove.rs remove_extent::leaf_step 130 upstream code, unchanged
 src/file/create.rs create_inode_at_inner 217 upstream code, unchanged
 src/file/delete.rs delete_dir 131 upstream code, unchanged
 src/file/io/resize.rs truncate_inode_mapping 173 upstream code, plus 16 lines of fixes 2b and 2c, which upstream pull requests 2829 and 2845 add to the same function
-src/file/write/unwritten/prepare.rs prepare_unwritten_write 108 upstream code; the fork moved the split of one run into its own function
-src/file/xattr.rs persist_xattrs 140 upstream code, unchanged
+src/file/write/unwritten/prepare.rs prepare_unwritten_write 109 upstream code, plus a line of fix 28; the fork moved the split of one run into its own function
+src/file/xattr.rs persist_xattrs 143 upstream code, plus 3 lines of fix 28
 src/file/xattr.rs parse_xattrs 103 upstream code, unchanged
 src/file/xattr.rs failed_split_store_inode_publish_restores_inline_value_and_allocation 122 upstream code, unchanged
 src/hashtree/mutation.rs make_indexed_directory 142 upstream code, unchanged

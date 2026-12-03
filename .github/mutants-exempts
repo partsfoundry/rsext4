@@ -79,25 +79,25 @@ src/file/extent_map.rs:188 # a mounted superblock gives a block size of 1024 shi
 src/file/extent_map.rs:264 # the upper limit is a run of one bits and so odd, while 12 direct blocks, the pointers per block and their square are all even, so the remaining count is odd and never equals the double indirect count; the other mutants on this line are killed by file::extent_map::tests
 src/file/xattr.rs:219 # an inline encoding error other than NoSpace names an entry that the block encoding refuses with the same error, so sending it to the block path changes nothing; the other mutants on this line are killed by persistence_kills::an_exclusive_external_block_is_rewritten_in_place
 src/file/xattr.rs:391 # `&&` to `||` only changes how many revoke records the transaction reserves credit for, and a larger reservation changes no stored byte; the other mutants on this line are killed by mutation_kills::shared_store_count_is_the_revoke_count
-src/file/xattr.rs:405 # read_external_store validates the header first, so a refcount of 0 or above 1024 never reaches this guard; the comparison mutants on this line are killed by persistence_kills::a_store_shared_by_the_most_inodes_is_still_copied_on_write
-src/file/xattr.rs:426 # an inline area that ends exactly at the end of the inode is refused by encode_inline_xattrs before this closure runs, so the equal case is never reached; the other mutants on this line are killed by persistence_kills::an_inode_whose_extra_size_passes_the_record_cannot_have_xattrs_rewritten
-src/file/xattr.rs:567 # `value_cursor < value_base` is implied by `value_cursor < names_end` because the names always end at or after the value base; the other mutants on this line are killed by mutation_kills::encoding_values_fit_exactly_or_are_refused
-src/file/xattr.rs:912 # `value_offset > storage.len() - value_base` is implied by `value_end > storage.len()` because a non-empty value ends past its start, so the mutants on this line cannot change a result
+src/file/xattr.rs:408 # read_external_store validates the header first, so a refcount of 0 or above 1024 never reaches this guard; the comparison mutants on this line are killed by persistence_kills::a_store_shared_by_the_most_inodes_is_still_copied_on_write
+src/file/xattr.rs:429 # an inline area that ends exactly at the end of the inode is refused by encode_inline_xattrs before this closure runs, so the equal case is never reached; the other mutants on this line are killed by persistence_kills::an_inode_whose_extra_size_passes_the_record_cannot_have_xattrs_rewritten
+src/file/xattr.rs:570 # `value_cursor < value_base` is implied by `value_cursor < names_end` because the names always end at or after the value base; the other mutants on this line are killed by mutation_kills::encoding_values_fit_exactly_or_are_refused
+src/file/xattr.rs:915 # `value_offset > storage.len() - value_base` is implied by `value_end > storage.len()` because a non-empty value ends past its start, so the mutants on this line cannot change a result
 src/hashtree/hash.rs:87 # the pad fills only the words past the end of a name shorter than the buffer of at most 32 bytes, so its length is below 256 and has no bit in common with itself shifted left by eight, where `|` and `^` agree; a longer name overwrites every word and shifts the pad out
 src/file/xattr_extent.rs:102 # with `-` the header and terminator count as zero bytes, and has_valid_inline_store repeats the full bounds check, so a store that does not fit is still reported as absent; the `*` mutant on this line is killed by file::xattr_extent::tests::an_inline_store_that_ends_exactly_at_the_record_end_is_reported
 src/hashtree/mutation.rs:248 # both blocks are appended to a one-block directory, which always map to logical blocks 1 and 2, so the check cannot fail and `||` and `&&` give the same result
 src/jbd2/jbd2.rs:227 # the amount reserved only sets spare capacity of the vector, which no result reads, so `-` and `+` change no observable value
 src/jbd2/jbd2.rs:409 # the high half is shifted past bit 32 and the low half has no bits there, so `|` and `^` give the same block number
 src/jbd2/jbd2.rs:459 # the high half is shifted past bit 32 and the low half has no bits there, so `|` and `^` give the same block number
-src/jbd2/jbd2.rs:899 # the replay stops at the last tag flag, so tags left over from an earlier descriptor are never read and clearing the buffer cannot change a result
-src/jbd2/jbd2.rs:982 # the tag capacity computed from the block size keeps the offset within the descriptor, so this check cannot fail
-src/jbd2/jbd2.rs:1076 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
-src/jbd2/jbd2.rs:1082 # the committing transaction always ends in the journal flush phase with the current sequence, so neither half can be true on its own
+src/jbd2/jbd2.rs:900 # the replay stops at the last tag flag, so tags left over from an earlier descriptor are never read and clearing the buffer cannot change a result
+src/jbd2/jbd2.rs:983 # the tag capacity computed from the block size keeps the offset within the descriptor, so this check cannot fail
+src/jbd2/jbd2.rs:1077 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
+src/jbd2/jbd2.rs:1083 # the committing transaction always ends in the journal flush phase with the current sequence, so neither half can be true on its own
 src/jbd2/jbd2.rs:611 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
 src/jbd2/jbd2.rs:626 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
-src/jbd2/jbd2.rs:1132 # the set is only extended to filter transactions that are still to be scanned, and after the oldest selected transaction there are none, so extending it once more, after the oldest selected transaction, changes no write
-src/jbd2/jbd2.rs:1160 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
-src/jbd2/jbd2.rs:1861 # the file type bits and the permission bits share no bits, so `|` and `^` are the same value
+src/jbd2/jbd2.rs:1133 # the set is only extended to filter transactions that are still to be scanned, and after the oldest selected transaction there are none, so extending it once more, after the oldest selected transaction, changes no write
+src/jbd2/jbd2.rs:1161 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
+src/jbd2/jbd2.rs:1862 # the file type bits and the permission bits share no bits, so `|` and `^` are the same value
 src/disknode/inode.rs:75 # the header bytes that these indices reach are all zero
 src/disknode/inode.rs:76 # the header bytes that these indices reach are all zero
 src/disknode/inode.rs:114 # the two halves of the value do not share bits, so | and ^ agree
@@ -127,14 +127,14 @@ src/ext4/grow/step.rs:232 # a group holds fewer than 2^16 inodes in every test f
 src/ext4/grow/step.rs:277 # a tail group holds fewer than 2^16 blocks at every block size up to 8 KiB, so the high half is zero whether it is shifted right or left and truncated
 src/ext4/grow/step.rs:286 # the filesystem free-block count is below 2^32 in every test filesystem, so its high half is zero whether it is shifted right or left and truncated
 src/file/create.rs:118 # the file type bits of S_IFLNK and the permission bits 0o777 never share a set bit, so `^` composes the mode as `|` does
-src/file/create.rs:321 # an initial payload is one slice in memory, so a size of 2^32 bytes or more needs a test to hold over 4 GiB at once; below that the high half is zero whether the size is shifted right or shifted left and truncated to 32 bits
-src/file/create.rs:412 # create_inode_at_inner runs only inside with_metadata_transaction, which restores the superblock, group descriptors, bitmaps and caches and drops the queued journal images when the create fails, so whether this branch releases the inode first leaves the same state, and a release that succeeds returns the same error
-src/file/create.rs:463 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
-src/file/create.rs:464 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
-src/file/create.rs:465 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
-src/file/create.rs:466 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
-src/file/create.rs:467 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
-src/file/create.rs:468 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
+src/file/create.rs:332 # an initial payload is one slice in memory, so a size of 2^32 bytes or more needs a test to hold over 4 GiB at once; below that the high half is zero whether the size is shifted right or shifted left and truncated to 32 bits
+src/file/create.rs:423 # create_inode_at_inner runs only inside with_metadata_transaction, which restores the superblock, group descriptors, bitmaps and caches and drops the queued journal images when the create fails, so whether this branch releases the inode first leaves the same state, and a release that succeeds returns the same error
+src/file/create.rs:474 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
+src/file/create.rs:475 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
+src/file/create.rs:476 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
+src/file/create.rs:477 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
+src/file/create.rs:478 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
+src/file/create.rs:479 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
 src/file/delete.rs:506 # the record at the wanted offset is handled just above, so an offset equal to it never reaches this test and `>=` is the same as `>`; the `==` variant is killed by the corrupt-record-after-the-offset test
 src/file/delete.rs:795 # every removed child directory later lowers its parent's link count again and the parent is freed last with its count cleared, so skipping this early adjustment leaves no visible difference
 src/file/delete.rs:872 # the rounded minimum length is only compared against a record length that the alignment and name-fit checks have already bounded, so a wrong rounding mask cannot change a result
@@ -151,7 +151,7 @@ src/file/io/resize.rs:290 # unreachable: the branch at line 219 is always taken,
 src/file/io/resize.rs:291 # unreachable: the branch at line 219 is always taken, because the returns above leave only a shrink or a forced cleanup, so this size is never written
 src/file/io/resize.rs:309 # at the 4 KiB maximum block size the triple indirect block maps no logical block past 1,074,791,435, so an end of 2^32 - 2 from `-` or 2^32 - 1 from `*` covers every legacy mapping and indirect block that 2^32 covers
 src/file/io/resize.rs:332 # at the 4 KiB maximum block size the triple indirect block maps no logical block past 1,074,791,435, so an end of 2^32 - 2 from `-` or 2^32 - 1 from `*` covers every legacy mapping and indirect block that 2^32 covers, and the restarted removal still frees all of them
-src/file/write/legacy.rs:33 # with `>=` a write that ends at the old size stores that same size again, so the inode keeps the size it had
+src/file/write/legacy.rs:36 # with `>=` a write that ends at the old size stores that same size again, so the inode keeps the size it had
 src/file/write/mod.rs:91 # with `<=` a single aligned block also takes the run map, but existing_full_block_run returns no run shorter than two blocks, so that block still goes through the data cache; the `==` and `>` mutants here fail file::write::tests::an_aligned_overwrite_of_several_blocks_goes_straight_to_the_device
 src/file/write/mod.rs:123 # with `>=` a write that ends at the old size stores that same size again, so the inode keeps the size it had
 src/indirect/mod.rs:131 # at the 4 KiB maximum block size the triple indirect block maps no logical block past 1,074,791,435, so a limit of 2^32 - 2 from `-` or 2^32 - 1 from `*` is above every mappable block, and the minimum with the mappable count is the same
@@ -164,7 +164,7 @@ src/ext4/mount.rs:77 # the signed and unsigned hash flags are the distinct singl
 src/ext4/sync.rs:5 # the state is first masked to the error bit 0x2, which never overlaps the clean bit 0x1, so `^` with the clean bit sets it exactly as `|` does
 src/ext4/sync.rs:126 # the scan starts at the first dirty group itself, whose record always lies in its own block, so starting at `first_dirty * 1` only adds one pass that moves the end to `first_dirty + 1`, where `+ 1` starts it
 src/ext4/system_zone.rs:365 # is_power_of divides only while the value is a multiple of a base of at least three, so the value never reaches zero, and at one neither `>` nor `>=` lets the loop go on, since one is no multiple of the base, so the `>=` mutant is equivalent; the `||` mutant on this line is not exempt, since a lib test fails first on it under nextest
-src/ext4/alloc.rs:84 # with a nonzero count, alloc_contiguous_blocks fails only with NoSpace: it allocates only a range its search found free and in bounds, so marking it cannot fail, and the block number conversion cannot fail, so treating every error as NoSpace leaves the same outcome
+src/ext4/alloc.rs:89 # with a nonzero count, alloc_contiguous_blocks fails only with NoSpace: it allocates only a range its search found free and in bounds, so marking it cannot fail, and the block number conversion cannot fail, so treating every error as NoSpace leaves the same outcome
 src/ext4/owned/inode.rs:269 # the kept flags have every user modifiable bit cleared and the new flags hold only user modifiable bits, so the two never share a bit and exclusive or joins them exactly as or does
 src/ext4/owned/inode.rs:283 # nothing reads the reason of a metadata update, so the default reason in its place changes no inode byte and no result
 src/ext4/owned/namespace.rs:27 # the file type bits lie above the twelve permission bits that the umask mask keeps, so exclusive or joins them exactly as or does
@@ -188,10 +188,10 @@ src/file/io/shift.rs:371 # with `>=`, an extent that ends at the range end pushe
 src/file/write/unwritten/completion.rs:66 # the guard only chooses whether a failed conversion restores the leaves and inode captured before it; when admission fails for journal progress the conversion never ran and the restore writes back the same bytes, which the pause still accepts (ext4::owned::tests::write::checkpoint_progress_on_an_external_leaf_still_asks_for_progress), and when the conversion fails inside its transaction the transaction already discards its cached edits, so restoring or not leaves the same mapping either way
 src/file/write/unwritten/completion.rs:112 # a write that ends exactly at the old size stores that same size again, so `>=` changes no stored byte
 src/file/write/detached/mod.rs:114 # `>=` also stores the size when the write ends exactly at it, and storing the size the inode already holds changes nothing
-src/blockdev/journal/mod.rs:191 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
-src/blockdev/journal/mod.rs:192 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
-src/blockdev/journal/mod.rs:193 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
-src/blockdev/journal/mod.rs:340 # `|` to `^` is the same value: WriteFlags::METADATA is 1 << 1 and WriteFlags::FUA is 1 << 0, so no bit is set in both operands
+src/blockdev/journal/mod.rs:199 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
+src/blockdev/journal/mod.rs:200 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
+src/blockdev/journal/mod.rs:201 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
+src/blockdev/journal/mod.rs:344 # `|` to `^` is the same value: WriteFlags::METADATA is 1 << 1 and WriteFlags::FUA is 1 << 0, so no bit is set in both operands
 src/extents_tree/parse.rs:56 # unreachable: line 42 bounds entries by eh_max and eh_max by the buffer capacity, so offset + size never passes the length, and offset - size never does either
 src/extents_tree/parse.rs:73 # unreachable: line 42 bounds entries by eh_max and eh_max by the buffer capacity, so offset + size never passes the length, and offset - size never does either
 src/extents_tree/parse.rs:346 # | to ^ is the same value: ei_leaf_hi is shifted past the 32 bits that ei_leaf_lo occupies, so no bit is set in both
