@@ -495,6 +495,38 @@ fn a_commit_runs_only_when_the_blocks_do_not_suffice() {
     }
 }
 
+/// A legacy write needs at most four blocks for each block it covers, however
+/// far into the file it starts.
+#[test]
+fn a_legacy_write_past_the_start_needs_no_more_blocks() {
+    let case = Case {
+        prepare: legacy_file,
+        operate: |mount, number| mount.write_inode(number, 5 * BLOCK, &[7; BLOCK as usize]),
+        spare: 4,
+    };
+    let mut full = case.full_with_held_blocks();
+    (case.operate)(&mut full.mount, full.subject).unwrap();
+    assert_eq!(full.mount.device.held_freed_block_count(), 8);
+}
+
+#[test]
+fn a_held_run_is_clipped_to_the_range_and_one_that_only_touches_it_is_left_out() {
+    let mut full = MAKE_DIRECTORY.full();
+    let device = &mut full.mount.device;
+    for block in [100, 101] {
+        device.hold_freed_block(AbsoluteBN::new(block));
+    }
+    for (start, end, expected) in [
+        (90, 100, &[][..]),
+        (90, 101, &[(100, 101)]),
+        (101, 110, &[(101, 102)]),
+        (102, 110, &[]),
+    ] {
+        let runs: Vec<_> = device.held_freed_runs_in(start, end).collect();
+        assert_eq!(runs, expected);
+    }
+}
+
 #[test]
 fn a_sealed_commit_that_frees_nothing_leaves_no_space() {
     let mut full = MAKE_DIRECTORY.full();
