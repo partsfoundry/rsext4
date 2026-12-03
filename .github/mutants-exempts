@@ -161,8 +161,8 @@ src/ext4/sync.rs:5 # the state is first masked to the error bit 0x2, which never
 src/ext4/sync.rs:126 # the scan starts at the first dirty group itself, whose record always lies in its own block, so starting at `first_dirty * 1` only adds one pass that moves the end to `first_dirty + 1`, where `+ 1` starts it
 src/ext4/system_zone.rs:365 # is_power_of divides only while the value is a multiple of a base of at least three, so the value never reaches zero, and at one neither `>` nor `>=` lets the loop go on, since one is no multiple of the base, so the `>=` mutant is equivalent; the `||` mutant on this line is not exempt, since a lib test fails first on it under nextest
 src/ext4/alloc.rs:89 # with a nonzero count, alloc_contiguous_blocks fails only with NoSpace: it allocates only a range its search found free and in bounds, so marking it cannot fail, and the block number conversion cannot fail, so treating every error as NoSpace leaves the same outcome
-src/ext4/owned/inode.rs:269 # the kept flags have every user modifiable bit cleared and the new flags hold only user modifiable bits, so the two never share a bit and exclusive or joins them exactly as or does
-src/ext4/owned/inode.rs:283 # nothing reads the reason of a metadata update, so the default reason in its place changes no inode byte and no result
+src/ext4/owned/inode.rs:270 # the kept flags have every user modifiable bit cleared and the new flags hold only user modifiable bits, so the two never share a bit and exclusive or joins them exactly as or does
+src/ext4/owned/inode.rs:284 # nothing reads the reason of a metadata update, so the default reason in its place changes no inode byte and no result
 src/ext4/owned/namespace.rs:27 # the file type bits lie above the twelve permission bits that the umask mask keeps, so exclusive or joins them exactly as or does
 src/ext4/owned/namespace.rs:55 # the special inode type bits lie above the twelve permission bits that the umask mask keeps, so exclusive or joins them exactly as or does
 src/ext4/owned/namespace.rs:82 # the symbolic link type bits lie above the permission bits 0o777, so exclusive or joins them exactly as or does
