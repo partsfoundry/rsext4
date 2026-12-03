@@ -358,12 +358,14 @@ impl Ext4FileSystem {
         let bitmap_block = AbsoluteBN::new(desc.inode_bitmap());
         let cache_key = CacheKey::new_inode(group_idx);
 
+        // This only looks at the bitmap, once per orphan in a walk of the
+        // list, so it takes no credits for writing others out to make room.
         let bitmap = self
             .bitmap_cache
-            .get_or_load(device, cache_key, bitmap_block)?;
+            .read_without_writeback(device, cache_key, bitmap_block)?;
 
         InodeBitmap::is_allocated_in(
-            &bitmap.data,
+            &bitmap,
             self.superblock.s_inodes_per_group,
             inode_in_group.raw(),
         )

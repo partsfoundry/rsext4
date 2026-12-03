@@ -20,8 +20,9 @@ const REAP_BASE_TRANSACTION_CREDITS: usize = 27;
 const REAP_MAX_TRANSACTION_DATA: u64 = 64;
 // Once a restarted truncate has removed every mapping, final reap can touch
 // at most the target and predecessor inode-table blocks, the inode bitmap,
-// one group-descriptor block, and the superblock.
-const EMPTY_REAP_TRANSACTION_CREDITS: usize = 5;
+// one group-descriptor block, and the superblock. Loading the inode bitmap
+// into a full cache may also write out one dirty bitmap.
+const EMPTY_REAP_TRANSACTION_CREDITS: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DentryReplacement {
