@@ -132,7 +132,8 @@ fn the_reap_of_an_empty_file_needs_six_credits() {
     assert!(!m.orphaned(n.a));
 }
 
-/// The directory block, both inodes and the superblock.
+/// The directory block, the inodes of the directory and the removed name, and
+/// the superblock. A rename also changes the inode it moves.
 #[test]
 fn removing_a_name_needs_no_bitmap_credits() {
     needs(4, |fs, dev, _| {
@@ -143,7 +144,7 @@ fn removing_a_name_needs_no_bitmap_credits() {
         crate::file::unlink_empty_directory_at(fs, dev, root, FileName::new(b"dir")?)
             .map(|outcome| assert!(outcome.requires_reap()))
     });
-    needs(4, |fs, dev, _| {
+    needs(5, |fs, dev, _| {
         crate::file::rename(
             dev,
             fs,
