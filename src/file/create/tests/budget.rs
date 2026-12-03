@@ -608,3 +608,56 @@ fn initial_data_in_full_directory_takes_its_budget() {
     let error = create_data_in_full_directory(91).err().expect("one fewer");
     assert_eq!(error.kind(), Ext4ErrorKind::NoSpace);
 }
+
+/// The budget of a file of `blocks` blocks in the root of 160 empty groups.
+fn file_budget(fs: &Ext4FileSystem, root: &Ext4Inode, blocks: usize) -> usize {
+    super::super::credits::create_credits(fs, root, blocks).unwrap()
+}
+
+#[test]
+fn a_budget_counts_the_extent_nodes_of_the_data() {
+    let (mut dev, mut fs) = sparse_with(160, KIB);
+    let root = fs.get_root(&mut dev).unwrap();
+    // An entry: four allocations, seven writes; one inode, three more blocks.
+    // Each allocation writes two bitmaps and each block in a new group the
+    // descriptor of it, of which the filesystem has ten blocks.
+    let budget = |allocated: usize, written: usize| {
+        let bitmaps = allocated.min(160) + 1;
+        (written + 2 * bitmaps + bitmaps.min(10) + 3).max(39)
+    };
+    let expected = [
+        (0, budget(4, 7)),
+        (4, budget(8, 7)),
+        (5, budget(4 + 5 + 2, 9)),
+        (42, budget(4 + 42 + 2, 9)),
+        (43, budget(4 + 43 + 3, 10)),
+        // Five leaves take an index node, which counts two.
+        (84 * 2, budget(4 + 168 + 5 + 2, 14)),
+    ];
+    for (blocks, credits) in expected {
+        assert_eq!(file_budget(&fs, &root, blocks), credits, "{blocks} blocks");
+    }
+
+    let mut mapped_by_blocks = root;
+    mapped_by_blocks.i_flags &= !Ext4Inode::EXT4_EXTENTS_FL;
+    mapped_by_blocks.i_block[1] = 3 << 16;
+    assert_eq!(file_budget(&fs, &mapped_by_blocks, 20), budget(26, 9));
+    fs.superblock.s_feature_incompat &= !Ext4Superblock::EXT4_FEATURE_INCOMPAT_EXTENTS;
+    assert_eq!(file_budget(&fs, &root, 20), budget(24, 7));
+}
+
+/// The journal of a device takes a bound down to its limit and no further
+/// than the minimum.
+#[test]
+fn a_budget_past_the_journal_limit_is_lowered() {
+    let (mut device, _fs) = sparse_with(2, KIB);
+    let limit = device.transaction_credit_limit().unwrap().unwrap();
+    let lowered =
+        |credits, minimum| credits::credits_within_journal(&device, credits, minimum).unwrap();
+    assert_eq!(lowered(limit - 1, 39), limit - 1);
+    assert_eq!(lowered(limit + 1, 39), limit);
+    assert_eq!(lowered(limit + 5, limit + 2), limit + 2);
+    device.set_journal_use(false).unwrap();
+    let limitless = credits::credits_within_journal(&device, limit + 5, 39).unwrap();
+    assert_eq!(limitless, limit + 5);
+}

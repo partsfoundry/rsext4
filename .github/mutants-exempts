@@ -24,12 +24,12 @@ src/dir/bootstrap.rs:58 # `to_disk_bytes` writes only the first 8 bytes of the s
 src/dir/bootstrap.rs:74 # `S_IFDIR` and `0o755` share no bit, so `|` and `^` give the same mode
 src/dir/bootstrap.rs:167 # `to_disk_bytes` writes only the first 8 bytes of the slice it is given, and `offset * 8` still ends inside the block, so the record lands at the same place
 src/dir/bootstrap.rs:183 # `S_IFDIR` and `0o755` share no bit, so `|` and `^` give the same mode
-src/dir/mkdir.rs:50 # every error from create_directory_at_inner returns through with_metadata_transaction, whose snapshot restores the superblock, the group descriptors and the caches, so the used directory count this line restores is replaced by the snapshot whatever it writes
-src/dir/mkdir.rs:51 # every error from create_directory_at_inner returns through with_metadata_transaction, whose snapshot restores the superblock, the group descriptors and the caches, so the used directory count this line restores is replaced by the snapshot whatever it writes
-src/dir/mkdir.rs:106 # a lookup error other than NotFound comes from reading the parent's blocks, which insert_dir_entry_raw reads again and refuses with the same error; the error returns through with_metadata_transaction, whose snapshot restores the inode and the block taken in between, so the caller sees the same error and the same filesystem
-src/dir/mkdir.rs:167 # `to_disk_bytes` writes only the first 8 bytes of the slice it is given, and `offset * 8` still ends inside the block, so the record lands at the same place
-src/dir/mkdir.rs:310 # every error from create_directory_at_inner returns through with_metadata_transaction, whose snapshot restores the superblock, the group descriptors and the caches, so running or skipping the rollback leaves the same state; the rollback frees through bitmaps the allocation just loaded, so it cannot fail and replace the error
-src/dir/mkdir.rs:420 # `S_IFDIR` and `0o755` share no bit, so `|` and `^` give the same mode
+src/dir/mkdir.rs:57 # every error from create_directory_at_inner returns through with_metadata_transaction, whose snapshot restores the superblock, the group descriptors and the caches, so the used directory count this line restores is replaced by the snapshot whatever it writes
+src/dir/mkdir.rs:58 # every error from create_directory_at_inner returns through with_metadata_transaction, whose snapshot restores the superblock, the group descriptors and the caches, so the used directory count this line restores is replaced by the snapshot whatever it writes
+src/dir/mkdir.rs:127 # a lookup error other than NotFound comes from reading the parent's blocks, which insert_dir_entry_raw reads again and refuses with the same error; the error returns through with_metadata_transaction, whose snapshot restores the inode and the block taken in between, so the caller sees the same error and the same filesystem
+src/dir/mkdir.rs:188 # `to_disk_bytes` writes only the first 8 bytes of the slice it is given, and `offset * 8` still ends inside the block, so the record lands at the same place
+src/dir/mkdir.rs:331 # every error from create_directory_at_inner returns through with_metadata_transaction, whose snapshot restores the superblock, the group descriptors and the caches, so running or skipping the rollback leaves the same state; the rollback frees through bitmaps the allocation just loaded, so it cannot fail and replace the error
+src/dir/mkdir.rs:441 # `S_IFDIR` and `0o755` share no bit, so `|` and `^` give the same mode
 src/disknode/inode_flags.rs:34 # each inode flag is a distinct bit, so `^` composes the mask as `|` does; `&` here fails disknode::tests::inode_flag_groups_hold_their_on_disk_values
 src/disknode/inode_flags.rs:35 # each inode flag is a distinct bit, so `^` composes the mask as `|` does; `&` here fails disknode::tests::inode_flag_groups_hold_their_on_disk_values
 src/disknode/inode_flags.rs:36 # each inode flag is a distinct bit, so `^` composes the mask as `|` does; `&` here fails disknode::tests::inode_flag_groups_hold_their_on_disk_values
@@ -126,15 +126,15 @@ src/ext4/grow/step.rs:230 # a group holds fewer than 2^16 inodes in every test f
 src/ext4/grow/step.rs:232 # a group holds fewer than 2^16 inodes in every test filesystem, so the high half of its unused-inode count is zero whether it is shifted right, shifted left and truncated, or left at the default
 src/ext4/grow/step.rs:277 # a tail group holds fewer than 2^16 blocks at every block size up to 8 KiB, so the high half is zero whether it is shifted right or left and truncated
 src/ext4/grow/step.rs:286 # the filesystem free-block count is below 2^32 in every test filesystem, so its high half is zero whether it is shifted right or left and truncated
-src/file/create.rs:118 # the file type bits of S_IFLNK and the permission bits 0o777 never share a set bit, so `^` composes the mode as `|` does
-src/file/create.rs:332 # an initial payload is one slice in memory, so a size of 2^32 bytes or more needs a test to hold over 4 GiB at once; below that the high half is zero whether the size is shifted right or shifted left and truncated to 32 bits
-src/file/create.rs:423 # create_inode_at_inner runs only inside with_metadata_transaction, which restores the superblock, group descriptors, bitmaps and caches and drops the queued journal images when the create fails, so whether this branch releases the inode first leaves the same state, and a release that succeeds returns the same error
-src/file/create.rs:474 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
-src/file/create.rs:475 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
-src/file/create.rs:476 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
-src/file/create.rs:477 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
-src/file/create.rs:478 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
-src/file/create.rs:479 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
+src/file/create.rs:122 # the file type bits of S_IFLNK and the permission bits 0o777 never share a set bit, so `^` composes the mode as `|` does
+src/file/create.rs:382 # an initial payload is one slice in memory, so a size of 2^32 bytes or more needs a test to hold over 4 GiB at once; below that the high half is zero whether the size is shifted right or shifted left and truncated to 32 bits
+src/file/create.rs:478 # create_inode_at_inner runs only inside with_metadata_transaction, which restores the superblock, group descriptors, bitmaps and caches and drops the queued journal images when the create fails, so whether this branch releases the inode first leaves the same state, and a release that succeeds returns the same error
+src/file/create.rs:530 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
+src/file/create.rs:531 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
+src/file/create.rs:532 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
+src/file/create.rs:533 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
+src/file/create.rs:534 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
+src/file/create.rs:535 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
 src/file/delete.rs:506 # the record at the wanted offset is handled just above, so an offset equal to it never reaches this test and `>=` is the same as `>`; the `==` variant is killed by the corrupt-record-after-the-offset test
 src/file/delete.rs:795 # every removed child directory later lowers its parent's link count again and the parent is freed last with its count cleared, so skipping this early adjustment leaves no visible difference
 src/file/delete.rs:872 # the rounded minimum length is only compared against a record length that the alignment and name-fit checks have already bounded, so a wrong rounding mask cannot change a result
@@ -188,10 +188,10 @@ src/file/io/shift.rs:371 # with `>=`, an extent that ends at the range end pushe
 src/file/write/unwritten/completion.rs:66 # the guard only chooses whether a failed conversion restores the leaves and inode captured before it; when admission fails for journal progress the conversion never ran and the restore writes back the same bytes, which the pause still accepts (ext4::owned::tests::write::checkpoint_progress_on_an_external_leaf_still_asks_for_progress), and when the conversion fails inside its transaction the transaction already discards its cached edits, so restoring or not leaves the same mapping either way
 src/file/write/unwritten/completion.rs:112 # a write that ends exactly at the old size stores that same size again, so `>=` changes no stored byte
 src/file/write/detached/mod.rs:114 # `>=` also stores the size when the write ends exactly at it, and storing the size the inode already holds changes nothing
-src/blockdev/journal/mod.rs:199 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
-src/blockdev/journal/mod.rs:200 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
 src/blockdev/journal/mod.rs:201 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
-src/blockdev/journal/mod.rs:344 # `|` to `^` is the same value: WriteFlags::METADATA is 1 << 1 and WriteFlags::FUA is 1 << 0, so no bit is set in both operands
+src/blockdev/journal/mod.rs:202 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
+src/blockdev/journal/mod.rs:203 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
+src/blockdev/journal/mod.rs:346 # `|` to `^` is the same value: WriteFlags::METADATA is 1 << 1 and WriteFlags::FUA is 1 << 0, so no bit is set in both operands
 src/extents_tree/parse.rs:56 # unreachable: line 42 bounds entries by eh_max and eh_max by the buffer capacity, so offset + size never passes the length, and offset - size never does either
 src/extents_tree/parse.rs:73 # unreachable: line 42 bounds entries by eh_max and eh_max by the buffer capacity, so offset + size never passes the length, and offset - size never does either
 src/extents_tree/parse.rs:346 # | to ^ is the same value: ei_leaf_hi is shifted past the 32 bits that ei_leaf_lo occupies, so no bit is set in both

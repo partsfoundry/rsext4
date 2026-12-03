@@ -299,6 +299,8 @@ impl<B: BlockIo> Jbd2Dev<B> {
         if !self.journal_use {
             return Err(Ext4Error::unsupported().with_operation("jbd2:reserved_handle"));
         }
+        #[cfg(test)]
+        self.commit_where_a_test_asks()?;
         let requested_buffer_credits = self.transaction_credit_cost(credits)?;
         let reserved_buffer_credits = self.transaction_credit_cost(reserved_credits)?;
         if requested_buffer_credits
@@ -337,6 +339,8 @@ impl<B: BlockIo> Jbd2Dev<B> {
             return Err(Ext4Error::busy().with_operation("jbd2:start_reserved_with_active_handle"));
         }
 
+        #[cfg(test)]
+        self.commit_where_a_test_asks()?;
         // Consuming the token removes its detached reservation. The same
         // credits are immediately attached to the current running
         // transaction, so this path cannot commit, checkpoint, or otherwise
