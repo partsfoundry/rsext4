@@ -7,6 +7,9 @@ on:
   # trigger no release can pass the gate.
   push:
     branches: [main]
+  # For a push event GitHub lost: a dispatch on main runs the same jobs at the same commit, and the
+  # release gate accepts it there and on no other branch.
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -14,7 +17,7 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    uses: partsfoundry/crate-workflows/.github/workflows/check.yml@f365cc77572b78174e5f99310829d6e5939307eb
+    uses: partsfoundry/crate-workflows/.github/workflows/check.yml@011c76e14da13d3c2a03b211fb13e93b1eeda43d
     with:
       # Bare-metal targets the crate builds for, space-separated; empty for a host-only crate.
       targets: aarch64-unknown-none-softfloat riscv64imac-unknown-none-elf x86_64-unknown-none
@@ -24,6 +27,10 @@ jobs:
       # full mutation run judges that code. A sync pull request opened by hand is not exempt.
       mutation-diff-exempt-author: partsfoundry-smelter[bot]
       mutation-diff-exempt-branch-prefix: upstream-sync/
+      # The full mutation run uses nextest too. Building and testing one mutant takes about half a
+      # minute, two at a time, so a share of 16 ends well inside the 20-minute cap.
+      mutation-diff-test-tool: nextest
+      mutation-diff-mutants-per-shard: 16
   # Upstream also tests the crate with USE_MULTILEVEL_CACHE off (the `no-default-features` host
   # test profile in tgoskits), where a write reaches the device without waiting in the cache. The
   # shared `tests` job runs the default features only, so this job runs the other profile.
