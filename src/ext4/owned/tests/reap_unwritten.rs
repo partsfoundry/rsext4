@@ -129,3 +129,35 @@ fn a_reap_that_just_fits_the_journal_is_not_truncated_first() {
         .unwrap();
     assert_eq!(inode.i_mtime, 1, "the freed inode was truncated first");
 }
+
+/// Truncation frees blocks without the revokes that directory blocks need.
+#[test]
+fn a_directory_too_large_for_the_journal_is_not_truncated() {
+    let mut mount = mounted_filesystem();
+    let root = mount.root_inode();
+    let name = FileName::new(b"directory").unwrap();
+    let directory = mount
+        .create_directory(
+            MutationContext::new(0, 0, 0, 0),
+            root,
+            name,
+            FilePermissions::new(0o700).unwrap(),
+        )
+        .unwrap()
+        .number;
+    assert!(
+        mount
+            .remove_empty_directory(root, name)
+            .unwrap()
+            .requires_reap()
+    );
+    commit(&mut mount);
+    install_journal(&mut mount, SMALL_JOURNAL_BLOCKS);
+    let error = mount.reap_unlinked_inode(directory).unwrap_err();
+    assert_eq!(error.kind(), Ext4ErrorKind::NoSpace);
+    let inode = mount
+        .filesystem
+        .get_inode_by_num(&mut mount.device, directory)
+        .unwrap();
+    assert_eq!(inode.i_blocks_lo, 8);
+}

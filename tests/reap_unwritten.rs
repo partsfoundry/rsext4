@@ -1,7 +1,7 @@
 //! Reaping a file frees its unwritten extents as well as its written ones.
 //!
 //! Every test works on an image that mkfs.ext4 made, compares the free block
-//! count after the reap with the count before the file existed, and has e2fsck
+//! count after the reap or truncation with the count before the file existed, and has e2fsck
 //! find nothing to repair.
 
 // Miri runs only the tests that reach unsafe code, and this file reaches none.

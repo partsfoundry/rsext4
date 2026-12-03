@@ -753,7 +753,7 @@ mod mounted {
 
     #[test]
     fn reap_credits_cover_the_owned_blocks_and_demand_room_for_an_external_xattr() {
-        let (_dev, fs) = mounted();
+        let (mut dev, mut fs) = mounted();
         let mut inode = Ext4Inode::default();
         // No owned blocks at all: the fixed small reservation plus revokes.
         assert_eq!(
@@ -775,6 +775,29 @@ mod mounted {
                 reap_transaction_credits(&fs, &inode, false, 0, groups).unwrap(),
                 TransactionCredits::metadata_with_revokes(REAP_BASE_TRANSACTION_CREDITS + data, 0)
             );
+        }
+        // One more for each dirty bitmap that loading theirs can write out.
+        // Without the multilevel cache every change is written at once.
+        if crate::config::USE_MULTILEVEL_CACHE {
+            let key = crate::cache::bitmap::CacheKey::new_block(crate::bmalloc::BGIndex::new(0));
+            let bitmap = AbsoluteBN::new(
+                fs.get_group_desc(crate::bmalloc::BGIndex::new(0))
+                    .unwrap()
+                    .block_bitmap(),
+            );
+            fs.bitmap_cache
+                .modify(&mut dev, key, bitmap, |_| ())
+                .unwrap();
+            for (groups, data) in [(0, 2), (2, 5), (40, 81)] {
+                assert_eq!(
+                    reap_transaction_credits(&fs, &inode, false, 0, groups).unwrap(),
+                    TransactionCredits::metadata_with_revokes(
+                        REAP_BASE_TRANSACTION_CREDITS + data,
+                        0
+                    )
+                );
+            }
+            fs.bitmap_cache.flush(&mut dev, &key).unwrap();
         }
         assert!(reap_transaction_credits(&fs, &inode, true, 0, 1).is_ok());
         // Without an external xattr small counts are fine.

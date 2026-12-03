@@ -202,7 +202,12 @@ fn reap_transaction_credits(
         .div_ceil(sectors_per_block)
         .clamp(2, REAP_MAX_TRANSACTION_DATA);
     // Each group's block bitmap and descriptor change in this transaction.
-    let group_credits = group_count.checked_mul(2).ok_or_else(Ext4Error::overflow)?;
+    // Loading the bitmap may also write out one that was dirty before.
+    let evicted = group_count.min(fs.bitmap_cache.stats().dirty_entries);
+    let group_credits = group_count
+        .checked_mul(2)
+        .and_then(|credits| credits.checked_add(evicted))
+        .ok_or_else(Ext4Error::overflow)?;
     let metadata_credits = REAP_BASE_TRANSACTION_CREDITS
         .checked_add(
             usize::try_from(data_credits)
