@@ -127,7 +127,7 @@ impl BlockIo for Device {
     fn read(&mut self, buffer: &mut [u8], sector: SectorId, count: u32) -> Ext4Result<()> {
         let sectors = Self::sectors(sector, count, buffer.len())?;
         let pages = self.0.lock().unwrap();
-        for ((page, within), output) in sectors.zip(buffer.chunks_exact_mut(SECTOR_SIZE)) {
+        for ((page, within), output) in sectors.zip(buffer.as_chunks_mut::<SECTOR_SIZE>().0) {
             match &pages.0[page] {
                 Some(bytes) => output.copy_from_slice(&bytes[within]),
                 None => output.fill(0),
@@ -139,7 +139,7 @@ impl BlockIo for Device {
     fn write(&mut self, buffer: &[u8], sector: SectorId, count: u32) -> Ext4Result<()> {
         let sectors = Self::sectors(sector, count, buffer.len())?;
         let mut pages = self.0.lock().unwrap();
-        for ((page, within), input) in sectors.zip(buffer.chunks_exact(SECTOR_SIZE)) {
+        for ((page, within), input) in sectors.zip(buffer.as_chunks::<SECTOR_SIZE>().0) {
             let bytes = pages.0[page].get_or_insert_with(|| Arc::new([0; PAGE_SIZE]));
             Arc::make_mut(bytes)[within].copy_from_slice(input);
         }
