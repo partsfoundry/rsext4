@@ -32,8 +32,11 @@ const FIRST_FREE_INODE: u32 = 11;
 const SMALL_JOURNAL_BLOCKS: u32 = 96;
 const COMMIT_RECORD: u32 = 2;
 
+/// The sector and the bytes of a device write.
+type DeviceWrite = (u64, Vec<u8>);
+
 std::thread_local! {
-    static WRITES: RefCell<Option<Vec<(u64, Vec<u8>)>>> = const { RefCell::new(None) };
+    static WRITES: RefCell<Option<Vec<DeviceWrite>>> = const { RefCell::new(None) };
 }
 
 /// Keeps the bytes of every device write while a test records them.

@@ -17,7 +17,6 @@ src/extents_tree/insert.rs ExtentTree::insert_recursive 150 upstream code, uncha
 src/extents_tree/remove.rs ExtentTree::remove_extent 469 upstream code, plus 2 lines of fix 2a, which upstream pull request 2827 adds to the same function
 src/extents_tree/remove.rs remove_extent::leaf_step 130 upstream code, unchanged
 src/file/create.rs create_inode_at_inner 217 upstream code, unchanged
-src/file/delete.rs delete_dir 131 upstream code, unchanged
 src/file/io/resize.rs truncate_inode_mapping 173 upstream code, plus 16 lines of fixes 2b and 2c, which upstream pull requests 2829 and 2845 add to the same function
 src/file/write/unwritten/prepare.rs prepare_unwritten_write 109 upstream code, plus a line of fix 28; the fork moved the split of one run into its own function
 src/file/xattr.rs persist_xattrs 143 upstream code, plus 3 lines of fix 28
@@ -25,7 +24,6 @@ src/file/xattr.rs parse_xattrs 103 upstream code, unchanged
 src/file/xattr.rs failed_split_store_inode_publish_restores_inline_value_and_allocation 122 upstream code, unchanged
 src/hashtree/mutation.rs make_indexed_directory 142 upstream code, unchanged
 src/hashtree/mutation.rs split_leaf_and_insert 142 upstream code, unchanged but for the shared logical block check
-src/indirect/mod.rs allocate_legacy_inode_block 127 upstream code, unchanged
 src/jbd2/jbd2.rs JBD2DEVSYSTEM::parse_replay_tags 120 upstream code, unchanged
 src/jbd2/jbd2.rs JBD2DEVSYSTEM::write_committing_transaction 246 upstream code, unchanged
 src/jbd2/jbd2.rs JBD2DEVSYSTEM::scan_one_transaction 214 upstream code, unchanged
