@@ -66,6 +66,19 @@ jobs:
         env:
           RSEXT4_REQUIRE_HARDWARE_CRC32C: '1'
         run: cargo +stable test --test hardware_crc32c_random -- --nocapture
+  # The tests still build under Miri. The weekly workflow runs them, but a pull request that drops a
+  # `cfg(not(miri))` from one side of a use breaks the build, and the next weekly run is up to a week
+  # away. This only compiles the tests, which takes seconds; interpreting them takes minutes.
+  miri-build:
+    name: miri build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install nightly --profile minimal --component miri
+      - run: cargo +nightly miri test --no-run
   # rsext4 against debugfs: the read_manifest example and debugfs-compare/debugfs_manifest.py each
   # print every entry of a generated ext4 corpus (debugfs-compare/make-corpus.sh), and compare.py
   # holds the differences to debugfs-compare/expected.txt. e2fsprogs is the runner image's own
