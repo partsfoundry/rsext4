@@ -2015,6 +2015,10 @@ fn rsext4_dirblock_checksum_edge_rules_hold() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "formats and mounts images, which takes minutes under Miri"
+)]
 fn rsext4_mounted_filesystem_file_dir_and_metadata_rules_hold() {
     use core::cell::Cell;
 
