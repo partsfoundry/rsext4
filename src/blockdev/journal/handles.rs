@@ -2,6 +2,12 @@
 
 use super::*;
 
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static COMMIT_EACH_HANDLE: core::cell::Cell<bool> =
+        const { core::cell::Cell::new(false) };
+}
+
 impl<B: BlockIo> Jbd2Dev<B> {
     /// Runs one metadata operation with a bounded number of queue credits.
     ///
@@ -240,7 +246,20 @@ impl<B: BlockIo> Jbd2Dev<B> {
         credits: TransactionCredits,
         operation: impl FnOnce(&mut Self) -> Ext4Result<T>,
     ) -> Ext4Result<T> {
+        #[cfg(test)]
+        self.commit_where_a_test_asks()?;
         self.with_journal_handle(credits, operation)
+    }
+
+    /// Commits before each outermost handle, so that a test sees the device at
+    /// every transaction boundary.
+    #[cfg(test)]
+    fn commit_where_a_test_asks(&mut self) -> Ext4Result<()> {
+        let outermost = self.active_handle.is_none() && self.active_direct_handle.is_none();
+        if COMMIT_EACH_HANDLE.get() && outermost && self.journal_use {
+            self.commit_pending_transaction()?;
+        }
+        Ok(())
     }
 
     /// Commits the transaction owned by a completed scoped handle before
@@ -280,6 +299,8 @@ impl<B: BlockIo> Jbd2Dev<B> {
         if !self.journal_use {
             return Err(Ext4Error::unsupported().with_operation("jbd2:reserved_handle"));
         }
+        #[cfg(test)]
+        self.commit_where_a_test_asks()?;
         let requested_buffer_credits = self.transaction_credit_cost(credits)?;
         let reserved_buffer_credits = self.transaction_credit_cost(reserved_credits)?;
         if requested_buffer_credits
@@ -318,6 +339,8 @@ impl<B: BlockIo> Jbd2Dev<B> {
             return Err(Ext4Error::busy().with_operation("jbd2:start_reserved_with_active_handle"));
         }
 
+        #[cfg(test)]
+        self.commit_where_a_test_asks()?;
         // Consuming the token removes its detached reservation. The same
         // credits are immediately attached to the current running
         // transaction, so this path cannot commit, checkpoint, or otherwise

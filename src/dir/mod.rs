@@ -3,7 +3,7 @@
 mod bootstrap;
 mod insert;
 mod lookup;
-mod mkdir;
+pub(crate) mod mkdir;
 mod name;
 mod path;
 mod read;

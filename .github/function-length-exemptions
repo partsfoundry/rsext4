@@ -16,7 +16,7 @@ src/extents_tree/convert.rs ExtentTree::split_extent_recursive 132 upstream code
 src/extents_tree/insert.rs ExtentTree::insert_recursive 150 upstream code, unchanged
 src/extents_tree/remove.rs ExtentTree::remove_extent 469 upstream code, plus 2 lines of fix 2a, which upstream pull request 2827 adds to the same function
 src/extents_tree/remove.rs remove_extent::leaf_step 130 upstream code, unchanged
-src/file/create.rs create_inode_at_inner 217 upstream code, unchanged
+src/file/create.rs create_inode_at_inner 225 upstream code, plus 8 lines of fix 36
 src/file/io/resize.rs truncate_inode_mapping 173 upstream code, plus 16 lines of fixes 2b and 2c, which upstream pull requests 2829 and 2845 add to the same function
 src/file/write/unwritten/prepare.rs prepare_unwritten_write 109 upstream code, plus a line of fix 28; the fork moved the split of one run into its own function
 src/file/xattr.rs persist_xattrs 143 upstream code, plus 3 lines of fix 28

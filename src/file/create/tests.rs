@@ -13,6 +13,9 @@ use crate::{
     runtime::Clock,
 };
 
+mod budget;
+mod staged;
+
 struct MemoryDevice {
     bytes: Vec<u8>,
 }
