@@ -374,6 +374,7 @@ mod tests {
     use core::cell::Cell;
 
     mod kills;
+    mod space;
 
     use super::{super::split::build_extent_with_state, *};
     use crate::{

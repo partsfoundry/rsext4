@@ -115,7 +115,7 @@ pub(super) fn prepare_extent_mapping_removal<B: BlockIo>(
             .checked_add(
                 allocation_groups
                     .len()
-                    .checked_mul(2)
+                    .checked_mul(3)
                     .ok_or_else(Ext4Error::overflow)?,
             )
             .and_then(|credits| credits.checked_add(2))
@@ -298,7 +298,8 @@ fn extent_removal_chunk_credits(
         depth.checked_add(1).ok_or_else(Ext4Error::overflow)?
     };
     // Every released data or metadata block can dirty one block bitmap and
-    // one group descriptor. A step's data lies in one group. Its released
+    // one group descriptor, and loading that bitmap can write another dirty
+    // bitmap out of a full cache. A step's data lies in one group. Its released
     // nodes lie in the groups that hold the tree's nodes, and there are at most
     // `released_nodes` of them, so the smaller count bounds the groups they
     // add. Neither count depends on where the step's data lies, and removal
@@ -312,7 +313,7 @@ fn extent_removal_chunk_credits(
     let metadata_credits = depth
         .checked_add(
             allocation_groups
-                .checked_mul(2)
+                .checked_mul(3)
                 .ok_or_else(Ext4Error::overflow)?,
         )
         .and_then(|credits| credits.checked_add(2))
@@ -425,3 +426,7 @@ pub(super) fn commit_extent_mapping_removal<B: BlockIo>(
     *inode = updated;
     Ok(())
 }
+
+#[cfg(test)]
+#[cfg(not(miri))]
+mod tests;
