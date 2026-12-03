@@ -5,8 +5,8 @@
 src/dir/bootstrap.rs create_lost_found_directory 101 upstream code, unchanged
 src/dir/insert.rs insert_dir_entry_raw 209 upstream code, unchanged
 src/dir/mkdir.rs create_directory_at_inner 236 upstream code, unchanged
-src/ext4/alloc.rs Ext4FileSystem::alloc_blocks 104 upstream code, with the bitmap search of fix 28 moved out and 3 lines of that fix added, and its bitmap read changed by fix 30
-src/ext4/alloc.rs Ext4FileSystem::alloc_inodes 107 upstream code, plus 2 lines of fix 9, which upstream pull request 2825 adds to the same function, and with its bitmap search changed by fix 30
+src/ext4/alloc.rs Ext4FileSystem::alloc_blocks 104 upstream code, with the bitmap search of fix 28 moved out and 3 lines of that fix added, and its bitmap read changed by fix 34
+src/ext4/alloc.rs Ext4FileSystem::alloc_inodes 107 upstream code, plus 2 lines of fix 9, which upstream pull request 2825 adds to the same function, and with its bitmap search changed by fix 34
 src/ext4/grow/resize_inode.rs validate 106 upstream code, unchanged
 src/ext4/grow/step.rs Ext4FileSystem::prepare_growth_step 200 upstream code, unchanged
 src/ext4/mkfs.rs compute_fs_layout 112 upstream code, unchanged
