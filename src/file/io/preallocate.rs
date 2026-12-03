@@ -145,7 +145,19 @@ struct PreallocationChunk<'a> {
     counters_before: &'a [GroupCounters],
 }
 
-fn preallocation_transaction_credits(fs: &Ext4FileSystem) -> Ext4Result<usize> {
+/// Blocks that hold the group descriptors.
+pub(crate) fn group_descriptor_blocks(fs: &Ext4FileSystem) -> Ext4Result<usize> {
+    let descriptors_per_block =
+        usize::try_from(fs.superblock.descs_per_block()).map_err(|_| Ext4Error::overflow())?;
+    if descriptors_per_block == 0 {
+        return Err(Ext4Error::bad_superblock().with_operation("fallocate:descs_per_block"));
+    }
+    Ok(usize::try_from(fs.group_count)
+        .map_err(|_| Ext4Error::overflow())?
+        .div_ceil(descriptors_per_block))
+}
+
+pub(crate) fn preallocation_transaction_credits(fs: &Ext4FileSystem) -> Ext4Result<usize> {
     // Linux ext4_chunk_trans_blocks() reserves for the worst single-extent
     // insertion: two changed blocks per possible tree level plus the new
     // extent, allocation bitmap groups, their descriptor blocks, and the
@@ -159,15 +171,7 @@ fn preallocation_transaction_credits(fs: &Ext4FileSystem) -> Ext4Result<usize> {
         .checked_add(1)
         .ok_or_else(Ext4Error::overflow)?
         .min(usize::try_from(fs.group_count).map_err(|_| Ext4Error::overflow())?);
-    let descriptors_per_block =
-        usize::try_from(fs.superblock.descs_per_block()).map_err(|_| Ext4Error::overflow())?;
-    if descriptors_per_block == 0 {
-        return Err(Ext4Error::bad_superblock().with_operation("fallocate:descs_per_block"));
-    }
-    let descriptor_blocks = usize::try_from(fs.group_count)
-        .map_err(|_| Ext4Error::overflow())?
-        .div_ceil(descriptors_per_block)
-        .min(allocation_groups);
+    let descriptor_blocks = group_descriptor_blocks(fs)?.min(allocation_groups);
 
     index_blocks
         .checked_add(allocation_groups)
