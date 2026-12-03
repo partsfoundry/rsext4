@@ -7,7 +7,7 @@ use crate::{
     bmalloc::InodeNumber,
     error::{Ext4Error, Ext4Result},
     extents_tree::ExtentTree,
-    indirect::resolve_legacy_inode_blocks,
+    indirect::resolve_legacy_inode_blocks_below,
     superblock::Ext4Superblock,
 };
 
@@ -53,6 +53,9 @@ pub struct FileExtentMap {
 }
 
 /// Inspects allocated inode mappings in a byte range without exposing disk structs.
+///
+/// The range may reach past the end of the file, where preallocation or an
+/// unfinished shrink can hold blocks: a mapping there is reported like any other.
 pub fn inspect_inode_extents<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     filesystem: &mut Ext4FileSystem,
@@ -86,10 +89,7 @@ pub fn inspect_inode_extents<B: BlockIo>(
             extent_limit,
         );
     }
-    let end = start
-        .saturating_add(length)
-        .min(maximum_file_bytes)
-        .min(filesystem.inode_size(&inode));
+    let end = start.saturating_add(length).min(maximum_file_bytes);
     if start >= end {
         return Ok(FileExtentMap {
             extents: Vec::new(),
@@ -131,9 +131,14 @@ pub fn inspect_inode_extents<B: BlockIo>(
             )?;
         }
     } else {
-        for (logical_block, physical_block) in
-            resolve_legacy_inode_blocks(filesystem, device, inode_number, &inode)?
-        {
+        let logical_limit = end.div_ceil(block_size);
+        for (logical_block, physical_block) in resolve_legacy_inode_blocks_below(
+            filesystem,
+            device,
+            inode_number,
+            &inode,
+            logical_limit,
+        )? {
             let logical_start = u64::from(logical_block)
                 .checked_mul(block_size)
                 .ok_or_else(Ext4Error::overflow)?;
