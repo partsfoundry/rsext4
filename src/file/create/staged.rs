@@ -19,7 +19,9 @@ use crate::file::{io::preallocate::preallocation_transaction_credits, reap_unlin
 const STEP_BLOCKS: usize = 64;
 
 /// Whether a create goes in stages: one transaction cannot hold its bound and
-/// the journal holds the transactions of each stage.
+/// the journal holds the transactions of each stage. With background commits a
+/// stage could stop for a commit that only the caller can make, and a retry
+/// starts over, so the create stays in one transaction.
 pub(super) fn takes_several_transactions<B: BlockIo>(
     device: &Jbd2Dev<B>,
     fs: &Ext4FileSystem,
@@ -30,6 +32,7 @@ pub(super) fn takes_several_transactions<B: BlockIo>(
         return Ok(false);
     };
     Ok(bound > limit
+        && !device.has_background_commits()
         && mode & Ext4Inode::S_IFMT == Ext4Inode::S_IFREG
         && fs.superblock.has_extents()
         && preallocation_transaction_credits(fs)? <= limit)

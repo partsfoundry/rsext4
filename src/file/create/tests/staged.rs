@@ -203,3 +203,19 @@ fn stages_are_for_journals_that_hold_each_of_them() {
     // Eleven tree blocks, two bitmaps, their descriptor block and six more.
     assert_eq!(staged_with.first(), Some(&20));
 }
+
+/// With background commits a full journal asks its caller to commit and try
+/// again, and a create cannot go on from the stage it reached.
+#[test]
+fn no_stages_with_background_commits() {
+    let (mut device, mut fs) = small_journal();
+    device.enable_background_commits().unwrap();
+    let data = data();
+    let inode = create(&mut device, &mut fs, &data).expect("one transaction");
+    assert_eq!(inode.size(), DATA_BYTES as u64);
+    assert_eq!(fs.superblock.s_last_orphan, 0);
+    let mode = Ext4Inode::S_IFREG | 0o644;
+    assert!(!takes_several_transactions(&device, &fs, mode, 1000).unwrap());
+    device.disable_background_commits().unwrap();
+    assert!(takes_several_transactions(&device, &fs, mode, 1000).unwrap());
+}
