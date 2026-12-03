@@ -646,6 +646,15 @@ fn a_budget_counts_the_extent_nodes_of_the_data() {
     assert_eq!(file_budget(&fs, &root, 20), budget(24, 7));
 }
 
+/// An insertion that takes 32 credits, and the block of the orphan list.
+#[test]
+fn a_publication_counts_a_link_and_a_predecessor() {
+    let mut full = FullDirectory::spread(1, 2);
+    let root = full.fs.get_root(&mut full.device).unwrap();
+    let credits = super::super::credits::publication_credits(&full.fs, &root);
+    assert_eq!(credits.unwrap(), 33);
+}
+
 /// The journal of a device takes a bound down to its limit and no further
 /// than the minimum.
 #[test]

@@ -224,7 +224,7 @@ fn create_inode_with_credits<B: BlockIo>(
 }
 
 /// How a new inode is recorded in the transaction that allocates it.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Publication {
     /// With one link, from its entry in the parent.
     Entry,
@@ -450,39 +450,40 @@ fn create_inode_at_inner<B: BlockIo>(
         return Err(error);
     }
 
-    if publication == Publication::Orphan {
+    match publication {
         // The caller ends the transaction with this error, which takes back
         // the inode too.
-        fs.add_orphan(device, new_file_ino)?;
-    } else {
-        let mut parent_inode_copy = parent_inode;
-        if let Err(error) = insert_dir_entry_raw(
-            fs,
-            device,
-            request.parent,
-            &mut parent_inode_copy,
-            new_file_ino,
-            request.name,
-            file_type,
-        ) {
-            let entry_absent = matches!(
-                find_named_entry_in_parent(
-                    fs,
-                    device,
-                    request.parent,
-                    &parent_inode_copy,
-                    request.name.as_bytes(),
-                ),
-                Err(lookup_error) if lookup_error.kind() == Ext4ErrorKind::NotFound
-            );
-            if !entry_absent {
+        Publication::Orphan => fs.add_orphan(device, new_file_ino)?,
+        Publication::Entry => {
+            let mut parent_inode_copy = parent_inode;
+            if let Err(error) = insert_dir_entry_raw(
+                fs,
+                device,
+                request.parent,
+                &mut parent_inode_copy,
+                new_file_ino,
+                request.name,
+                file_type,
+            ) {
+                let entry_absent = matches!(
+                    find_named_entry_in_parent(
+                        fs,
+                        device,
+                        request.parent,
+                        &parent_inode_copy,
+                        request.name.as_bytes(),
+                    ),
+                    Err(lookup_error) if lookup_error.kind() == Ext4ErrorKind::NotFound
+                );
+                if !entry_absent {
+                    return Err(error);
+                }
+                let error = error_after_cleanup(
+                    error,
+                    discard_unpublished_inode(fs, device, new_file_ino, &data_blocks),
+                );
                 return Err(error);
             }
-            let error = error_after_cleanup(
-                error,
-                discard_unpublished_inode(fs, device, new_file_ino, &data_blocks),
-            );
-            return Err(error);
         }
     }
 

@@ -91,7 +91,7 @@ fn write_initial_data<B: BlockIo>(
 ) -> Ext4Result<()> {
     let block_size = fs.block_size();
     let mut offset = 0u64;
-    for step in data.chunks(STEP_BLOCKS * block_size) {
+    for step in data.chunks(block_size.saturating_mul(STEP_BLOCKS)) {
         let whole = step.len().next_multiple_of(block_size);
         if whole == step.len() {
             write_inode_data(device, fs, number, offset, step)?;
@@ -113,10 +113,8 @@ fn publish_orphan<B: BlockIo>(
     size: usize,
     file_type: u8,
 ) -> Ext4Result<Ext4Inode> {
-    let size = size as u64;
     let mut parent = fs.get_inode_by_num(device, request.parent)?;
-    // One more inode-table block holds the orphan list's predecessor.
-    let bound = credits::link_credits(fs, &parent, CREATE_TRANSACTION_CREDITS - 1)? + 1;
+    let bound = credits::publication_credits(fs, &parent)?;
     let credits = credits::credits_within_journal(device, bound, CREATE_TRANSACTION_CREDITS)?;
     let counters_before = fs.group_counter_snapshot();
     fs.with_allocating_transaction(device, credits, 0, |fs, device| {
@@ -132,8 +130,7 @@ fn publish_orphan<B: BlockIo>(
         let predecessor = fs.remove_orphan(device, number)?;
         fs.modify_inode(device, number, |inode| {
             inode.i_links_count = 1;
-            inode.i_size_lo = (size & 0xffff_ffff) as u32;
-            inode.i_size_high = (size >> 32) as u32;
+            inode.set_size(size as u64);
         })?;
         for inode in [Some(number), Some(request.parent), predecessor]
             .into_iter()

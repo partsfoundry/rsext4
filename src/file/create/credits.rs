@@ -54,7 +54,7 @@ fn directory_insertion(fs: &Ext4FileSystem, parent: &Ext4Inode) -> BlockBounds {
 /// The data itself is not journaled. Extents are appended one by one and a
 /// full node splits in halves, so each node but the last of a level and the
 /// first one, which takes the few records of the inode's root, is at least
-/// half full.
+/// half full. A tree has at most five levels below its root.
 fn initial_data(fs: &Ext4FileSystem, blocks: usize) -> BlockBounds {
     const ROOT_RECORDS: usize = 4;
     let record_bytes = fs
@@ -63,7 +63,10 @@ fn initial_data(fs: &Ext4FileSystem, blocks: usize) -> BlockBounds {
     let half_node = (record_bytes / Ext4Extent::disk_size() / 2).max(1);
     let mut nodes = 0usize;
     let mut records = blocks;
-    while records > ROOT_RECORDS && fs.superblock.has_extents() {
+    for _ in 0..5 {
+        if records <= ROOT_RECORDS || !fs.superblock.has_extents() {
+            break;
+        }
         records = records.div_ceil(half_node).saturating_add(1);
         nodes = nodes.saturating_add(records);
     }
@@ -124,6 +127,12 @@ pub(crate) fn link_credits(
 ) -> Ext4Result<usize> {
     transaction_credits(fs, directory_insertion(fs, parent), false)
         .map(|credits| credits.max(minimum))
+}
+
+/// Credits for the first name of an inode on the orphan list. One more
+/// inode-table block holds its predecessor on that list.
+pub(super) fn publication_credits(fs: &Ext4FileSystem, parent: &Ext4Inode) -> Ext4Result<usize> {
+    link_credits(fs, parent, 0).map(|credits| credits + 1)
 }
 
 /// Lowers a bound to what one transaction of the journal holds, but not below

@@ -129,12 +129,12 @@ src/ext4/grow/step.rs:286 # the filesystem free-block count is below 2^32 in eve
 src/file/create.rs:122 # the file type bits of S_IFLNK and the permission bits 0o777 never share a set bit, so `^` composes the mode as `|` does
 src/file/create.rs:382 # an initial payload is one slice in memory, so a size of 2^32 bytes or more needs a test to hold over 4 GiB at once; below that the high half is zero whether the size is shifted right or shifted left and truncated to 32 bits
 src/file/create.rs:478 # create_inode_at_inner runs only inside with_metadata_transaction, which restores the superblock, group descriptors, bitmaps and caches and drops the queued journal images when the create fails, so whether this branch releases the inode first leaves the same state, and a release that succeeds returns the same error
-src/file/create.rs:530 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
 src/file/create.rs:531 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
 src/file/create.rs:532 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
 src/file/create.rs:533 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
 src/file/create.rs:534 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
 src/file/create.rs:535 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
+src/file/create.rs:536 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
 src/file/delete.rs:506 # the record at the wanted offset is handled just above, so an offset equal to it never reaches this test and `>=` is the same as `>`; the `==` variant is killed by the corrupt-record-after-the-offset test
 src/file/delete.rs:795 # every removed child directory later lowers its parent's link count again and the parent is freed last with its count cleared, so skipping this early adjustment leaves no visible difference
 src/file/delete.rs:872 # the rounded minimum length is only compared against a record length that the alignment and name-fit checks have already bounded, so a wrong rounding mask cannot change a result
