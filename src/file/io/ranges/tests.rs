@@ -108,6 +108,41 @@ fn expected(blocks: u8, range: core::ops::Range<usize>) -> Vec<u8> {
     data
 }
 
+/// The error `operation` answers for `len` bytes at the start of `number`.
+fn refusal(
+    dev: &mut Device,
+    fs: &mut Ext4FileSystem,
+    number: InodeNumber,
+    len: u64,
+    operation: RangeOperation,
+) -> Ext4Error {
+    operate_inode_range(dev, fs, number, 0, len, operation).expect_err("refused")
+}
+
+#[test]
+fn a_directory_and_an_empty_range_are_refused() {
+    let (mut dev, mut fs, file) = written(1);
+    let root = fs.root_inode;
+    let zero = RangeOperation::Zero(ZeroRangeOptions::KEEP_SIZE);
+    let refused = |operation| Ext4Error::invalid_input().with_operation(operation);
+    for operation in [RangeOperation::PunchHole, zero] {
+        assert_eq!(
+            refusal(&mut dev, &mut fs, root, BLOCK, operation),
+            refused("fallocate:not_regular")
+        );
+    }
+    for (operation, name) in [
+        (RangeOperation::PunchHole, "fallocate:punch_zero_length"),
+        (zero, "fallocate:zero_zero_length"),
+    ] {
+        assert_eq!(
+            refusal(&mut dev, &mut fs, file, 0, operation),
+            refused(name)
+        );
+    }
+    assert_eq!(contents(&mut dev, &mut fs), expected(1, 0..0));
+}
+
 #[test]
 fn a_punch_that_holds_no_whole_block_zeroes_its_bytes() {
     let (mut dev, mut fs, file) = written(2);

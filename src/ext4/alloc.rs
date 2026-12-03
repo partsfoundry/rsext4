@@ -59,29 +59,29 @@ impl Ext4FileSystem {
                 continue;
             }
 
-            if ext4_superblock_has_metadata_csum(&self.superblock) && !desc.is_block_bitmap_uninit()
-            {
-                // Validate the current bitmap contents before mutating them so
-                // checksum-protected filesystems fail fast on corruption.
-                let bm = self
-                    .bitmap_cache
-                    .get_or_load(block_dev, cache_key, bitmap_block)?;
-                let expected = ext4_block_bitmap_csum32(&self.superblock, &bm.data);
-                if !desc.block_bitmap_csum_matches(&self.superblock, expected) {
-                    return Err(Ext4Error::checksum().with_operation("alloc_blocks:block_bitmap"));
-                }
-            }
-
-            // Searching a fragmented group must not dirty an unchanged bitmap:
-            // its eviction could otherwise consume this allocation's credits.
+            // Searching a fragmented group must neither dirty its unchanged
+            // bitmap nor write another bitmap out of the cache: this handle's
+            // credits cover only the bitmaps of groups it changes.
             let mut candidate = match initialized_bitmap {
                 Some(bitmap) => bitmap,
-                None => self
-                    .bitmap_cache
-                    .get_or_load(block_dev, cache_key, bitmap_block)?
-                    .data
-                    .as_ref()
-                    .clone(),
+                None => {
+                    let current = self.bitmap_cache.read_without_writeback(
+                        block_dev,
+                        cache_key,
+                        bitmap_block,
+                    )?;
+                    // Validate the current bitmap contents before mutating them so
+                    // checksum-protected filesystems fail fast on corruption.
+                    if ext4_superblock_has_metadata_csum(&self.superblock) {
+                        let expected = ext4_block_bitmap_csum32(&self.superblock, &current);
+                        if !desc.block_bitmap_csum_matches(&self.superblock, expected) {
+                            return Err(
+                                Ext4Error::checksum().with_operation("alloc_blocks:block_bitmap")
+                            );
+                        }
+                    }
+                    current.as_ref().clone()
+                }
             };
             let alloc =
                 match self.allocate_available_run(block_dev, &mut candidate, group_idx, count) {
@@ -246,53 +246,43 @@ impl Ext4FileSystem {
         for (group_idx, bitmap_block, inode_uninit, desc) in group_meta {
             let cache_key = CacheKey::new_inode(group_idx);
             let mut inodes: Vec<InodeNumber> = Vec::with_capacity(count as usize);
-            let mut alloc_error: Option<Ext4Error> = None;
-
-            if ext4_superblock_has_metadata_csum(&self.superblock) && !inode_uninit {
-                let bm = self
-                    .bitmap_cache
-                    .get_or_load(block_dev, cache_key, bitmap_block)?;
-                let expected = ext4_inode_bitmap_csum32(&self.superblock, &bm.data);
-                if !desc.inode_bitmap_csum_matches(&self.superblock, expected) {
-                    return Err(Ext4Error::checksum().with_operation("alloc_inode:inode_bitmap"));
-                }
-            }
 
             // Build the candidate allocation on a temporary bitmap first. If
             // this group cannot satisfy the complete request, leave the cached
             // bitmap and descriptor counters untouched and try the next group.
-            self.bitmap_cache
-                .modify(block_dev, cache_key, bitmap_block, |data| {
-                    let mut candidate = data.to_vec();
-                    // When EXT4_BG_INODE_UNINIT is set the on-disk bitmap is
-                    // stale. Linux synthesizes an all-free bitmap in memory.
-                    // The padding bits past the group's last inode are set,
-                    // because e2fsck rejects a bitmap whose padding is clear.
-                    if inode_uninit {
-                        candidate.fill(0);
-                        mark_inode_bitmap_padding(&mut candidate, inodes_per_group);
+            // As in a search for blocks, no bitmap may be written out for a
+            // group that stays unchanged.
+            let mut candidate = if inode_uninit {
+                // When EXT4_BG_INODE_UNINIT is set the on-disk bitmap is
+                // stale. Linux synthesizes an all-free bitmap in memory.
+                // The padding bits past the group's last inode are set,
+                // because e2fsck rejects a bitmap whose padding is clear.
+                let mut bitmap = vec![0; block_dev.block_size() as usize];
+                mark_inode_bitmap_padding(&mut bitmap, inodes_per_group);
+                bitmap
+            } else {
+                let current =
+                    self.bitmap_cache
+                        .read_without_writeback(block_dev, cache_key, bitmap_block)?;
+                if ext4_superblock_has_metadata_csum(&self.superblock) {
+                    let expected = ext4_inode_bitmap_csum32(&self.superblock, &current);
+                    if !desc.inode_bitmap_csum_matches(&self.superblock, expected) {
+                        return Err(
+                            Ext4Error::checksum().with_operation("alloc_inode:inode_bitmap")
+                        );
                     }
-                    for _ in 0..count {
-                        match self.inode_allocator.alloc_inode_in_group(
-                            &mut candidate,
-                            group_idx,
-                            &desc,
-                        ) {
-                            Ok(InodeAlloc { global_inode, .. }) => inodes.push(global_inode),
-                            Err(err) if err.kind() == Ext4ErrorKind::NoSpace => break,
-                            Err(err) => {
-                                alloc_error = Some(err);
-                                break;
-                            }
-                        }
-                    }
-                    if inodes.len() as u32 == count {
-                        data.copy_from_slice(&candidate);
-                    }
-                })?;
-
-            if let Some(err) = alloc_error {
-                return Err(err);
+                }
+                current.as_ref().clone()
+            };
+            for _ in 0..count {
+                match self
+                    .inode_allocator
+                    .alloc_inode_in_group(&mut candidate, group_idx, &desc)
+                {
+                    Ok(InodeAlloc { global_inode, .. }) => inodes.push(global_inode),
+                    Err(err) if err.kind() == Ext4ErrorKind::NoSpace => break,
+                    Err(err) => return Err(err),
+                }
             }
 
             if inodes.len() as u32 != count {
@@ -300,6 +290,10 @@ impl Ext4FileSystem {
                 // next group instead of failing immediately.
                 continue;
             }
+            self.bitmap_cache
+                .modify(block_dev, cache_key, bitmap_block, |data| {
+                    data.copy_from_slice(&candidate);
+                })?;
 
             if ext4_superblock_has_metadata_csum(&self.superblock) {
                 let sb = self.superblock;
@@ -894,6 +888,53 @@ mod tests {
         assert_eq!(fs.group_descs[1].free_blocks_count(), 9);
         dev.read_block(AbsoluteBN::new(2)).unwrap();
         assert_eq!(&dev.buffer()[..2], &[0xbf, 0xaa]);
+    }
+
+    #[cfg(feature = "USE_MULTILEVEL_CACHE")]
+    #[test]
+    fn inode_search_does_not_consume_bitmap_write_credits() {
+        for checksummed in [false, true] {
+            let mut dev = Jbd2Dev::initial_jbd2dev(0, MemBlockDev::new(32), false);
+            let mut fs = fs_with_two_inode_groups();
+            fs.bitmap_cache = BitmapCache::new(1);
+            // Group 0 counts two free inodes and its bitmap has one.
+            dev.read_block(AbsoluteBN::new(1)).unwrap();
+            dev.buffer_mut()[0] = 0b1111_1110;
+            dev.write_block(AbsoluteBN::new(1), true).unwrap();
+            if checksummed {
+                fs.superblock.s_feature_ro_compat |=
+                    Ext4Superblock::EXT4_FEATURE_RO_COMPAT_METADATA_CSUM;
+                for group in 0..2 {
+                    dev.read_block(AbsoluteBN::new(fs.group_descs[group].inode_bitmap()))
+                        .unwrap();
+                    let data = dev.buffer().to_vec();
+                    let superblock = fs.superblock;
+                    fs.group_descs[group].update_bitmap_checksums(&superblock, None, Some(&data));
+                }
+            }
+            // A bitmap that an earlier operation left dirty fills the cache.
+            let held = CacheKey::new_block(BGIndex::new(7));
+            fs.bitmap_cache
+                .modify(&mut dev, held, AbsoluteBN::new(9), |data| data[0] = 0xff)
+                .unwrap();
+
+            let inodes = fs
+                .with_metadata_transaction(&mut dev, 2, |fs, dev| {
+                    let inodes = fs.alloc_inodes(dev, 2)?;
+                    fs.bitmap_cache.flush_all(dev)?;
+                    Ok(inodes)
+                })
+                .expect("one evicted bitmap and one changed bitmap");
+
+            assert_eq!(
+                inodes,
+                [InodeNumber::new(9).unwrap(), InodeNumber::new(10).unwrap()]
+            );
+            let searched = CacheKey::new_inode(BGIndex::new(0));
+            assert_eq!(fs.bitmap_cache.change_count(&searched), 0);
+            dev.read_block(AbsoluteBN::new(1)).unwrap();
+            assert_eq!(dev.buffer()[0], 0b1111_1110);
+        }
     }
 
     #[test]

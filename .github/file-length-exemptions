@@ -4,7 +4,7 @@
 # <path> <lines> <reason>
 src/file/xattr.rs 2066 upstream code, unchanged but for the Miri gate, one test module declaration and 3 lines of fix 28
 src/jbd2/jbd2.rs 2655 upstream code, unchanged but for the Miri gate, the test module declaration, the checkpoint scan comment of fix 22 and the field fix 28 carries into a commit
-src/test_contracts.rs 2854 upstream code, unchanged but for the bound that fix 19 adds to every read_file call
+src/test_contracts.rs 2858 upstream code, unchanged but for the bound that fix 19 adds to every read_file call and the Miri ignore of one test
 tests/extent_restart.rs 2284 upstream code, plus the tests of fixes 2b, 2c and 2d, which upstream pull requests 2829, 2845 and 2885 add to the same file
 tests/file_operations.rs 2960 upstream code, plus the tests of fixes 2b and 2c, which upstream pull requests 2829 and 2845 add to the same file, and the bound that fix 19 adds to every read_file call
 tests/linux_image_repro.rs 3827 upstream code, unchanged but for the Miri gate, the bound that fix 19 adds to every read_file call, and the uninit_bg fixture marking its inode tables zeroed (assume_storage_prezeroed), so it builds the same image on every host, and the debugfs script helper feeding stdin from a thread with a bounded wait and reporting a write error after the exit status
