@@ -260,8 +260,18 @@ impl<'a> ExtentTree<'a> {
     }
 
     pub(super) fn can_add_inode_sectors_for_block(&self, fs: &Ext4FileSystem) -> Ext4Result<()> {
+        self.can_add_inode_sectors_for_blocks(fs, 1)
+    }
+
+    pub(super) fn can_add_inode_sectors_for_blocks(
+        &self,
+        fs: &Ext4FileSystem,
+        blocks: u64,
+    ) -> Ext4Result<()> {
         let mut inode = *self.inode;
-        let add_sectors = (self.block_size / 512) as u64;
+        let add_sectors = blocks
+            .checked_mul((self.block_size / 512) as u64)
+            .ok_or_else(Ext4Error::overflow)?;
         let huge_file_feature = Self::huge_file_feature(fs);
         let current = inode.blocks_count(self.block_size as u32, huge_file_feature);
         let next = current

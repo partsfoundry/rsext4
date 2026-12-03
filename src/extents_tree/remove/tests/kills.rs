@@ -464,3 +464,76 @@ fn splitting_an_extent_above_32_bits_keeps_the_high_half_of_the_right_part() {
         (lbn + 4, 4, start + 4)
     );
 }
+
+#[test]
+fn a_range_across_the_end_of_an_extent_trims_both_extents() {
+    let (mut dev, mut fs) = setup_fs(32 * 1024);
+    let mut inode = new_extent_inode();
+    let base = alloc_contiguous(&mut fs, &mut dev, 9).raw();
+    for (logical, physical) in [(0, base), (4, base + 5)] {
+        insert_data_extent(
+            &mut fs,
+            &mut dev,
+            &mut inode,
+            Ext4Extent::new(logical, physical, 4),
+        );
+    }
+    remove(&mut fs, &mut dev, &mut inode, 2, 4).unwrap();
+    let left: Vec<_> = collect_extents_from_inode(&mut inode, &mut dev)
+        .iter()
+        .map(|extent| (extent.ee_block, extent.len(), extent.start_block()))
+        .collect();
+    assert_eq!(left, [(0, 2, base), (6, 2, base + 7)]);
+}
+
+#[test]
+fn a_trim_at_either_end_of_an_extent_folds_a_lone_leaf_into_the_root() {
+    for (start, left) in [(0, (2, 2)), (2, (0, 2))] {
+        let (mut dev, mut fs) = setup_fs(32 * 1024);
+        let mut inode = new_extent_inode();
+        let base = alloc_contiguous(&mut fs, &mut dev, 9).raw();
+        for (logical, physical) in [(0, base), (10, base + 5)] {
+            insert_data_extent(
+                &mut fs,
+                &mut dev,
+                &mut inode,
+                Ext4Extent::new(logical, physical, 4),
+            );
+        }
+        let leaf = alloc_data_block(&mut fs, &mut dev);
+        inode.i_blocks_lo += (BLOCK_SIZE / 512) as u32;
+        let mut tree = ExtentTree::new(&mut inode, BLOCK_SIZE);
+        let mut node = tree.load_root_from_inode().unwrap();
+        let ExtentNode::Leaf { header, .. } = &mut node else {
+            panic!("expected a leaf root");
+        };
+        let index_header = Ext4ExtentHeader {
+            eh_entries: 1,
+            eh_depth: 1,
+            ..*header
+        };
+        header.eh_max = tree.calc_block_eh_max();
+        tree.write_node_to_block(&mut dev, leaf, &node).unwrap();
+        tree.store_root_to_inode(&ExtentNode::Index {
+            header: index_header,
+            entries: vec![Ext4ExtentIdx {
+                ei_block: 0,
+                ei_leaf_lo: leaf.raw() as u32,
+                ei_leaf_hi: 0,
+                ei_unused: 0,
+            }],
+        })
+        .unwrap();
+
+        remove(&mut fs, &mut dev, &mut inode, start, 2).unwrap();
+
+        assert!(matches!(root_of(&mut inode), ExtentNode::Leaf { .. }));
+        assert!(!bitmap_block_is_allocated(&mut fs, &mut dev, leaf));
+        assert_eq!(inode.i_blocks_lo, 6 * (BLOCK_SIZE / 512) as u32);
+        let shapes: Vec<_> = collect_extents_from_inode(&mut inode, &mut dev)
+            .iter()
+            .map(|extent| (extent.ee_block, extent.len()))
+            .collect();
+        assert_eq!(shapes, [left, (10, 4)]);
+    }
+}
