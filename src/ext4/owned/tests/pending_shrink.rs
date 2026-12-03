@@ -35,6 +35,11 @@ pub(super) const SMALL_JOURNAL_BLOCKS: u32 = 30;
 /// extent write that allocates.
 const LATER_JOURNAL_BLOCKS: u32 = 256;
 
+/// Makes the next device write that covers `sector` fail.
+pub(super) fn fail_sector(sector: u64) {
+    FAILED_SECTOR.with(|failed| failed.set(Some(sector)));
+}
+
 /// Fails the next device write that covers `sector`, once.
 pub(super) fn observe_write(sector: SectorId, count: u32) -> Ext4Result<()> {
     FAILED_SECTOR.with(|failed| {
@@ -300,7 +305,8 @@ pub(super) fn install_journal(mount: &mut TestMount, maxlen: u32) {
     journal.s_blocksize = BLOCK as u32;
     journal.s_maxlen = maxlen;
     journal.s_first = 1;
-    journal.s_sequence = 1;
+    // Past every commit record that the replaced log left in its blocks.
+    journal.s_sequence = 1000;
     mount.device.set_journal_superblock(journal, start).unwrap();
 }
 

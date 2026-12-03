@@ -19,6 +19,9 @@ use crate::{
     mkfs_with_options,
 };
 
+#[cfg(feature = "USE_MULTILEVEL_CACHE")]
+mod orphan_walk;
+
 const BLOCK: usize = 1024;
 const BLOCKS: usize = 30000;
 const GIB: u64 = 1 << 30;
