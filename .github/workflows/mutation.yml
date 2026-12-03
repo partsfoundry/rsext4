@@ -14,7 +14,7 @@ jobs:
     permissions:
       contents: read
       issues: write
-    uses: partsfoundry/crate-workflows/.github/workflows/mutation.yml@f365cc77572b78174e5f99310829d6e5939307eb
+    uses: partsfoundry/crate-workflows/.github/workflows/mutation.yml@011c76e14da13d3c2a03b211fb13e93b1eeda43d
     with:
       # The template's 200 assumes about 15 seconds a mutant. Here run 45928657005 took about 40
       # runner-seconds a mutant: every mutant that no earlier test catches runs the whole suite,
