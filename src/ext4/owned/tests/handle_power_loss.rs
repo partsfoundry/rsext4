@@ -12,7 +12,7 @@ use alloc::{
 use core::cell::RefCell;
 
 use super::{
-    pending_shrink::{install_journal, power_loss},
+    pending_shrink::{fail_sector, install_journal, power_loss},
     *,
 };
 use crate::{
@@ -28,8 +28,8 @@ use crate::{
 
 const BLOCK: u64 = 4096;
 const FIRST_FREE_INODE: u32 = 11;
-/// Small enough that an operation of several handles commits on its own.
-const SMALL_JOURNAL_BLOCKS: u32 = 128;
+/// Just large enough to release an inode, so a tree removal commits often.
+const SMALL_JOURNAL_BLOCKS: u32 = 96;
 const COMMIT_RECORD: u32 = 2;
 
 std::thread_local! {
@@ -398,6 +398,17 @@ fn mount_with_tree() -> TestMount {
         .unwrap();
     make_file(&mut mount, tree, b"empty", 0);
     make_file(&mut mount, tree, b"not \xff UTF-8", 1);
+    let attributes = make_file(&mut mount, tree, b"attributes", 0);
+    mount
+        .set_xattr(
+            attributes,
+            XattrNamespace::User,
+            b"name",
+            &[7; 1000],
+            XattrSetMode::Create,
+        )
+        .unwrap();
+    assert_ne!(inode(&mut mount, attributes).file_acl(), 0);
     for child in [&b"first"[..], b"second"] {
         let child = make_directory(&mut mount, tree, child);
         make_file(&mut mount, child, b"file", 1);
@@ -427,6 +438,34 @@ fn a_tree_removal_in_a_small_log_cut_at_any_commit_leaves_a_valid_image() {
     let (result, commits) = cut_at_every_commit(&mut mount, delete_tree, |_| {});
     result.unwrap();
     assert!(commits > 2, "{commits}");
+}
+
+/// A tree removal follows names, so a directory that it meets twice is
+/// damage, not another directory to empty.
+#[test]
+fn a_tree_removal_refuses_a_directory_cycle() {
+    let mut mount = mounted_filesystem();
+    let root = mount.root_inode();
+    let tree = make_directory(&mut mount, root, b"tree");
+    let child = make_directory(&mut mount, tree, b"child");
+    let deep = make_directory(&mut mount, child, b"deep");
+    let mut directory = inode(&mut mount, child);
+    let (fs, device) = (&mut mount.filesystem, &mut mount.device);
+    let block = crate::loopfile::resolve_inode_block(fs, device, child, &mut directory, 0)
+        .unwrap()
+        .unwrap();
+    fs.datablock_cache
+        .modify(device, block, |bytes| {
+            let name = bytes.windows(4).position(|name| name == b"deep").unwrap();
+            let entry = name - 8;
+            assert_eq!(bytes[entry..entry + 4], deep.raw().to_le_bytes());
+            bytes[entry..entry + 4].copy_from_slice(&tree.raw().to_le_bytes());
+        })
+        .unwrap();
+    assert_eq!(
+        delete_tree(&mut mount).unwrap_err().kind(),
+        Ext4ErrorKind::Corrupted
+    );
 }
 
 /// Writes at the direct, single, double and triple indirect levels.
@@ -519,21 +558,119 @@ fn a_legacy_write_cut_at_any_commit_leaves_a_valid_image() {
     }
 }
 
+/// Holds the credits of about two thousand blocks of a legacy write.
+const LEGACY_JOURNAL_BLOCKS: u32 = 39;
+
 #[test]
-fn a_legacy_write_larger_than_the_log_cut_at_any_commit_leaves_a_valid_image() {
+fn a_legacy_write_of_several_handles_cut_at_any_commit_leaves_a_valid_image() {
     let (mut mount, number) = mount_with_legacy_file();
     dirty_free_blocks(&mut mount);
-    install_journal(&mut mount, SMALL_JOURNAL_BLOCKS);
-    let data = alloc::vec![7; 150 * BLOCK as usize];
+    install_journal(&mut mount, LEGACY_JOURNAL_BLOCKS);
+    let data = alloc::vec![7; 5000 * BLOCK as usize];
+    let mut sizes = BTreeSet::new();
     let (result, commits) = cut_at_every_commit(
         &mut mount,
         |mount| mount.write_inode(number, 5 * BLOCK, &data),
-        |cut| assert_no_stale_data(cut, number, &[0, 7]),
+        |cut| {
+            sizes.insert(inode(cut, number).size());
+            assert_no_stale_data(cut, number, &[0, 7]);
+        },
     );
     result.unwrap();
-    assert!(commits >= 1);
-    assert_eq!(inode(&mut mount, number).size(), 155 * BLOCK);
+    assert!(commits > 1, "{commits}");
+    assert!(sizes.len() > 2, "{sizes:?}");
+    assert_eq!(inode(&mut mount, number).size(), 5005 * BLOCK);
     assert_no_stale_data(&mut mount, number, &[0, 7]);
+}
+
+#[test]
+fn a_legacy_write_that_fails_after_a_handle_keeps_a_valid_beginning() {
+    let (mut mount, number) = mount_with_legacy_file();
+    install_journal(&mut mount, LEGACY_JOURNAL_BLOCKS);
+    leave_free_blocks(&mut mount, 3000);
+    let data = alloc::vec![7; 5000 * BLOCK as usize];
+    let (result, _) = cut_at_every_commit(
+        &mut mount,
+        |mount| mount.write_inode(number, 0, &data),
+        |cut| assert_no_stale_data(cut, number, &[7]),
+    );
+    assert_eq!(result.unwrap_err().kind(), Ext4ErrorKind::NoSpace);
+    let size = inode(&mut mount, number).size();
+    assert!(size > 0 && size < 3000 * BLOCK, "{size}");
+    assert_no_stale_data(&mut mount, number, &[7]);
+    mount.sync().unwrap();
+    Baseline::of(&mut power_loss(&mut mount)).assert_agrees(&mut mount);
+}
+
+/// A failed device write inside the handle: the data of a new block.
+#[test]
+fn a_legacy_write_whose_data_fails_changes_no_metadata() {
+    let (mut mount, number) = mount_with_legacy_file();
+    let free = mount.filesystem.superblock.free_blocks_count();
+    let sector = {
+        let mut probe = power_loss(&mut mount);
+        probe
+            .write_inode(number, 2 * BLOCK, &[7; BLOCK as usize])
+            .unwrap();
+        u64::from(inode(&mut probe, number).i_block[2]) * (BLOCK / 512)
+    };
+    let before = inode(&mut mount, number);
+    let (result, _) = cut_at_every_commit(
+        &mut mount,
+        |mount| {
+            fail_sector(sector);
+            mount.write_inode(number, 2 * BLOCK, &[7; BLOCK as usize])
+        },
+        |cut| assert_eq!(inode(cut, number).size(), 0),
+    );
+    assert_eq!(result.unwrap_err().kind(), Ext4ErrorKind::Io);
+    assert_eq!(inode(&mut mount, number).i_block, before.i_block);
+    assert_eq!(mount.filesystem.superblock.free_blocks_count(), free);
+    mount
+        .write_inode(number, 2 * BLOCK, &[7; BLOCK as usize])
+        .unwrap();
+    assert_no_stale_data(&mut mount, number, &[0, 7]);
+}
+
+/// A write over mapped blocks and holes keeps the bytes around it.
+#[test]
+fn a_legacy_write_over_mapped_blocks_and_holes_keeps_the_other_bytes() {
+    let (mut mount, number) = mount_with_legacy_file();
+    let mut expected = alloc::vec![0; 24 * BLOCK as usize];
+    for (block, byte) in [(1, 1), (4, 2), (5, 3), (13, 4), (20, 5)] {
+        let range = (block * BLOCK) as usize..((block + 1) * BLOCK) as usize;
+        expected[range].fill(byte);
+        mount
+            .write_inode(number, block * BLOCK, &[byte; BLOCK as usize])
+            .unwrap();
+    }
+    dirty_free_blocks(&mut mount);
+    for (from, to) in [
+        (3 * BLOCK + 7, 3 * BLOCK + 9),
+        (BLOCK + 9, 8 * BLOCK + 11),
+        (9 * BLOCK, 10 * BLOCK),
+        (10 * BLOCK + 1, 12 * BLOCK),
+        (11 * BLOCK, 23 * BLOCK + 5),
+    ] {
+        let data: Vec<u8> = (from..to).map(|at| (at % 251) as u8).collect();
+        expected[from as usize..to as usize].copy_from_slice(&data);
+        mount.write_inode(number, from, &data).unwrap();
+    }
+    expected.truncate((23 * BLOCK + 5) as usize);
+    for mount in [&mut power_loss_after_sync(&mut mount), &mut mount] {
+        assert_eq!(inode(mount, number).size(), expected.len() as u64);
+        let mut bytes = alloc::vec![0; expected.len()];
+        assert_eq!(
+            mount.read_inode(number, 0, &mut bytes).unwrap(),
+            expected.len()
+        );
+        assert!(bytes == expected);
+    }
+}
+
+fn power_loss_after_sync(mount: &mut TestMount) -> TestMount {
+    mount.sync().unwrap();
+    power_loss(mount)
 }
 
 /// Leaves `count` blocks for a write that needs more.

@@ -217,83 +217,19 @@ enum LegacyMappingState {
     Hole(MissingLegacyBranch),
 }
 
-struct LegacyAllocationRollback {
-    owner: LegacyPointerOwner,
-    published_pointer: u32,
-    metadata_blocks: Vec<AbsoluteBN>,
-    data_block: AbsoluteBN,
-    previous_i_blocks_lo: u32,
-    previous_i_blocks_high: u16,
-    previous_huge_file: bool,
-}
-
-/// One existing or newly allocated legacy mapping.
-pub(crate) struct LegacyBlockAllocation {
-    physical: AbsoluteBN,
-    rollback: Option<LegacyAllocationRollback>,
-}
-
-impl LegacyBlockAllocation {
-    pub(crate) fn physical(&self) -> AbsoluteBN {
-        self.physical
-    }
-
-    pub(crate) fn is_new(&self) -> bool {
-        self.rollback.is_some()
-    }
-
-    /// Reverses an allocation that has not been committed by its inode update.
-    pub(crate) fn rollback<B: BlockIo>(
-        mut self,
-        filesystem: &mut Ext4FileSystem,
-        device: &mut Jbd2Dev<B>,
-        inode_number: InodeNumber,
-        inode: &mut Ext4Inode,
-    ) -> Ext4Result<()> {
-        let Some(rollback) = self.rollback.take() else {
-            return Ok(());
-        };
-
-        match rollback.owner {
-            LegacyPointerOwner::Inode { slot } => {
-                if inode.i_block[slot] != rollback.published_pointer {
-                    return Err(
-                        Ext4Error::corrupted().with_operation("indirect:rollback_inode_pointer")
-                    );
-                }
-                inode.i_block[slot] = 0;
-            }
-            LegacyPointerOwner::Indirect { block, index } => {
-                let mut reader = LegacyBlockReader::new(filesystem, device, inode_number)?;
-                reader.replace_pointer(block, index, rollback.published_pointer, 0)?;
-            }
-        }
-
-        inode.i_blocks_lo = rollback.previous_i_blocks_lo;
-        inode.l_i_blocks_high = rollback.previous_i_blocks_high;
-        if rollback.previous_huge_file {
-            inode.i_flags |= Ext4Inode::EXT4_HUGE_FILE_FL;
-        } else {
-            inode.i_flags &= !Ext4Inode::EXT4_HUGE_FILE_FL;
-        }
-
-        discard_unpublished_branch(
-            filesystem,
-            device,
-            rollback.data_block,
-            &rollback.metadata_blocks,
-        )
-    }
-}
-
-/// Allocates a complete missing legacy branch before publishing its first pointer.
+/// Returns the block that maps `logical_block`, and allocates the complete
+/// missing branch when there is none.
+///
+/// The caller holds a handle: an error leaves the allocations and the pointers
+/// made so far to the rollback of that handle. The caller writes the bytes of
+/// a new block.
 pub(crate) fn allocate_legacy_inode_block<B: BlockIo>(
     filesystem: &mut Ext4FileSystem,
     device: &mut Jbd2Dev<B>,
     inode_number: InodeNumber,
     inode: &mut Ext4Inode,
     logical_block: u32,
-) -> Ext4Result<LegacyBlockAllocation> {
+) -> Ext4Result<AbsoluteBN> {
     if inode.uses_extents() || is_fast_symlink(filesystem, inode) {
         return Err(Ext4Error::unsupported().with_operation("indirect:allocate_format"));
     }
@@ -305,10 +241,7 @@ pub(crate) fn allocate_legacy_inode_block<B: BlockIo>(
     };
     let missing = match state {
         LegacyMappingState::Mapped(physical) => {
-            return Ok(LegacyBlockAllocation {
-                physical,
-                rollback: None,
-            });
+            return Ok(physical);
         }
         LegacyMappingState::Hole(missing) => missing,
     };
@@ -333,82 +266,38 @@ pub(crate) fn allocate_legacy_inode_block<B: BlockIo>(
 
     let mut metadata_blocks = Vec::with_capacity(missing.metadata_offsets.len());
     for _ in &missing.metadata_offsets {
-        match filesystem.alloc_block(device) {
-            Ok(block) => metadata_blocks.push(block),
-            Err(operation_error) => {
-                let cleanup = discard_unpublished_metadata(filesystem, device, &metadata_blocks);
-                return Err(error_after_legacy_cleanup(operation_error, cleanup));
-            }
-        }
+        metadata_blocks.push(filesystem.alloc_block(device)?);
     }
-    let data_block = match filesystem.alloc_block(device) {
-        Ok(block) => block,
-        Err(operation_error) => {
-            let cleanup = discard_unpublished_metadata(filesystem, device, &metadata_blocks);
-            return Err(error_after_legacy_cleanup(operation_error, cleanup));
-        }
-    };
+    let data_block = filesystem.alloc_block(device)?;
 
-    let previous_i_blocks_lo = inode.i_blocks_lo;
-    let previous_i_blocks_high = inode.l_i_blocks_high;
-    let previous_huge_file = inode.i_flags & Ext4Inode::EXT4_HUGE_FILE_FL != 0;
-    let prepare_result = (|| {
-        let mut child_pointer = data_block.to_u32()?;
-        filesystem
-            .datablock_cache
-            .modify_new(device, data_block, |data| data.fill(0))?;
-
-        for (&metadata, &offset) in metadata_blocks.iter().zip(&missing.metadata_offsets).rev() {
-            let metadata_pointer = metadata.to_u32()?;
-            let start = offset
-                .checked_mul(size_of::<u32>())
-                .ok_or_else(Ext4Error::overflow)?;
-            let end = start
-                .checked_add(size_of::<u32>())
-                .ok_or_else(Ext4Error::overflow)?;
-            device.update_block(metadata, true, |buffer| {
-                buffer.fill(0);
-                let target = buffer.get_mut(start..end).ok_or_else(|| {
-                    Ext4Error::corrupted().with_operation("indirect:branch_pointer_offset")
-                })?;
-                write_u32_le(child_pointer, target);
-                Ok(())
+    let mut child_pointer = data_block.to_u32()?;
+    for (&metadata, &offset) in metadata_blocks.iter().zip(&missing.metadata_offsets).rev() {
+        let start = offset
+            .checked_mul(size_of::<u32>())
+            .ok_or_else(Ext4Error::overflow)?;
+        let end = start
+            .checked_add(size_of::<u32>())
+            .ok_or_else(Ext4Error::overflow)?;
+        device.update_block(metadata, true, |buffer| {
+            buffer.fill(0);
+            let target = buffer.get_mut(start..end).ok_or_else(|| {
+                Ext4Error::corrupted().with_operation("indirect:branch_pointer_offset")
             })?;
-            child_pointer = metadata_pointer;
-        }
-        Ok(child_pointer)
-    })();
-
-    let published_pointer = match prepare_result {
-        Ok(pointer) => pointer,
-        Err(operation_error) => {
-            let cleanup =
-                discard_unpublished_branch(filesystem, device, data_block, &metadata_blocks);
-            return Err(error_after_legacy_cleanup(operation_error, cleanup));
-        }
-    };
+            write_u32_le(child_pointer, target);
+            Ok(())
+        })?;
+        child_pointer = metadata.to_u32()?;
+    }
 
     match missing.owner {
-        LegacyPointerOwner::Inode { slot } => inode.i_block[slot] = published_pointer,
+        LegacyPointerOwner::Inode { slot } => inode.i_block[slot] = child_pointer,
         LegacyPointerOwner::Indirect { block, index } => {
-            let publish_result = {
-                let mut reader = LegacyBlockReader::new(filesystem, device, inode_number)?;
-                reader.replace_pointer(block, index, 0, published_pointer)
-            };
-            if let Err(operation_error) = publish_result {
-                let restore_result = {
-                    let mut reader = LegacyBlockReader::new(filesystem, device, inode_number)?;
-                    reader.restore_pointer(block, index, published_pointer, 0)
-                };
-                if let Err(restore_error) = restore_result {
-                    // The parent may still reference the prepared branch. Do
-                    // not free it unless restoring the old pointer succeeds.
-                    return Err(restore_error.with_operation("rollback:indirect_publish_pointer"));
-                }
-                let cleanup =
-                    discard_unpublished_branch(filesystem, device, data_block, &metadata_blocks);
-                return Err(error_after_legacy_cleanup(operation_error, cleanup));
-            }
+            LegacyBlockReader::new(filesystem, device, inode_number)?.replace_pointer(
+                block,
+                index,
+                0,
+                child_pointer,
+            )?;
         }
     }
 
@@ -420,64 +309,7 @@ pub(crate) fn allocate_legacy_inode_block<B: BlockIo>(
         inode.i_flags &= !Ext4Inode::EXT4_HUGE_FILE_FL;
     }
 
-    Ok(LegacyBlockAllocation {
-        physical: data_block,
-        rollback: Some(LegacyAllocationRollback {
-            owner: missing.owner,
-            published_pointer,
-            metadata_blocks,
-            data_block,
-            previous_i_blocks_lo,
-            previous_i_blocks_high,
-            previous_huge_file,
-        }),
-    })
-}
-
-fn discard_unpublished_branch<B: BlockIo>(
-    filesystem: &mut Ext4FileSystem,
-    device: &mut Jbd2Dev<B>,
-    data_block: AbsoluteBN,
-    metadata_blocks: &[AbsoluteBN],
-) -> Ext4Result<()> {
-    filesystem.datablock_cache.invalidate(data_block);
-    let mut first_error = filesystem.free_block(device, data_block).err();
-    if let Err(error) = discard_unpublished_metadata(filesystem, device, metadata_blocks)
-        && first_error.is_none()
-    {
-        first_error = Some(error);
-    }
-    match first_error {
-        Some(error) => Err(error.with_operation("rollback:indirect_branch")),
-        None => Ok(()),
-    }
-}
-
-fn discard_unpublished_metadata<B: BlockIo>(
-    filesystem: &mut Ext4FileSystem,
-    device: &mut Jbd2Dev<B>,
-    metadata_blocks: &[AbsoluteBN],
-) -> Ext4Result<()> {
-    let mut first_error = None;
-    for &metadata in metadata_blocks.iter().rev() {
-        device.forget_unpublished_metadata(metadata);
-        if let Err(error) = filesystem.free_block(device, metadata)
-            && first_error.is_none()
-        {
-            first_error = Some(error);
-        }
-    }
-    match first_error {
-        Some(error) => Err(error.with_operation("rollback:indirect_metadata")),
-        None => Ok(()),
-    }
-}
-
-fn error_after_legacy_cleanup(operation_error: Ext4Error, cleanup: Ext4Result<()>) -> Ext4Error {
-    match cleanup {
-        Ok(()) => operation_error,
-        Err(cleanup_error) => cleanup_error,
-    }
+    Ok(data_block)
 }
 
 struct LegacyBlockReader<'fs, 'dev, R: MetadataBlockRead> {
@@ -650,44 +482,6 @@ impl<'fs, 'dev, B: BlockIo> LegacyBlockReader<'fs, 'dev, Jbd2Dev<B>> {
                 .get_mut(start..end)
                 .ok_or_else(|| Ext4Error::corrupted().with_operation("indirect:pointer_offset"))?;
             write_u32_le(replacement, target);
-            Ok(())
-        })?;
-        self.metadata_path.pop();
-        Ok(())
-    }
-
-    fn restore_pointer(
-        &mut self,
-        metadata: AbsoluteBN,
-        index: usize,
-        published: u32,
-        previous: u32,
-    ) -> Ext4Result<()> {
-        self.enter_metadata_block(metadata)?;
-        let pointers = self.read_pointer_block(metadata)?;
-        let current = pointers
-            .get(index)
-            .copied()
-            .ok_or_else(|| Ext4Error::corrupted().with_operation("indirect:pointer_offset"))?;
-        if current == previous {
-            self.metadata_path.pop();
-            return Ok(());
-        }
-        if current != published {
-            return Err(Ext4Error::corrupted().with_operation("indirect:restore_pointer_changed"));
-        }
-
-        let start = index
-            .checked_mul(size_of::<u32>())
-            .ok_or_else(Ext4Error::overflow)?;
-        let end = start
-            .checked_add(size_of::<u32>())
-            .ok_or_else(Ext4Error::overflow)?;
-        self.device.update_block(metadata, true, |buffer| {
-            let target = buffer
-                .get_mut(start..end)
-                .ok_or_else(|| Ext4Error::corrupted().with_operation("indirect:pointer_offset"))?;
-            write_u32_le(previous, target);
             Ok(())
         })?;
         self.metadata_path.pop();
@@ -1434,46 +1228,38 @@ mod tests {
     }
 
     #[test]
-    fn prepared_legacy_branch_rolls_back_all_blocks_and_accounting() {
+    fn a_failed_handle_returns_an_allocated_branch_and_its_accounting() {
         let (mut device, mut filesystem) = setup_filesystem();
         let inode_number = InodeNumber::new(12).unwrap();
         let logical = (DIRECT_BLOCKS + BLOCK_SIZE / size_of::<u32>()) as u32;
         let mut inode = Ext4Inode::default();
         let free_blocks_before = filesystem.superblock.free_blocks_count();
 
-        let allocation = allocate_legacy_inode_block(
-            &mut filesystem,
-            &mut device,
-            inode_number,
-            &mut inode,
-            logical,
-        )
-        .unwrap();
-        assert!(allocation.is_new());
-        assert_eq!(
-            inode.blocks_count(BLOCK_SIZE as u32, true),
-            3 * (BLOCK_SIZE / 512) as u64
-        );
-        assert_eq!(
-            resolve_inode_block(&filesystem, &mut device, inode_number, &mut inode, logical,)
-                .unwrap(),
-            Some(allocation.physical())
-        );
+        let error = filesystem
+            .with_metadata_transaction(&mut device, 16, |filesystem, device| {
+                let allocation = allocate_legacy_inode_block(
+                    filesystem,
+                    device,
+                    inode_number,
+                    &mut inode,
+                    logical,
+                )?;
+                assert_eq!(
+                    inode.blocks_count(BLOCK_SIZE as u32, true),
+                    3 * (BLOCK_SIZE / 512) as u64
+                );
+                assert_eq!(
+                    resolve_inode_block(filesystem, device, inode_number, &mut inode, logical)?,
+                    Some(allocation)
+                );
+                Err::<(), _>(Ext4Error::no_space())
+            })
+            .unwrap_err();
+        assert_eq!(error.kind(), Ext4ErrorKind::NoSpace);
 
-        allocation
-            .rollback(&mut filesystem, &mut device, inode_number, &mut inode)
-            .unwrap();
-
-        assert_eq!(inode.i_block, [0; 15]);
-        assert_eq!(inode.blocks_count(BLOCK_SIZE as u32, true), 0);
         assert_eq!(
             filesystem.superblock.free_blocks_count(),
             free_blocks_before
-        );
-        assert_eq!(
-            resolve_inode_block(&filesystem, &mut device, inode_number, &mut inode, logical,)
-                .unwrap(),
-            None
         );
     }
 }

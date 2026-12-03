@@ -358,7 +358,7 @@ where
 
     /// Whether writes use the extent path with restartable allocation steps.
     /// Legacy indirect writes require the adapter's synchronous compatibility
-    /// exclusion because their rollback spans multiple journal handles.
+    /// exclusion because one write may span several journal handles.
     pub fn inode_has_restartable_writes(&mut self, number: InodeNumber) -> Ext4Result<bool> {
         self.ensure_mounted("inode:write_mapping")?;
         Ok(self
