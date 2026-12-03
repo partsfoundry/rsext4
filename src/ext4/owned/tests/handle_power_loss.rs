@@ -637,6 +637,72 @@ fn a_legacy_write_that_fails_after_a_handle_keeps_a_valid_beginning() {
     Baseline::of(&mut power_loss(&mut mount)).assert_agrees(&mut mount);
 }
 
+/// The credits of a legacy write beside its pointer blocks, on one group.
+const CREDITS_BESIDE_POINTER_BLOCKS: usize = 5;
+
+#[test]
+fn a_legacy_write_that_needs_every_credit_is_one_step() {
+    let (mut mount, number) = mount_with_legacy_file();
+    install_journal(&mut mount, LEGACY_JOURNAL_BLOCKS);
+    let limit = mount.device.transaction_credit_limit().unwrap().unwrap();
+    // One pointer block is the double indirect block.
+    let leaves = limit - CREDITS_BESIDE_POINTER_BLOCKS - 1;
+    let data = alloc::vec![7; leaves * 1024 * BLOCK as usize];
+    let mut sizes = BTreeSet::new();
+    let (result, _) = cut_at_every_commit(
+        &mut mount,
+        |mount| mount.write_inode(number, (12 + 1024) * BLOCK, &data),
+        |cut| {
+            sizes.insert(inode(cut, number).size());
+        },
+    );
+    result.unwrap();
+    let end = (12 + 1024) * BLOCK + data.len() as u64;
+    assert_eq!(sizes, BTreeSet::from([0, end]));
+}
+
+#[test]
+fn a_legacy_write_of_a_block_that_fits_no_handle_is_refused() {
+    let (mut mount, number) = mount_with_legacy_file();
+    install_journal(&mut mount, 18);
+    let limit = mount.device.transaction_credit_limit().unwrap().unwrap();
+    assert!(limit < CREDITS_BESIDE_POINTER_BLOCKS + 3, "{limit}");
+    let error = mount
+        .write_inode(number, LEGACY_OFFSETS[3], &[7])
+        .unwrap_err();
+    assert_eq!(error.kind(), Ext4ErrorKind::NoSpace);
+    assert_eq!(inode(&mut mount, number).size(), 0);
+}
+
+/// One block is in one group, however many groups there are.
+#[test]
+fn a_legacy_write_reserves_no_group_beyond_its_blocks() {
+    let (mut mount, number) = mount_with_legacy_file();
+    install_journal(&mut mount, LEGACY_JOURNAL_BLOCKS);
+    let groups = mount.filesystem.group_count;
+    mount.filesystem.group_count = 8;
+    let result = mount.write_inode(number, 5 * BLOCK, &[7]);
+    mount.filesystem.group_count = groups;
+    result.unwrap();
+    assert_eq!(inode(&mut mount, number).size(), 5 * BLOCK + 1);
+}
+
+#[test]
+fn a_legacy_write_of_whole_contiguous_blocks_is_one_device_write() {
+    let (mut mount, number) = mount_with_legacy_file();
+    let data = alloc::vec![7; 8 * BLOCK as usize];
+    WRITES.set(Some(Vec::new()));
+    let result = mount.write_inode(number, 2 * BLOCK, &data);
+    let writes = WRITES.take().unwrap();
+    result.unwrap();
+    let data_writes: Vec<usize> = writes
+        .iter()
+        .filter(|(_, bytes)| bytes.iter().all(|byte| *byte == 7))
+        .map(|(_, bytes)| bytes.len())
+        .collect();
+    assert_eq!(data_writes, [data.len()]);
+}
+
 /// A failed device write inside the handle: the data of a new block.
 #[test]
 fn a_legacy_write_whose_data_fails_changes_no_metadata() {
