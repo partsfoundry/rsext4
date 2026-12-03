@@ -693,7 +693,7 @@ pub fn delete_dir<B: BlockIo>(
         return Err(Ext4Error::not_dir());
     }
     let (parent_path, name) = path.rsplit_once('/').unwrap_or(("", &path));
-    if name.is_empty() {
+    if FileName::new(name.as_bytes())?.is_reserved() {
         return Err(Ext4Error::invalid_input());
     }
     let parent_path = if parent_path.is_empty() {

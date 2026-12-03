@@ -475,6 +475,19 @@ fn a_tree_removal_takes_a_path_without_a_slash() {
     assert!(lookup(&mut mount, "/beside").is_some());
 }
 
+/// A directory cannot be removed by its own name or that of its parent, and
+/// nothing is removed before the refusal.
+#[test]
+fn a_tree_removal_refuses_a_reserved_name() {
+    let mut mount = mount_with_tree();
+    let before = Namespace::read(&mut mount).links;
+    for path in ["/tree/.", "/tree/..", "/..", "."] {
+        let error = crate::delete_dir(&mut mount.filesystem, &mut mount.device, path).unwrap_err();
+        assert_eq!(error.kind(), Ext4ErrorKind::InvalidInput, "{path}");
+        assert_eq!(Namespace::read(&mut mount).links, before, "{path}");
+    }
+}
+
 /// A tree removal follows names, so a directory that it meets twice is
 /// damage, not another directory to empty.
 #[test]
