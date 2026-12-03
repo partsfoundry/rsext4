@@ -313,3 +313,23 @@ fn replacement_node_counts_follow_the_split_occupancy() {
         "extent:depth_overflow"
     );
 }
+
+/// Leaves a dirty inode bitmap in a cache that holds one bitmap, so that the
+/// next block bitmap to load writes it out.
+fn fill_the_cache_with_a_dirty_bitmap(fs: &mut Ext4FileSystem, dev: &mut Device) {
+    fs.bitmap_cache = crate::cache::bitmap::BitmapCache::new(1);
+    fs.alloc_inode(dev).unwrap();
+}
+
+#[test]
+fn a_shift_can_write_a_dirty_bitmap_out_of_a_full_cache() {
+    let (mut dev, mut fs, file) = numbered_file(4);
+    fill_the_cache_with_a_dirty_bitmap(&mut fs, &mut dev);
+    collapse_range_inode(&mut dev, &mut fs, file, BLOCK, 2 * BLOCK).unwrap();
+    assert_eq!(block_fills(&mut fs, &mut dev), [1, 4]);
+
+    let (mut dev, mut fs, file) = numbered_file(3);
+    fill_the_cache_with_a_dirty_bitmap(&mut fs, &mut dev);
+    insert_range_inode(&mut dev, &mut fs, file, 2 * BLOCK, 2 * BLOCK).unwrap();
+    assert_eq!(block_fills(&mut fs, &mut dev), [1, 2, 0, 0, 3]);
+}

@@ -230,3 +230,11 @@ fn an_allocation_error_other_than_no_space_is_not_retried_with_fewer_blocks() {
     assert_eq!(extents(&mut dev, &mut fs, file), []);
     assert_eq!(fs.group_descs[0].free_blocks_count(), 5000);
 }
+
+#[test]
+fn a_preallocation_can_write_a_dirty_bitmap_out_of_a_full_cache() {
+    let (mut dev, mut fs, file) = small();
+    fs.bitmap_cache = crate::cache::bitmap::BitmapCache::new(1);
+    fs.alloc_inode(&mut dev).expect("dirty the inode bitmap");
+    reserve(&mut dev, &mut fs, file, 0, 2).expect("reserve");
+}
