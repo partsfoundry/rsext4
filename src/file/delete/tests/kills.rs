@@ -747,35 +747,72 @@ mod mounted {
             assert_eq!(owned.metadata.len(), metadata, "{path}");
             assert_eq!(owned.data.len(), data, "{path}");
             assert_eq!(owned.revoke_records(), metadata, "{path}");
+            assert_eq!(owned.group_count(&fs).unwrap(), 1, "{path}");
         }
     }
 
     #[test]
     fn reap_credits_cover_the_owned_blocks_and_demand_room_for_an_external_xattr() {
-        let (_dev, fs) = mounted();
+        let (mut dev, mut fs) = mounted();
         let mut inode = Ext4Inode::default();
         // No owned blocks at all: the fixed small reservation plus revokes.
         assert_eq!(
-            reap_transaction_credits(&fs, &inode, false, 3).unwrap(),
+            reap_transaction_credits(&fs, &inode, false, 3, 1).unwrap(),
             TransactionCredits::metadata_with_revokes(EMPTY_REAP_TRANSACTION_CREDITS, 3)
         );
         // An external xattr block needs at least one block of sectors.
         inode.i_blocks_lo = 7;
-        assert!(reap_transaction_credits(&fs, &inode, true, 0).is_err());
+        assert!(reap_transaction_credits(&fs, &inode, true, 0, 1).is_err());
         inode.i_blocks_lo = 8;
         assert_eq!(
-            reap_transaction_credits(&fs, &inode, true, 0).unwrap(),
+            reap_transaction_credits(&fs, &inode, true, 0, 1).unwrap(),
             TransactionCredits::metadata_with_revokes(REAP_BASE_TRANSACTION_CREDITS + 2, 0)
         );
+        // Two blocks for every group when those are more.
         inode.i_blocks_lo = 16;
-        assert!(reap_transaction_credits(&fs, &inode, true, 0).is_ok());
+        for (groups, data) in [(1, 2), (2, 4), (40, 80)] {
+            assert_eq!(
+                reap_transaction_credits(&fs, &inode, false, 0, groups).unwrap(),
+                TransactionCredits::metadata_with_revokes(REAP_BASE_TRANSACTION_CREDITS + data, 0)
+            );
+        }
+        // One more for each dirty bitmap that loading theirs can write out.
+        // Without the multilevel cache every change is written at once.
+        if crate::config::USE_MULTILEVEL_CACHE {
+            let key = crate::cache::bitmap::CacheKey::new_block(crate::bmalloc::BGIndex::new(0));
+            let bitmap = AbsoluteBN::new(
+                fs.get_group_desc(crate::bmalloc::BGIndex::new(0))
+                    .unwrap()
+                    .block_bitmap(),
+            );
+            let clean = crate::cache::bitmap::CacheKey::new_inode(crate::bmalloc::BGIndex::new(0));
+            // A full cache of two, one of them dirty, then one with room.
+            for (max_entries, groups, data) in [(2, 0, 2), (2, 2, 5), (2, 40, 81), (128, 2, 4)] {
+                fs.bitmap_cache = crate::cache::bitmap::BitmapCache::new(max_entries);
+                fs.bitmap_cache
+                    .get_or_load(&mut dev, clean, bitmap)
+                    .unwrap();
+                fs.bitmap_cache
+                    .modify(&mut dev, key, bitmap, |_| ())
+                    .unwrap();
+                assert_eq!(
+                    reap_transaction_credits(&fs, &inode, false, 0, groups).unwrap(),
+                    TransactionCredits::metadata_with_revokes(
+                        REAP_BASE_TRANSACTION_CREDITS + data,
+                        0
+                    )
+                );
+            }
+            fs.bitmap_cache.flush(&mut dev, &key).unwrap();
+        }
+        assert!(reap_transaction_credits(&fs, &inode, true, 0, 1).is_ok());
         // Without an external xattr small counts are fine.
         inode.i_blocks_lo = 1;
-        assert!(reap_transaction_credits(&fs, &inode, false, 0).is_ok());
+        assert!(reap_transaction_credits(&fs, &inode, false, 0, 1).is_ok());
         // Large files are capped.
         inode.i_blocks_lo = 8 * 1000;
         assert_eq!(
-            reap_transaction_credits(&fs, &inode, false, 0).unwrap(),
+            reap_transaction_credits(&fs, &inode, false, 0, 1).unwrap(),
             TransactionCredits::metadata_with_revokes(
                 REAP_BASE_TRANSACTION_CREDITS + REAP_MAX_TRANSACTION_DATA as usize,
                 0
