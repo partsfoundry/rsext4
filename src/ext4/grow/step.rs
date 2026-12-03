@@ -434,5 +434,7 @@ impl GrowthStep {
     }
 }
 
+// Not under Miri: every test formats an image, which takes minutes there, and reaches no unsafe code.
 #[cfg(test)]
+#[cfg(not(miri))]
 mod tests;
