@@ -728,6 +728,39 @@ fn block_to_path(block_size: usize, logical_block: u32) -> Ext4Result<IndirectPa
     Err(Ext4Error::file_too_large().with_operation("indirect:logical_block"))
 }
 
+/// The number of pointer blocks that map the logical blocks of `range`.
+pub(crate) fn pointer_blocks_of_range(
+    block_size: usize,
+    range: &core::ops::Range<u64>,
+) -> Ext4Result<u64> {
+    let pointers = (block_size / size_of::<u32>()) as u64;
+    if pointers == 0 {
+        return Err(Ext4Error::bad_superblock().with_operation("indirect:pointers_per_block"));
+    }
+    let mut zone_start = DIRECT_BLOCKS as u64;
+    let mut zone_blocks = 1u64;
+    let mut count = 0u64;
+    for level in 1..=3u32 {
+        zone_blocks = zone_blocks
+            .checked_mul(pointers)
+            .ok_or_else(Ext4Error::overflow)?;
+        let zone_end = zone_start
+            .checked_add(zone_blocks)
+            .ok_or_else(Ext4Error::overflow)?;
+        let first = range.start.max(zone_start);
+        let end = range.end.min(zone_end);
+        if first < end {
+            let mut mapped = 1u64;
+            for _ in 0..level {
+                mapped = mapped.saturating_mul(pointers);
+                count += (end - 1 - zone_start) / mapped - (first - zone_start) / mapped + 1;
+            }
+        }
+        zone_start = zone_end;
+    }
+    Ok(count)
+}
+
 fn is_fast_symlink(filesystem: &Ext4FileSystem, inode: &Ext4Inode) -> bool {
     is_fast_symlink_in_context(BlockMapContext::from_filesystem(filesystem), inode)
 }
@@ -944,6 +977,28 @@ mod tests {
                 .kind(),
             Ext4ErrorKind::FileTooLarge
         );
+    }
+
+    #[test]
+    fn pointer_blocks_of_range_counts_each_pointer_block_once() {
+        // Four pointers: blocks 12..16 single, 16..32 double, 32..96 triple.
+        let block_size = 4 * size_of::<u32>();
+        let mut expected = std::collections::BTreeSet::new();
+        for start in 0..96u32 {
+            expected.clear();
+            for block in start..96 {
+                let path = block_to_path(block_size, block).unwrap();
+                for depth in 1..path.depth {
+                    expected.insert(path.offsets[..depth].to_vec());
+                }
+                let range = u64::from(start)..u64::from(block) + 1;
+                assert_eq!(
+                    super::pointer_blocks_of_range(block_size, &range).unwrap(),
+                    expected.len() as u64,
+                    "{range:?}"
+                );
+            }
+        }
     }
 
     #[test]

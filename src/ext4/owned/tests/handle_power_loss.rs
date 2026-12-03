@@ -561,8 +561,8 @@ fn a_legacy_write_cut_at_any_commit_leaves_a_valid_image() {
     }
 }
 
-/// Holds the credits of about two thousand blocks of a legacy write.
-const LEGACY_JOURNAL_BLOCKS: u32 = 39;
+/// Holds the credits of three pointer blocks of a legacy write.
+const LEGACY_JOURNAL_BLOCKS: u32 = 30;
 
 #[test]
 fn a_legacy_write_of_several_handles_cut_at_any_commit_leaves_a_valid_image() {

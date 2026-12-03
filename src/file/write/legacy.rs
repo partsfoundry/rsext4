@@ -1,11 +1,13 @@
 //! Legacy indirect writes, in handles that each leave a complete file.
 
+use core::ops::Range;
+
 use super::*;
 
 /// The inode-table block and the superblock.
 const FIXED_CREDITS: usize = 2;
-/// The bitmap and the descriptor of a group; a checksummed bitmap counts as
-/// one more block.
+/// The bitmap and the descriptor of a group, and another dirty bitmap that
+/// loading this one can write out of a full cache.
 const CREDITS_PER_GROUP: usize = 3;
 
 /// Writes through the legacy block map.
@@ -27,42 +29,39 @@ pub(super) fn write_legacy_inode_data<B: BlockIo>(
     let end = (write.end - 1) / block_bytes + 1;
     // Each block adds at most its pointer blocks on three levels.
     fs.release_freed_blocks_for(device, 0, (end - start).saturating_mul(4))?;
-    let step_blocks = step_blocks(device, fs, end - start)?;
 
     let mut lbn = start;
     while lbn < end {
-        let step_end = end.min(lbn + step_blocks);
-        write_step(device, fs, inode_num, &write, lbn..step_end)?;
-        lbn = step_end;
+        let step = largest_step(device, fs, lbn..end)?;
+        lbn = step.end;
+        write_step(device, fs, inode_num, &write, step)?;
     }
     Ok(())
 }
 
-/// The largest step of at most `blocks` that a transaction of the journal
-/// can hold.
-fn step_blocks<B: BlockIo>(
+/// The largest beginning of `range` that a transaction of the journal can
+/// hold, or its first block.
+fn largest_step<B: BlockIo>(
     device: &Jbd2Dev<B>,
     fs: &Ext4FileSystem,
-    blocks: u64,
-) -> Ext4Result<u64> {
-    let mut step = blocks;
+    range: Range<u64>,
+) -> Ext4Result<Range<u64>> {
+    let mut step = range;
     if let Some(limit) = device.transaction_credit_limit()? {
-        while step > 1 && device.transaction_credit_cost(step_credits(fs, step)?.into())? > limit {
-            step /= 2;
+        while step.end - step.start > 1
+            && device.transaction_credit_cost(step_credits(fs, &step)?.into())? > limit
+        {
+            step.end = step.start + (step.end - step.start) / 2;
         }
     }
     Ok(step)
 }
 
-/// An upper bound of the metadata blocks that a step over `blocks` contiguous
-/// logical blocks changes.
-fn step_credits(fs: &Ext4FileSystem, blocks: u64) -> Ext4Result<usize> {
-    let pointers = (fs.block_size() / size_of::<u32>()) as u64;
-    // A contiguous range meets each level at two partial blocks besides the
-    // whole ones. One triple indirect block maps the whole third level.
-    let contiguous = blocks / pointers + 2 + blocks / pointers.saturating_mul(pointers) + 2 + 1;
-    let pointer_blocks = blocks.saturating_mul(3).min(contiguous);
-    let groups = u64::from(fs.group_count).min(blocks.saturating_add(pointer_blocks));
+/// An upper bound of the metadata blocks that a step over `range` changes.
+fn step_credits(fs: &Ext4FileSystem, range: &Range<u64>) -> Ext4Result<usize> {
+    let pointer_blocks = crate::indirect::pointer_blocks_of_range(fs.block_size(), range)?;
+    let allocations = (range.end - range.start).saturating_add(pointer_blocks);
+    let groups = u64::from(fs.group_count).min(allocations);
     let groups = usize::try_from(groups).map_err(|_| Ext4Error::overflow())?;
     usize::try_from(pointer_blocks)
         .ok()
@@ -76,7 +75,7 @@ fn write_step<B: BlockIo>(
     fs: &mut Ext4FileSystem,
     inode_num: InodeNumber,
     write: &WriteSlice<'_>,
-    range: core::ops::Range<u64>,
+    range: Range<u64>,
 ) -> Ext4Result<()> {
     let mut inode = fs.get_inode_by_num(device, inode_num)?;
     let step_end = range.end.saturating_mul(fs.block_size() as u64);
@@ -96,7 +95,7 @@ fn write_step<B: BlockIo>(
         return set_size(device, fs, inode_num, &mut inode, size);
     }
 
-    let credits = step_credits(fs, range.end - range.start)?;
+    let credits = step_credits(fs, &range)?;
     let counters_before = fs.group_counter_snapshot();
     fs.with_metadata_transaction(device, credits, |fs, device| {
         let mut run = NewRun::default();
