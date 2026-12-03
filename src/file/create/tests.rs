@@ -14,6 +14,7 @@ use crate::{
 };
 
 mod budget;
+mod staged;
 
 struct MemoryDevice {
     bytes: Vec<u8>,

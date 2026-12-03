@@ -8,6 +8,8 @@ mod read;
 
 pub use buffer::BlockBuffer;
 pub(crate) use data::FileDataEndpoint;
+#[cfg(test)]
+pub(crate) use journal::COMMIT_EACH_HANDLE;
 pub use journal::{CommitReceipt, ForkBlockIo, Jbd2Dev, Jbd2RunState, PreparedCommit, SyncTicket};
 pub(crate) use journal::{
     FreedBlocks, MetadataReadVersion, ReservedJournalHandle, TransactionCredits,

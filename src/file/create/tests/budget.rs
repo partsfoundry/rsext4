@@ -2,7 +2,8 @@
 //! many groups, and a directory insertion that allocates in as many groups as
 //! it can.
 
-use alloc::{boxed::Box, collections::BTreeMap, vec};
+use alloc::{boxed::Box, collections::BTreeMap, sync::Arc, vec};
+use std::sync::Mutex;
 
 use super::*;
 use crate::{
@@ -13,14 +14,46 @@ use crate::{
     file::link::link_inode_with_credits,
 };
 
-const KIB: usize = 1024;
+pub(super) const KIB: usize = 1024;
+
+/// A block and the bytes written to it.
+pub(super) type Write = (u64, Box<[u8]>);
 
 /// A device that stores only the blocks that are not zero, so a filesystem of
 /// many allocation groups stays small.
-struct SparseDevice {
+pub(super) struct SparseDevice {
     blocks: BTreeMap<u64, Box<[u8]>>,
     total_blocks: u64,
     block_size: usize,
+    /// Every block written, for a test that asks for them.
+    writes: Option<Arc<Mutex<Vec<Write>>>>,
+}
+
+impl SparseDevice {
+    pub(super) fn new(groups: u64, block_size: usize) -> Self {
+        Self {
+            blocks: BTreeMap::new(),
+            total_blocks: groups * 8 * block_size as u64,
+            block_size,
+            writes: None,
+        }
+    }
+
+    /// The device with every block written to it from now on.
+    pub(super) fn recorded(mut self) -> (Self, Arc<Mutex<Vec<Write>>>) {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        self.writes = Some(writes.clone());
+        (self, writes)
+    }
+
+    /// Another device with the same contents, which records nothing.
+    pub(super) fn copy(&self) -> Self {
+        Self {
+            blocks: self.blocks.clone(),
+            writes: None,
+            ..*self
+        }
+    }
 }
 
 impl BlockIo for SparseDevice {
@@ -29,6 +62,9 @@ impl BlockIo for SparseDevice {
             let block = sector.raw() + index as u64;
             if block >= self.total_blocks {
                 return Err(Ext4Error::io());
+            }
+            if let Some(writes) = &self.writes {
+                writes.lock().unwrap().push((block, chunk.into()));
             }
             if chunk.iter().all(|byte| *byte == 0) {
                 self.blocks.remove(&block);
@@ -75,18 +111,18 @@ impl Clock for SparseDevice {
     }
 }
 
-type Sparse = Jbd2Dev<SparseDevice>;
+pub(super) type Sparse = Jbd2Dev<SparseDevice>;
 
 fn sparse(groups: u64) -> (Sparse, Ext4FileSystem) {
     sparse_with(groups, BLOCK_SIZE)
 }
 
-fn sparse_with(groups: u64, block_size: usize) -> (Sparse, Ext4FileSystem) {
-    let device = SparseDevice {
-        blocks: BTreeMap::new(),
-        total_blocks: groups * 8 * block_size as u64,
-        block_size,
-    };
+pub(super) fn sparse_with(groups: u64, block_size: usize) -> (Sparse, Ext4FileSystem) {
+    sparse_on(SparseDevice::new(groups, block_size), block_size)
+}
+
+pub(super) fn sparse_on(device: SparseDevice, block_size: usize) -> (Sparse, Ext4FileSystem) {
+    let groups = device.total_blocks / (8 * block_size as u64);
     let mut dev = Jbd2Dev::initial_jbd2dev(0, device, true);
     dev.set_filesystem_block_size(block_size).unwrap();
     mkfs_with_options(
@@ -103,7 +139,7 @@ fn sparse_with(groups: u64, block_size: usize) -> (Sparse, Ext4FileSystem) {
 }
 
 /// Allocates blocks until each group has `left(group)` free blocks.
-fn fill(dev: &mut Sparse, fs: &mut Ext4FileSystem, left: impl Fn(u32) -> u32) {
+pub(super) fn fill(dev: &mut Sparse, fs: &mut Ext4FileSystem, left: impl Fn(u32) -> u32) {
     let mut kept = Vec::new();
     for group in 0..fs.group_count {
         let free = fs
