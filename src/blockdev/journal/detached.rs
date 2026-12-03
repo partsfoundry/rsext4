@@ -603,6 +603,10 @@ impl<B: BlockIo> Jbd2Dev<B> {
         Ok(())
     }
 
+    pub(crate) fn has_background_commits(&self) -> bool {
+        self.commits.background.is_some()
+    }
+
     /// Stops new mutations before draining the last transaction for checkpoint.
     pub fn begin_checkpoint(&mut self) -> Ext4Result<()> {
         self.ensure_not_aborted("jbd2:begin_checkpoint")?;

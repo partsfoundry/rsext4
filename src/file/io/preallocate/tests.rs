@@ -238,3 +238,32 @@ fn a_preallocation_can_write_a_dirty_bitmap_out_of_a_full_cache() {
     fs.alloc_inode(&mut dev).expect("dirty the inode bitmap");
     reserve(&mut dev, &mut fs, file, 0, 2).expect("reserve");
 }
+
+/// Searching fragmented groups must not write out dirty bitmaps of earlier
+/// operations: the handle has no credits for more than one per changed group.
+#[cfg(feature = "USE_MULTILEVEL_CACHE")]
+#[test]
+fn a_search_of_many_fragmented_groups_stays_within_the_handle() {
+    let (mut dev, mut fs, file) = mounted(90 * 32 * 1024);
+    for group in 0..45 {
+        let free = fs.group_descs[group].free_blocks_count();
+        let blocks = fs.alloc_blocks(&mut dev, free).expect("fill the group");
+        for back in [2, 4, 6, 8] {
+            fs.free_block(&mut dev, blocks[blocks.len() - back])
+                .expect("free isolated blocks");
+        }
+    }
+    fs.bitmap_cache.flush_all(&mut dev).expect("clean bitmaps");
+    fs.bitmap_cache = crate::cache::bitmap::BitmapCache::new(45);
+    for group in 45..90 {
+        let free = fs.group_descs[group].free_blocks_count();
+        let left = if group == 89 { 10 } else { 0 };
+        fs.alloc_blocks(&mut dev, free - left)
+            .expect("dirty a bitmap");
+    }
+    assert_eq!(fs.bitmap_cache.stats().dirty_entries, 45);
+
+    reserve(&mut dev, &mut fs, file, 0, 3).expect("the last group has ten adjacent blocks");
+
+    assert_eq!(fs.group_descs[89].free_blocks_count(), 7);
+}
