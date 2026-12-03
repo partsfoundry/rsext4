@@ -16,6 +16,9 @@ extern crate alloc;
 
 #[cfg(test)]
 extern crate std;
+// Most test modules are `not(miri)`: they reach no unsafe code of this crate, whose only unsafe code
+// is in `crc32c`, and their filesystem images take minutes per test under Miri, so the whole suite
+// would run for many hours. The tests of `crc32c` and the others that stay cheap run under Miri.
 #[cfg(test)]
 mod test_contracts;
 

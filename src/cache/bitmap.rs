@@ -122,6 +122,45 @@ impl BitmapCache {
         self.cache.get(&key).cloned().ok_or(Ext4Error::corrupted())
     }
 
+    /// Returns a bitmap's contents without ever writing another bitmap out.
+    ///
+    /// A search reads the bitmaps of groups it leaves unchanged, and the
+    /// active handle has no credits for writing others out to make room. A
+    /// bitmap read from disk takes a free slot or the place of the least
+    /// recently used clean one; when every cached bitmap is dirty it is
+    /// returned without being cached.
+    pub(crate) fn read_without_writeback<B: BlockIo>(
+        &mut self,
+        block_dev: &mut Jbd2Dev<B>,
+        key: CacheKey,
+        block_num: AbsoluteBN,
+    ) -> Ext4Result<Arc<Vec<u8>>> {
+        if !self.cache.contains_key(&key) {
+            let bitmap = Self::read_bitmap(block_dev, block_num)?;
+            if self.cache.len() >= self.max_entries {
+                let Some(clean) = self.lru_clean_key() else {
+                    return Ok(bitmap.data);
+                };
+                self.cache.remove(&clean);
+            }
+            self.cache.insert(key, bitmap);
+        }
+        self.touch(key);
+        self.cache
+            .get(&key)
+            .map(|bitmap| bitmap.data.clone())
+            .ok_or(Ext4Error::corrupted())
+    }
+
+    fn read_bitmap<B: BlockIo>(
+        block_dev: &mut Jbd2Dev<B>,
+        block_num: AbsoluteBN,
+    ) -> Ext4Result<CachedBitmap> {
+        let mut data = alloc::vec![0u8; block_dev.block_size() as usize];
+        block_dev.read_blocks(&mut data, block_num, 1)?;
+        Ok(CachedBitmap::new(data, block_num))
+    }
+
     fn ensure_loaded<B: BlockIo>(
         &mut self,
         block_dev: &mut Jbd2Dev<B>,
@@ -133,8 +172,7 @@ impl BitmapCache {
         }
 
         // Read first so a read failure cannot evict a valid cached entry.
-        let mut data = alloc::vec![0u8; block_dev.block_size() as usize];
-        block_dev.read_blocks(&mut data, block_num, 1)?;
+        let bitmap = Self::read_bitmap(block_dev, block_num)?;
 
         if self.cache.len() >= self.max_entries
             && let Some(victim_key) = self.lru_key()
@@ -150,7 +188,7 @@ impl BitmapCache {
             self.cache.remove(&victim_key);
         }
 
-        self.cache.insert(key, CachedBitmap::new(data, block_num));
+        self.cache.insert(key, bitmap);
         Ok(())
     }
 
@@ -165,6 +203,14 @@ impl BitmapCache {
     fn lru_key(&self) -> Option<CacheKey> {
         self.cache
             .iter()
+            .min_by_key(|(_, bitmap)| bitmap.last_access)
+            .map(|(key, _)| *key)
+    }
+
+    fn lru_clean_key(&self) -> Option<CacheKey> {
+        self.cache
+            .iter()
+            .filter(|(_, bitmap)| !bitmap.dirty)
             .min_by_key(|(_, bitmap)| bitmap.last_access)
             .map(|(key, _)| *key)
     }
@@ -526,6 +572,56 @@ mod tests {
         let device = jbd2_dev.into_inner();
         assert_eq!(device.block(10)[0], 0xff);
         assert!(device.block(10)[1..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn a_read_without_writeback_replaces_only_clean_bitmaps() {
+        let mut device = TestBlockDevice::failing_writes(64);
+        device.fill_block(13, 0x13);
+        device.fill_block(14, 0x14);
+        let mut jbd2_dev = device_with(device);
+        let mut cache = BitmapCache::new(3);
+        let key = |group| CacheKey::new_block(BGIndex::new(group));
+        let mut read = |cache: &mut BitmapCache, group: u32| {
+            cache.read_without_writeback(
+                &mut jbd2_dev,
+                key(group),
+                AbsoluteBN::new(u64::from(group) + 10),
+            )
+        };
+        // Free slots take the first three; a hit then makes group 1 the most
+        // recently used clean bitmap, and group 0 is the oldest but dirty.
+        for group in 0..3 {
+            read(&mut cache, group).expect("fill a free slot");
+        }
+        assert_eq!(cache.stats().total_entries, 3);
+        cache.mark_dirty(&key(0));
+        read(&mut cache, 1).expect("hit");
+
+        let third = read(&mut cache, 3).expect("replace the oldest clean bitmap");
+        assert!(third.iter().all(|byte| *byte == 0x13));
+        assert_eq!(cache.stats().total_entries, 3);
+        assert!(cache.get(&key(2)).is_none());
+        assert!(cache.get(&key(1)).is_some());
+        assert!(cache.get(&key(0)).expect("dirty bitmap stays").dirty);
+        assert!(!cache.get(&key(3)).expect("cached").dirty);
+
+        read(&mut cache, 1000).expect_err("a bitmap beyond the device must fail to load");
+        assert!(cache.get(&key(1)).is_some());
+
+        cache.mark_dirty(&key(1));
+        cache.mark_dirty(&key(3));
+        let uncached = read(&mut cache, 4).expect("read past a cache of dirty bitmaps");
+        assert!(uncached.iter().all(|byte| *byte == 0x14));
+        assert!(cache.get(&key(4)).is_none());
+        assert_eq!(cache.stats().dirty_entries, 3);
+
+        read(&mut cache, 4).expect("read again");
+        read(&mut cache, 1).expect("hit a dirty bitmap");
+        // Each read that reaches the device misses the cache: groups 0 to 3
+        // once, and group 4 twice, as it was never cached.
+        let reads = jbd2_dev.into_inner().read_calls;
+        assert_eq!(reads, [10, 11, 12, 13, 14, 14]);
     }
 
     #[test]
