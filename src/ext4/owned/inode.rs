@@ -343,6 +343,8 @@ where
         )
     }
 
+    /// Sets a regular file's size. A truncate to the current size frees the
+    /// blocks mapped past the end, and changes nothing when there are none.
     pub fn truncate_inode(&mut self, number: InodeNumber, size: u64) -> Ext4Result<()> {
         self.ensure_writable("inode:truncate")?;
         self.writes.ensure_inode_idle(number)?;

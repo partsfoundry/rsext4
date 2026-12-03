@@ -438,30 +438,203 @@ fn a_shrink_within_the_last_logical_block_removes_nothing() {
 
 /// A file of one block whose size hides three more mapped blocks.
 fn blocks_past_the_size(m: &mut Mount) -> InodeNumber {
-    let file = m.file("/file", false);
+    hidden_blocks(m, false, BLOCK as u64)
+}
+
+/// A file of four mapped blocks and `size` bytes.
+fn hidden_blocks(m: &mut Mount, legacy: bool, size: u64) -> InodeNumber {
+    let file = m.file("/file", legacy);
     for logical in 0..4 {
         m.write(file, logical, 0);
     }
-    m.set_size(file, BLOCK as u64);
+    m.set_size(file, size);
     assert_eq!(m.mapped(file), [0, 1, 2, 3]);
     file
 }
 
-#[test]
-fn a_user_resize_to_the_same_size_keeps_blocks_past_it() {
-    let mut m = mount();
-    let file = blocks_past_the_size(&mut m);
-    m.truncate(file, BLOCK as u64).expect("same size");
-    assert_eq!(m.mapped(file), [0, 1, 2, 3]);
+fn set_times(m: &mut Mount, number: InodeNumber, seconds: u32) {
+    m.fs.modify_inode(&mut m.dev, number, |inode| {
+        inode.i_mtime = seconds;
+        inode.i_ctime = seconds;
+    })
+    .expect("set times");
 }
 
 #[test]
-fn a_new_resize_to_the_current_size_keeps_blocks_past_it() {
+fn a_user_resize_to_the_same_size_removes_blocks_past_it() {
+    for legacy in [false, true] {
+        for (size, kept) in [(0, 0), (1, 1), (BLOCK as u64, 1), (1500, 2), (3073, 4)] {
+            let mut m = mount();
+            let file = hidden_blocks(&mut m, legacy, size);
+            set_times(&mut m, file, 7);
+            let contents = m.contents(file);
+            let kept: Vec<u64> = (0..kept).collect();
+            m.truncate(file, size).expect("same size");
+            assert_eq!(m.mapped(file), kept, "legacy {legacy} size {size}");
+            assert_eq!(m.size(file), size);
+            assert!(m.contents(file) == contents);
+            assert!(!m.pending(file));
+            assert!(!m.orphaned(file));
+            let inode = m.inode(file);
+            let time = if kept.len() == 4 { 7 } else { 1_700_000_000 };
+            assert_eq!((inode.i_mtime, inode.i_ctime), (time, time));
+        }
+    }
+}
+
+#[test]
+fn a_user_resize_to_the_same_size_writes_nothing_without_blocks_past_it() {
+    for legacy in [false, true] {
+        let mut m = mount();
+        let file = m.file("/file", legacy);
+        // The legacy file has an indirect block that the end cuts in two, and
+        // both files have a hole before the end.
+        for logical in [0, 1, 20, 300] {
+            m.write(file, logical, 0);
+        }
+        set_times(&mut m, file, 7);
+        for size in [300 * BLOCK as u64 + 1, 301 * BLOCK as u64, LARGEST_SIZE] {
+            m.set_size(file, size);
+            m.fs.sync_filesystem(&mut m.dev).expect("sync");
+            m.invalid_commit_time.store(true, Ordering::Relaxed);
+            m.truncate(file, size).expect("same size");
+            m.fs.sync_filesystem(&mut m.dev)
+                .expect("no transaction to commit");
+            m.invalid_commit_time.store(false, Ordering::Relaxed);
+            let inode = m.inode(file);
+            assert_eq!((inode.i_mtime, inode.i_ctime), (7, 7));
+            assert_eq!(m.mapped(file), [0, 1, 20, 300]);
+        }
+    }
+}
+
+#[test]
+fn a_user_resize_to_a_size_no_block_number_reaches_changes_nothing() {
+    for legacy in [false, true] {
+        let mut m = mount();
+        let file = hidden_blocks(&mut m, legacy, LARGEST_SIZE + BLOCK as u64 + 1);
+        let size = m.size(file);
+        m.truncate(file, size).expect("same size");
+        assert_eq!(m.mapped(file), [0, 1, 2, 3]);
+    }
+}
+
+#[test]
+fn a_user_resize_to_the_same_size_frees_the_last_logical_block() {
+    let mut m = mount();
+    let file = m.file("/file", false);
+    m.write(file, 0, 0);
+    m.write(file, LAST_LOGICAL, 0);
+    m.set_size(file, LARGEST_SIZE - BLOCK as u64);
+    m.truncate(file, LARGEST_SIZE - BLOCK as u64)
+        .expect("same size");
+    assert_eq!(m.mapped(file), [0]);
+}
+
+#[test]
+fn a_user_resize_to_the_same_size_frees_empty_indirect_blocks_past_it() {
+    let mut m = mount();
+    let file = m.file("/legacy", true);
+    m.write(file, 0, 0);
+    let free = m.fs.superblock.free_blocks_count();
+    m.write(file, 12 + 256 + 5, 0);
+    m.set_size(file, BLOCK as u64);
+    m.truncate(file, BLOCK as u64).expect("same size");
+    assert_eq!(m.mapped(file), [0]);
+    assert_eq!(m.fs.superblock.free_blocks_count(), free);
+    assert_eq!(m.inode(file).i_block[13], 0);
+}
+
+#[test]
+fn a_restarted_resize_to_the_same_size_finishes() {
+    for legacy in [false, true] {
+        let mut m = mount();
+        let file = m.file("/file", legacy);
+        m.write(file, 0, 0);
+        let first = m.group_of(file, 0);
+        m.write(file, 1, first + 1);
+        m.write(file, 2, first + 2);
+        m.set_size(file, 900);
+        set_times(&mut m, file, 7);
+        let free = m.fs.superblock.free_blocks_count();
+        m.install_journal(FIVE_CREDIT_JOURNAL, 5);
+        m.truncate(file, 900).expect("same size");
+        assert_eq!(m.mapped(file), [0]);
+        assert_eq!(m.fs.superblock.free_blocks_count(), free + 2);
+        assert!(m.contents(file) == [0x5a; 900]);
+        assert!(!m.pending(file));
+        assert!(!m.orphaned(file));
+        let inode = m.inode(file);
+        assert_eq!(
+            (inode.i_mtime, inode.i_ctime),
+            (1_700_000_000, 1_700_000_000)
+        );
+    }
+}
+
+#[test]
+fn a_failed_commit_of_a_resize_to_the_same_size_loses_no_data() {
+    for legacy in [false, true] {
+        let mut m = mount();
+        let file = hidden_blocks(&mut m, legacy, 1500);
+        m.fs.sync_filesystem(&mut m.dev).expect("sync");
+        m.invalid_commit_time.store(true, Ordering::Relaxed);
+        m.truncate(file, 1500).expect("same size");
+        let mut m = m.power_loss();
+        let file = m.number("/file");
+        assert!(m.contents(file) == [0x5a; 1500]);
+        assert_eq!(m.mapped(file), [0, 1, 2, 3]);
+        m.truncate(file, 1500).expect("retry");
+        m.fs.sync_filesystem(&mut m.dev).expect("sync");
+        let mut m = m.power_loss();
+        assert!(m.contents(file) == [0x5a; 1500]);
+        assert_eq!(m.mapped(file), [0, 1]);
+    }
+}
+
+#[test]
+fn a_restarted_resize_to_the_same_size_that_fails_is_retried() {
+    for legacy in [false, true] {
+        let mut m = mount();
+        let file = m.file("/file", legacy);
+        m.write(file, 0, 0);
+        let first = m.group_of(file, 0);
+        m.write(file, 1, first + 1);
+        m.write(file, 2, first + 2);
+        m.set_size(file, 900);
+        m.install_journal(FIVE_CREDIT_JOURNAL, 5);
+        // The steps commit one by one, so a commit fails between them.
+        m.invalid_commit_time.store(true, Ordering::Relaxed);
+        assert_eq!(
+            m.truncate(file, 900).unwrap_err().kind(),
+            Ext4ErrorKind::InvalidInput
+        );
+        let mut m = m.power_loss();
+        assert!(m.contents(file) == [0x5a; 900]);
+        assert!(m.mapped(file).contains(&0));
+        m.truncate(file, 900).expect("retry");
+        assert_eq!(m.mapped(file), [0]);
+    }
+}
+
+#[test]
+fn growth_after_a_resize_to_the_same_size_shows_no_old_bytes() {
+    let mut m = mount();
+    let file = hidden_blocks(&mut m, false, 1500);
+    m.truncate(file, 1500).expect("same size");
+    m.truncate(file, 4 * BLOCK as u64).expect("grow");
+    let mut wanted = alloc::vec![0; 4 * BLOCK];
+    wanted[..1500].fill(0x5a);
+    assert!(m.contents(file) == wanted);
+}
+
+#[test]
+fn a_new_resize_to_the_current_size_removes_blocks_past_it() {
     let mut m = mount();
     let file = blocks_past_the_size(&mut m);
     let mut resize = InodeResize::new(file, BLOCK as u64);
     resize.resume(&mut m.dev, &mut m.fs).expect("resume");
-    assert_eq!(m.mapped(file), [0, 1, 2, 3]);
+    assert_eq!(m.mapped(file), [0]);
     assert_eq!(resize.original_size, Some(BLOCK as u64));
     assert!(resize.complete);
 }
