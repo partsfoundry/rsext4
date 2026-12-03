@@ -30,7 +30,7 @@ const LATER: &[u8] = b"later";
 /// size.
 const RANGE_OFFSET: u64 = 50;
 /// Forces the shrink to restart.
-const SMALL_JOURNAL_BLOCKS: u32 = 30;
+pub(super) const SMALL_JOURNAL_BLOCKS: u32 = 30;
 /// Holds the worst-case reservations of a rename over the file and of an
 /// extent write that allocates.
 const LATER_JOURNAL_BLOCKS: u32 = 256;
