@@ -5,7 +5,7 @@ use crate::blockdev::TransactionCredits;
 
 mod allocation;
 mod legacy_removal;
-mod preallocate;
+pub(crate) mod preallocate;
 mod ranges;
 mod read;
 mod removal;
