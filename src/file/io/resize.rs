@@ -83,8 +83,9 @@ impl InodeResize {
 /// A truncate to the current size keeps the contents and frees every block
 /// the file maps past its end, such as blocks preallocated there without
 /// extending it. Like any other truncate, one that frees a block updates the
-/// modification and change times. One that finds no block past the end
-/// changes nothing on disk, the times included, and starts no transaction.
+/// modification and change times and clears the set-user-ID bit, and the
+/// set-group-ID bit of an executable file. One that finds no block past the end
+/// changes nothing on disk, those included, and starts no transaction.
 pub fn truncate_inode<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     fs: &mut Ext4FileSystem,
@@ -233,7 +234,7 @@ fn truncate_inode_mapping<B: BlockIo>(
                 inode_num,
                 &inode,
                 new_blocks,
-                u64::from(u32::MAX) + 1,
+                MAPPING_END,
             )?;
             let restart_limit = extent_removal_restart_limit(
                 device,
@@ -241,7 +242,7 @@ fn truncate_inode_mapping<B: BlockIo>(
                 inode_num,
                 &inode,
                 new_blocks,
-                u64::from(u32::MAX) + 1,
+                MAPPING_END,
                 &removal,
             )?;
             let published = publish_truncate_before_zeroing(
@@ -261,7 +262,7 @@ fn truncate_inode_mapping<B: BlockIo>(
                     inode_num,
                     &mut inode,
                     new_blocks,
-                    u64::from(u32::MAX) + 1,
+                    MAPPING_END,
                     credit_limit,
                 )?;
                 if !published {
@@ -314,7 +315,7 @@ fn truncate_inode_mapping<B: BlockIo>(
         inode_num,
         &inode,
         new_blocks,
-        u64::from(u32::MAX) + 1,
+        MAPPING_END,
         &transaction,
     )?;
     // Linux zeros the retained partial EOF block before detaching later
@@ -337,7 +338,7 @@ fn truncate_inode_mapping<B: BlockIo>(
             inode_num,
             &mut inode,
             new_blocks,
-            u64::from(u32::MAX) + 1,
+            MAPPING_END,
             credit_limit,
         )?;
         if !published {

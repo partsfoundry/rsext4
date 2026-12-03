@@ -181,6 +181,7 @@ fn a_second_truncate_reaches_the_disk_with_nothing() {
     filesystem.sync().unwrap();
     let before = disk.0.borrow().bytes.clone();
     filesystem.truncate_inode(number, 3000).unwrap();
+    filesystem.sync().unwrap();
     assert!(disk.0.borrow().bytes == before);
     filesystem.unmount().unwrap();
     check("idle", &disk);

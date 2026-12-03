@@ -205,6 +205,9 @@ pub(crate) fn legacy_inode_maps_past<B: BlockIo>(
     inode: &Ext4Inode,
     first_logical: u64,
 ) -> Ext4Result<bool> {
+    if inode.uses_extents() {
+        return Err(Ext4Error::unsupported().with_operation("indirect:truncate_format"));
+    }
     let removal = LogicalRemovalRange::new(first_logical, u64::MAX)?;
     let plan = plan_range(filesystem, device, inode_number, inode, removal)?;
     Ok(plan.has_removals())
