@@ -20,6 +20,7 @@ mod metadata;
 mod mmp;
 mod pending_shrink;
 mod read;
+mod reap_unwritten;
 mod shutdown;
 mod split_power_loss;
 mod write;

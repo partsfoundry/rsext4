@@ -747,6 +747,7 @@ mod mounted {
             assert_eq!(owned.metadata.len(), metadata, "{path}");
             assert_eq!(owned.data.len(), data, "{path}");
             assert_eq!(owned.revoke_records(), metadata, "{path}");
+            assert_eq!(owned.group_count(&fs).unwrap(), 1, "{path}");
         }
     }
 
@@ -756,26 +757,33 @@ mod mounted {
         let mut inode = Ext4Inode::default();
         // No owned blocks at all: the fixed small reservation plus revokes.
         assert_eq!(
-            reap_transaction_credits(&fs, &inode, false, 3).unwrap(),
+            reap_transaction_credits(&fs, &inode, false, 3, 1).unwrap(),
             TransactionCredits::metadata_with_revokes(EMPTY_REAP_TRANSACTION_CREDITS, 3)
         );
         // An external xattr block needs at least one block of sectors.
         inode.i_blocks_lo = 7;
-        assert!(reap_transaction_credits(&fs, &inode, true, 0).is_err());
+        assert!(reap_transaction_credits(&fs, &inode, true, 0, 1).is_err());
         inode.i_blocks_lo = 8;
         assert_eq!(
-            reap_transaction_credits(&fs, &inode, true, 0).unwrap(),
+            reap_transaction_credits(&fs, &inode, true, 0, 1).unwrap(),
             TransactionCredits::metadata_with_revokes(REAP_BASE_TRANSACTION_CREDITS + 2, 0)
         );
+        // Two blocks for every group when those are more.
         inode.i_blocks_lo = 16;
-        assert!(reap_transaction_credits(&fs, &inode, true, 0).is_ok());
+        for (groups, data) in [(1, 2), (2, 4), (40, 80)] {
+            assert_eq!(
+                reap_transaction_credits(&fs, &inode, false, 0, groups).unwrap(),
+                TransactionCredits::metadata_with_revokes(REAP_BASE_TRANSACTION_CREDITS + data, 0)
+            );
+        }
+        assert!(reap_transaction_credits(&fs, &inode, true, 0, 1).is_ok());
         // Without an external xattr small counts are fine.
         inode.i_blocks_lo = 1;
-        assert!(reap_transaction_credits(&fs, &inode, false, 0).is_ok());
+        assert!(reap_transaction_credits(&fs, &inode, false, 0, 1).is_ok());
         // Large files are capped.
         inode.i_blocks_lo = 8 * 1000;
         assert_eq!(
-            reap_transaction_credits(&fs, &inode, false, 0).unwrap(),
+            reap_transaction_credits(&fs, &inode, false, 0, 1).unwrap(),
             TransactionCredits::metadata_with_revokes(
                 REAP_BASE_TRANSACTION_CREDITS + REAP_MAX_TRANSACTION_DATA as usize,
                 0
