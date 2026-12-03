@@ -674,6 +674,25 @@ fn a_legacy_write_of_a_block_that_fits_no_handle_is_refused() {
     assert_eq!(inode(&mut mount, number).size(), 0);
 }
 
+/// The last block of the double indirect tree and the first of the triple
+/// need five pointer blocks together, and no more than three apart.
+#[test]
+fn a_legacy_write_of_two_blocks_that_fit_no_handle_together_is_two_steps() {
+    let (mut mount, number) = mount_with_legacy_file();
+    install_journal(&mut mount, LEGACY_JOURNAL_BLOCKS);
+    let boundary = (12 + 1024 + 1024 * 1024) * BLOCK;
+    let mut sizes = BTreeSet::new();
+    let (result, _) = cut_at_every_commit(
+        &mut mount,
+        |mount| mount.write_inode(number, boundary - BLOCK, &[7; 2 * BLOCK as usize]),
+        |cut| {
+            sizes.insert(inode(cut, number).size());
+        },
+    );
+    result.unwrap();
+    assert_eq!(sizes, BTreeSet::from([0, boundary, boundary + BLOCK]));
+}
+
 /// One block is in one group, however many groups there are.
 #[test]
 fn a_legacy_write_reserves_no_group_beyond_its_blocks() {
