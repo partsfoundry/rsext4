@@ -104,6 +104,12 @@ impl BitmapCache {
         Self::new(BITMAP_CACHE_MAX)
     }
 
+    /// Whether the block and inode bitmaps of `group_count` groups are more
+    /// than the cache holds, so that loading one can write another out.
+    pub(crate) fn can_evict(&self, group_count: u32) -> bool {
+        u64::from(group_count) * 2 > self.max_entries as u64
+    }
+
     /// Returns a cached bitmap, loading it from disk on demand.
     pub fn get_or_load<B: BlockIo>(
         &mut self,

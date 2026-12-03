@@ -216,9 +216,10 @@ fn a_hole_with_partial_ends_zeroes_them_and_splits_a_full_root() {
     let contents = mounted.contents();
     let hole = (18 * BLOCK - 100) as usize..(19 * BLOCK + 100) as usize;
     for block in [17, 18, 19] {
-        for offset in block * BLOCK_SIZE..(block + 1) * BLOCK_SIZE {
+        let range = block * BLOCK_SIZE..(block + 1) * BLOCK_SIZE;
+        for (offset, byte) in range.clone().zip(&contents[range]) {
             let expected = if hole.contains(&offset) { 0 } else { 0x5a };
-            assert_eq!(contents[offset], expected, "byte {offset}");
+            assert_eq!(*byte, expected, "byte {offset}");
         }
     }
     check(&mounted.unmount().0.borrow().bytes, "partial");

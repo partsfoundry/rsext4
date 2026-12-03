@@ -199,7 +199,7 @@ fn a_splitting_step_is_charged_for_the_split() {
     let mut f = fixture();
     let credits = extent_removal_split_credits(&f.fs, 0, 1).unwrap();
     let split = extent_split_transaction_credits(&f.fs, 0).unwrap();
-    assert_eq!(credits, TransactionCredits::metadata(split + 3));
+    assert_eq!(credits, TransactionCredits::metadata(split + 2));
     let cost = f.journal.transaction_credit_cost(credits).unwrap();
     assert!(f.step_within(200, 300, cost).unwrap().is_some());
     assert_eq!(
@@ -208,6 +208,35 @@ fn a_splitting_step_is_charged_for_the_split() {
     );
     // The end of the extent needs no more than before.
     assert!(f.step_within(700, 1100, cost - 1).unwrap().is_some());
+}
+
+#[test]
+fn a_full_bitmap_cache_adds_a_credit_for_each_group() {
+    let mut f = fixture();
+    let split = extent_split_transaction_credits(&f.fs, 0).unwrap();
+    let groups = f.fs.group_count as usize;
+    // The cache holds the two bitmaps of each group, or all but one of them.
+    for (bitmaps, each) in [(2 * groups, 2), (2 * groups - 1, 3)] {
+        f.fs.bitmap_cache = crate::cache::BitmapCache::new(bitmaps);
+        assert_eq!(
+            extent_removal_split_credits(&f.fs, 0, 1),
+            Ok(TransactionCredits::metadata(split + each))
+        );
+        let plan = prepare_extent_mapping_removal(
+            &mut f.journal,
+            &mut f.fs,
+            f.number,
+            &f.inode,
+            700,
+            1100,
+        )
+        .unwrap();
+        assert_eq!(plan.credits, TransactionCredits::metadata(each + 2));
+        assert_eq!(
+            extent_removal_chunk_credits(&f.fs, 0, &[], AbsoluteBN::new(1000), 1),
+            Ok(TransactionCredits::metadata(each + 2))
+        );
+    }
 }
 
 #[test]
@@ -222,7 +251,7 @@ fn a_range_inside_an_extent_is_planned_with_both_of_its_groups() {
     let [head, tail] = [plan(100, 700), plan(200, 1100)];
     assert!(inside.splits && !head.splits && !tail.splits);
     let split = extent_split_transaction_credits(&f.fs, 0).unwrap();
-    assert_eq!(inside.credits, TransactionCredits::metadata(split + 6));
+    assert_eq!(inside.credits, TransactionCredits::metadata(split + 4));
 }
 
 /// The extents that stay after a removal in steps, and the sectors charged.

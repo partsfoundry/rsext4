@@ -26,18 +26,28 @@ fn removal_splits_extent(extent_start: u64, extent_end: u64, start: u64, end: u6
     extent_start < start && end < extent_end
 }
 
+/// Journal credits for each group whose block bitmap a removal changes: the
+/// bitmap, its descriptor, and a dirty bitmap that a full cache writes out to
+/// make room for this one.
+fn bitmap_change_credits(fs: &Ext4FileSystem) -> usize {
+    if fs.bitmap_cache.can_evict(fs.group_count) {
+        3
+    } else {
+        2
+    }
+}
+
 /// Journal credits for a removal that splits an extent.
 ///
 /// The split takes the credits of any other split of the tree. Each group that
-/// holds removed data adds a bitmap and a descriptor, and loading its bitmap
-/// can write another dirty bitmap out of a full cache.
+/// holds removed data adds its own.
 fn extent_removal_split_credits(
     fs: &Ext4FileSystem,
     depth: u16,
     data_groups: usize,
 ) -> Ext4Result<TransactionCredits> {
     data_groups
-        .checked_mul(3)
+        .checked_mul(bitmap_change_credits(fs))
         .and_then(|credits| credits.checked_add(extent_split_transaction_credits(fs, depth).ok()?))
         .map(TransactionCredits::metadata)
         .ok_or_else(Ext4Error::overflow)
@@ -115,7 +125,7 @@ pub(super) fn prepare_extent_mapping_removal<B: BlockIo>(
             .checked_add(
                 allocation_groups
                     .len()
-                    .checked_mul(3)
+                    .checked_mul(bitmap_change_credits(fs))
                     .ok_or_else(Ext4Error::overflow)?,
             )
             .and_then(|credits| credits.checked_add(2))
@@ -298,11 +308,10 @@ fn extent_removal_chunk_credits(
         depth.checked_add(1).ok_or_else(Ext4Error::overflow)?
     };
     // Every released data or metadata block can dirty one block bitmap and
-    // one group descriptor, and loading that bitmap can write another dirty
-    // bitmap out of a full cache. A step's data lies in one group. Its released
-    // nodes lie in the groups that hold the tree's nodes, and there are at most
-    // `released_nodes` of them, so the smaller count bounds the groups they
-    // add. Neither count depends on where the step's data lies, and removal
+    // one group descriptor, and can write another bitmap out of a full cache.
+    // A step's data lies in one group. Its released nodes lie in the groups
+    // that hold the tree's nodes, and there are at most `released_nodes` of
+    // them, so the smaller count bounds the groups they add. Neither count depends on where the step's data lies, and removal
     // without a split only shrinks the tree, so no later step needs more than
     // the first. The inode-table block and superblock consume the final two credits.
     let data_groups = extent_allocation_groups(fs, &[(physical_start, len)], &[], &[])?.len();
@@ -313,7 +322,7 @@ fn extent_removal_chunk_credits(
     let metadata_credits = depth
         .checked_add(
             allocation_groups
-                .checked_mul(3)
+                .checked_mul(bitmap_change_credits(fs))
                 .ok_or_else(Ext4Error::overflow)?,
         )
         .and_then(|credits| credits.checked_add(2))
