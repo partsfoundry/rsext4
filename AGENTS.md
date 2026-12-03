@@ -57,7 +57,8 @@ naming the conflicting files when it is not. Steps 3 to 6 are always done by han
      license file.
    - Anything else takes upstream's version.
    - A new upstream test module gets the Miri gate the other test modules carry, unless it reaches
-     unsafe code.
+     unsafe code or stays cheap under Miri (no file system image). Run `cargo +nightly miri test` to
+     see that the tests build and how long they take; the `weekly / miri` job ends at 60 minutes.
    - A new dependency in upstream's `Cargo.toml` is added here too, and holds the pull request
      until a maintainer approves it, as CONTRIBUTING.md says.
 
