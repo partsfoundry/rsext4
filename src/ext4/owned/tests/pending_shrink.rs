@@ -291,7 +291,7 @@ fn fragmented_shared_file() -> (TestMount, InodeNumber, Vec<u8>) {
 }
 
 /// Checkpoints the journal and installs a smaller one in its place.
-fn install_journal(mount: &mut TestMount, maxlen: u32) {
+pub(super) fn install_journal(mount: &mut TestMount, maxlen: u32) {
     mount.filesystem.sync_filesystem(&mut mount.device).unwrap();
     mount.device.flush().unwrap();
     let start = mount.filesystem.journal_sb_block_start.unwrap();
@@ -300,7 +300,8 @@ fn install_journal(mount: &mut TestMount, maxlen: u32) {
     journal.s_blocksize = BLOCK as u32;
     journal.s_maxlen = maxlen;
     journal.s_first = 1;
-    journal.s_sequence = 1;
+    // Past every commit record that the replaced log left in its blocks.
+    journal.s_sequence = 1000;
     mount.device.set_journal_superblock(journal, start).unwrap();
 }
 

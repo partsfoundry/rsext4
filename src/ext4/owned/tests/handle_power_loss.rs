@@ -1,0 +1,577 @@
+//! Power loss at every commit of a tree removal and of a legacy write.
+//!
+//! Each case records what an operation writes to the device and mounts the
+//! device as it stood before and after every commit record, as after a power
+//! loss. The operation ends with a commit that does not write the metadata
+//! caches back first, as a full log or another operation would make one.
+
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
+use core::cell::RefCell;
+
+use super::{
+    pending_shrink::{install_journal, power_loss},
+    *,
+};
+use crate::{
+    Ext4ErrorKind,
+    blockgroup_description::Ext4GroupDesc,
+    bmalloc::{AbsoluteBN, BGIndex},
+    cache::bitmap::CacheKey,
+    disknode::Ext4Inode,
+    entries::DirEntryIterator,
+    extents_tree::ExtentTree,
+    jbd2::jbdstruct::JBD2_MAGIC,
+};
+
+const BLOCK: u64 = 4096;
+const FIRST_FREE_INODE: u32 = 11;
+/// Small enough that an operation of several handles commits on its own.
+const SMALL_JOURNAL_BLOCKS: u32 = 128;
+const COMMIT_RECORD: u32 = 2;
+
+std::thread_local! {
+    static WRITES: RefCell<Option<Vec<(u64, Vec<u8>)>>> = const { RefCell::new(None) };
+}
+
+/// Keeps the bytes of every device write while a test records them.
+pub(super) fn record_write(sector: SectorId, buffer: &[u8]) {
+    WRITES.with_borrow_mut(|writes| {
+        if let Some(writes) = writes {
+            writes.push((sector.raw(), buffer.to_vec()));
+        }
+    });
+}
+
+fn is_commit_record(bytes: &[u8]) -> bool {
+    bytes.len() as u64 == BLOCK
+        && bytes[..4] == JBD2_MAGIC.to_be_bytes()
+        && bytes[4..8] == COMMIT_RECORD.to_be_bytes()
+}
+
+/// Runs `operation`, commits, and mounts the device as it stood before and
+/// after each commit record. Returns how many commits there were.
+fn cut_at_every_commit<T>(
+    mount: &mut TestMount,
+    operation: impl FnOnce(&mut TestMount) -> T,
+    mut check: impl FnMut(&mut TestMount),
+) -> (T, usize) {
+    let baseline = {
+        let mut baseline = power_loss(mount);
+        Baseline::of(&mut baseline)
+    };
+    let bytes = Arc::new(Mutex::new(alloc::vec![0; 64 * 1024 * 1024]));
+    mount
+        .device
+        .read_blocks_uncached(
+            &mut bytes.lock().unwrap(),
+            AbsoluteBN::new(0),
+            (64 * 1024 * 1024 / BLOCK) as u32,
+        )
+        .unwrap();
+    WRITES.with_borrow_mut(|writes| *writes = Some(Vec::new()));
+    let value = operation(mount);
+    mount.device.commit().unwrap();
+    let writes = WRITES.take().unwrap();
+
+    let mut commits = 0;
+    let mut check_cut = |bytes: &Arc<Mutex<Vec<u8>>>| {
+        let copy = bytes.lock().unwrap().clone();
+        let mut cut = Ext4::mount(
+            MemoryDevice {
+                bytes: Arc::new(Mutex::new(copy)),
+            },
+            MountServices::new(TestClock, (), NoopObserver),
+            MountOptions::read_write(),
+        )
+        .unwrap();
+        baseline.assert_agrees(&mut cut);
+        check(&mut cut);
+    };
+    for (sector, written) in &writes {
+        let commit = is_commit_record(written);
+        if commit {
+            check_cut(&bytes);
+            commits += 1;
+        }
+        let start = *sector as usize * 512;
+        bytes.lock().unwrap()[start..start + written.len()].copy_from_slice(written);
+        if commit {
+            check_cut(&bytes);
+        }
+    }
+    check_cut(&bytes);
+    (value, commits)
+}
+
+/// What every state of the filesystem uses besides its files.
+struct Baseline {
+    system_blocks: BTreeSet<u64>,
+}
+
+impl Baseline {
+    fn of(mount: &mut TestMount) -> Self {
+        let mut system_blocks = used_blocks(mount);
+        for block in Namespace::read(mount).blocks {
+            assert!(system_blocks.remove(&block));
+        }
+        Self { system_blocks }
+    }
+
+    /// The names, the links, the inodes, the bitmaps, the descriptors and the
+    /// superblock agree, and no block is leaked or used twice.
+    fn assert_agrees(&self, mount: &mut TestMount) {
+        let namespace = Namespace::read(mount);
+        for (&number, &links) in &namespace.links {
+            let inode = inode(mount, number);
+            assert_eq!(u32::from(inode.i_links_count), links, "links of {number}");
+        }
+        let expected: BTreeSet<u64> = self
+            .system_blocks
+            .union(&namespace.blocks)
+            .copied()
+            .collect();
+        assert!(self.system_blocks.is_disjoint(&namespace.blocks));
+        let used = used_blocks(mount);
+        assert_eq!(
+            used.difference(&expected).collect::<Vec<_>>(),
+            Vec::<&u64>::new(),
+            "leaked blocks"
+        );
+        assert_eq!(
+            expected.difference(&used).collect::<Vec<_>>(),
+            Vec::<&u64>::new(),
+            "free blocks in use"
+        );
+        let inodes: BTreeSet<u32> = used_inodes(mount)
+            .into_iter()
+            .filter(|number| *number >= FIRST_FREE_INODE)
+            .collect();
+        let reachable: BTreeSet<u32> = namespace
+            .links
+            .keys()
+            .map(|number| number.raw())
+            .filter(|number| *number >= FIRST_FREE_INODE)
+            .collect();
+        assert_eq!(inodes, reachable);
+        let directories: u32 = mount
+            .filesystem
+            .group_descs
+            .iter()
+            .map(Ext4GroupDesc::used_dirs_count)
+            .sum();
+        assert_eq!(directories, namespace.directories);
+        assert_counters_agree(mount);
+    }
+}
+
+/// Everything that names reach from the root directory.
+#[derive(Default)]
+struct Namespace {
+    links: BTreeMap<InodeNumber, u32>,
+    blocks: BTreeSet<u64>,
+    directories: u32,
+}
+
+impl Namespace {
+    fn read(mount: &mut TestMount) -> Self {
+        let mut namespace = Self::default();
+        let root = mount.root_inode();
+        namespace.links.insert(root, 0);
+        let mut pending = alloc::vec![root];
+        while let Some(number) = pending.pop() {
+            namespace.add_blocks(mount, number);
+            if !inode(mount, number).is_dir() {
+                continue;
+            }
+            namespace.directories += 1;
+            for target in entries(mount, number) {
+                let links = namespace.links.entry(target).or_insert_with(|| {
+                    pending.push(target);
+                    0
+                });
+                *links += 1;
+            }
+        }
+        namespace
+    }
+
+    fn add_blocks(&mut self, mount: &mut TestMount, number: InodeNumber) {
+        let mut inode = inode(mount, number);
+        let (fs, device) = (&mut mount.filesystem, &mut mount.device);
+        let mut blocks: Vec<u64> = if inode.uses_extents() {
+            let nodes = ExtentTree::with_filesystem(&mut inode, fs, number)
+                .external_node_blocks(device)
+                .unwrap();
+            crate::loopfile::resolve_inode_blocks(fs, device, number, &mut inode)
+                .unwrap()
+                .into_values()
+                .chain(nodes)
+                .map(AbsoluteBN::raw)
+                .collect()
+        } else {
+            let owned = crate::indirect::collect_legacy_inode_ownership(fs, device, number, &inode)
+                .unwrap();
+            owned
+                .data_blocks
+                .into_iter()
+                .chain(owned.metadata_blocks)
+                .map(AbsoluteBN::raw)
+                .collect()
+        };
+        if inode.file_acl() != 0 {
+            blocks.push(inode.file_acl());
+        }
+        assert_eq!(
+            inode.blocks_count(BLOCK as u32, true),
+            blocks.len() as u64 * (BLOCK / 512),
+            "i_blocks of {number}"
+        );
+        for block in blocks {
+            assert!(self.blocks.insert(block), "block {block} used twice");
+        }
+    }
+}
+
+fn inode(mount: &mut TestMount, number: InodeNumber) -> Ext4Inode {
+    mount
+        .filesystem
+        .get_inode_by_num(&mut mount.device, number)
+        .unwrap()
+}
+
+/// The inodes that the entries of a directory name, `.` and `..` included.
+fn entries(mount: &mut TestMount, number: InodeNumber) -> Vec<InodeNumber> {
+    let mut directory = inode(mount, number);
+    let (fs, device) = (&mut mount.filesystem, &mut mount.device);
+    let blocks = crate::loopfile::resolve_inode_blocks(fs, device, number, &mut directory).unwrap();
+    let mut targets = Vec::new();
+    for block in blocks.into_values() {
+        let cached = fs.datablock_cache.get_or_load(device, block).unwrap();
+        targets.extend(
+            DirEntryIterator::new(&cached.data)
+                .map(|(entry, _)| InodeNumber::new(entry.inode).unwrap()),
+        );
+    }
+    targets
+}
+
+fn bitmap(mount: &mut TestMount, key: CacheKey, block: u64) -> Vec<u8> {
+    mount
+        .filesystem
+        .bitmap_cache
+        .get_or_load(&mut mount.device, key, AbsoluteBN::new(block))
+        .unwrap()
+        .data
+        .to_vec()
+}
+
+fn set_bits(bitmap: &[u8], count: u32) -> Vec<u32> {
+    (0..count)
+        .filter(|bit| bitmap[*bit as usize / 8] & (1 << (bit % 8)) != 0)
+        .collect()
+}
+
+fn used_blocks(mount: &mut TestMount) -> BTreeSet<u64> {
+    let mut used = BTreeSet::new();
+    let per_group = mount.filesystem.superblock.s_blocks_per_group;
+    for index in 0..mount.filesystem.group_count {
+        let group = BGIndex::new(index);
+        let block = mount.filesystem.group_descs[index as usize].block_bitmap();
+        let bitmap = bitmap(mount, CacheKey::new_block(group), block);
+        let start = u64::from(index) * u64::from(per_group);
+        used.extend(
+            set_bits(&bitmap, per_group)
+                .into_iter()
+                .map(|bit| start + u64::from(bit))
+                .filter(|block| *block < 64 * 1024 * 1024 / BLOCK),
+        );
+    }
+    used
+}
+
+fn used_inodes(mount: &mut TestMount) -> BTreeSet<u32> {
+    let mut used = BTreeSet::new();
+    let per_group = mount.filesystem.superblock.s_inodes_per_group;
+    for index in 0..mount.filesystem.group_count {
+        let group = BGIndex::new(index);
+        let descriptor = mount.filesystem.group_descs[index as usize];
+        if descriptor.is_inode_bitmap_uninit() {
+            continue;
+        }
+        let bitmap = bitmap(mount, CacheKey::new_inode(group), descriptor.inode_bitmap());
+        let bits = set_bits(&bitmap, per_group);
+        assert_eq!(
+            descriptor.free_inodes_count(),
+            per_group - bits.len() as u32,
+            "group {index}"
+        );
+        used.extend(bits.into_iter().map(|bit| index * per_group + bit + 1));
+    }
+    used
+}
+
+fn assert_counters_agree(mount: &mut TestMount) {
+    for index in 0..mount.filesystem.group_count {
+        let group = BGIndex::new(index);
+        let descriptor = mount.filesystem.group_descs[index as usize];
+        let bitmap = bitmap(mount, CacheKey::new_block(group), descriptor.block_bitmap());
+        let free: u32 = bitmap.iter().map(|byte| byte.count_zeros()).sum();
+        assert_eq!(descriptor.free_blocks_count(), free, "group {index}");
+    }
+    let descriptors = &mount.filesystem.group_descs;
+    let blocks: u64 = descriptors
+        .iter()
+        .map(|group| u64::from(group.free_blocks_count()))
+        .sum();
+    let inodes: u32 = descriptors
+        .iter()
+        .map(Ext4GroupDesc::free_inodes_count)
+        .sum();
+    let superblock = &mount.filesystem.superblock;
+    assert_eq!(superblock.free_blocks_count(), blocks);
+    assert_eq!(superblock.s_free_inodes_count, inodes);
+}
+
+fn name(bytes: &[u8]) -> FileName<'_> {
+    FileName::new(bytes).unwrap()
+}
+
+fn make_file(mount: &mut TestMount, parent: InodeNumber, bytes: &[u8], blocks: u64) -> InodeNumber {
+    let number = mount
+        .create_regular_file(
+            MutationContext::new(0, 0, 0, 0),
+            parent,
+            name(bytes),
+            FilePermissions::new(0o600).unwrap(),
+        )
+        .unwrap()
+        .number;
+    if blocks != 0 {
+        mount
+            .write_inode(number, 0, &alloc::vec![7; (blocks * BLOCK) as usize])
+            .unwrap();
+    }
+    number
+}
+
+fn make_directory(mount: &mut TestMount, parent: InodeNumber, bytes: &[u8]) -> InodeNumber {
+    mount
+        .create_directory(
+            MutationContext::new(0, 0, 0, 0),
+            parent,
+            name(bytes),
+            FilePermissions::new(0o700).unwrap(),
+        )
+        .unwrap()
+        .number
+}
+
+fn make_legacy(mount: &mut TestMount, number: InodeNumber) {
+    mount
+        .filesystem
+        .modify_inode(&mut mount.device, number, |inode| {
+            inode.i_flags &= !Ext4Inode::EXT4_EXTENTS_FL;
+            inode.i_block.fill(0);
+        })
+        .unwrap();
+}
+
+fn delete_tree(mount: &mut TestMount) -> Ext4Result<()> {
+    crate::delete_dir(&mut mount.filesystem, &mut mount.device, "/tree")
+}
+
+/// A tree beside another directory, so that the count of links of the parent
+/// of the tree is above the two of a directory with no subdirectory.
+fn mount_with_tree() -> TestMount {
+    let mut mount = mounted_filesystem();
+    let root = mount.root_inode();
+    make_directory(&mut mount, root, b"beside");
+    let tree = make_directory(&mut mount, root, b"tree");
+    make_file(&mut mount, tree, b"file", 2);
+    let legacy = make_file(&mut mount, tree, b"legacy", 0);
+    make_legacy(&mut mount, legacy);
+    mount
+        .write_inode(legacy, 11 * BLOCK, &[7; 3 * BLOCK as usize])
+        .unwrap();
+    make_file(&mut mount, tree, b"empty", 0);
+    make_file(&mut mount, tree, b"not \xff UTF-8", 1);
+    for child in [&b"first"[..], b"second"] {
+        let child = make_directory(&mut mount, tree, child);
+        make_file(&mut mount, child, b"file", 1);
+        make_directory(&mut mount, child, b"deep");
+    }
+    mount.sync().unwrap();
+    mount
+}
+
+#[test]
+fn a_tree_removal_cut_at_any_commit_leaves_a_valid_image() {
+    let mut mount = mount_with_tree();
+    let (result, commits) = cut_at_every_commit(&mut mount, delete_tree, |_| {});
+    result.unwrap();
+    assert!(commits >= 1);
+    assert!(
+        crate::dir::get_inode_with_num(&mut mount.filesystem, &mut mount.device, "/tree")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_tree_removal_in_a_small_log_cut_at_any_commit_leaves_a_valid_image() {
+    let mut mount = mount_with_tree();
+    install_journal(&mut mount, SMALL_JOURNAL_BLOCKS);
+    let (result, commits) = cut_at_every_commit(&mut mount, delete_tree, |_| {});
+    result.unwrap();
+    assert!(commits > 2, "{commits}");
+}
+
+/// Writes at the direct, single, double and triple indirect levels.
+const LEGACY_OFFSETS: [u64; 4] = [
+    0,
+    12 * BLOCK,
+    (12 + 1024) * BLOCK,
+    (12 + 1024 + 1024 * 1024) * BLOCK,
+];
+
+fn mount_with_legacy_file() -> (TestMount, InodeNumber) {
+    let mut mount = mounted_filesystem();
+    let root = mount.root_inode();
+    let number = make_file(&mut mount, root, b"legacy", 0);
+    make_legacy(&mut mount, number);
+    mount.sync().unwrap();
+    (mount, number)
+}
+
+/// A write into pointer blocks that a commit already published.
+#[test]
+fn a_legacy_write_into_published_pointer_blocks_leaves_a_valid_image() {
+    for (offset, publish_descriptor) in LEGACY_OFFSETS
+        .into_iter()
+        .flat_map(|offset| [(offset, false), (offset, true)])
+    {
+        let (mut mount, number) = mount_with_legacy_file();
+        mount
+            .write_inode(number, offset, &[7; BLOCK as usize])
+            .unwrap();
+        mount.sync().unwrap();
+        dirty_free_blocks(&mut mount);
+        let root = mount.root_inode();
+        let (result, commits) = cut_at_every_commit(
+            &mut mount,
+            |mount| {
+                let written = mount.write_inode(number, offset + BLOCK, &[7; 3 * BLOCK as usize]);
+                if publish_descriptor {
+                    // A new inode publishes the descriptor of its group.
+                    make_file(mount, root, b"later", 0);
+                }
+                written
+            },
+            |cut| assert_no_stale_data(cut, number, &[0, 7]),
+        );
+        result.unwrap();
+        assert!(commits >= 1);
+    }
+}
+
+/// Every block below the size of the file holds the byte that the test wrote
+/// or is a hole that reads as zeros.
+fn assert_no_stale_data(mount: &mut TestMount, number: InodeNumber, allowed: &[u8]) {
+    let size = inode(mount, number).size();
+    let mut bytes = alloc::vec![0; BLOCK as usize];
+    let last = size.div_ceil(BLOCK);
+    for block in last.saturating_sub(200)..last {
+        let read = mount.read_inode(number, block * BLOCK, &mut bytes).unwrap();
+        assert!(
+            bytes[..read].iter().all(|byte| allowed.contains(byte)),
+            "block {block}"
+        );
+    }
+}
+
+/// Fills the free blocks with bytes that no file may show.
+fn dirty_free_blocks(mount: &mut TestMount) {
+    let used = used_blocks(mount);
+    for block in (0..64 * 1024 * 1024 / BLOCK).filter(|block| !used.contains(block)) {
+        mount
+            .device
+            .write_blocks(&[0xee; BLOCK as usize], AbsoluteBN::new(block), 1, false)
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_legacy_write_cut_at_any_commit_leaves_a_valid_image() {
+    for offset in LEGACY_OFFSETS {
+        let (mut mount, number) = mount_with_legacy_file();
+        dirty_free_blocks(&mut mount);
+        let (result, commits) = cut_at_every_commit(
+            &mut mount,
+            |mount| mount.write_inode(number, offset + 10, &[7; 2 * BLOCK as usize]),
+            |cut| assert_no_stale_data(cut, number, &[0, 7]),
+        );
+        result.unwrap();
+        assert!(commits >= 1);
+        assert_eq!(inode(&mut mount, number).size(), offset + 10 + 2 * BLOCK);
+    }
+}
+
+#[test]
+fn a_legacy_write_larger_than_the_log_cut_at_any_commit_leaves_a_valid_image() {
+    let (mut mount, number) = mount_with_legacy_file();
+    dirty_free_blocks(&mut mount);
+    install_journal(&mut mount, SMALL_JOURNAL_BLOCKS);
+    let data = alloc::vec![7; 150 * BLOCK as usize];
+    let (result, commits) = cut_at_every_commit(
+        &mut mount,
+        |mount| mount.write_inode(number, 5 * BLOCK, &data),
+        |cut| assert_no_stale_data(cut, number, &[0, 7]),
+    );
+    result.unwrap();
+    assert!(commits >= 1);
+    assert_eq!(inode(&mut mount, number).size(), 155 * BLOCK);
+    assert_no_stale_data(&mut mount, number, &[0, 7]);
+}
+
+/// Leaves `count` blocks for a write that needs more.
+fn leave_free_blocks(mount: &mut TestMount, count: u64) {
+    loop {
+        let free = mount.filesystem.superblock.free_blocks_count();
+        if free == count {
+            break;
+        }
+        let mut blocks = (free - count).min(1024) as u32;
+        while mount
+            .filesystem
+            .alloc_blocks(&mut mount.device, blocks)
+            .is_err()
+        {
+            blocks /= 2;
+        }
+    }
+    mount.sync().unwrap();
+}
+
+#[test]
+fn a_legacy_write_that_runs_out_of_space_returns_every_block() {
+    for offset in LEGACY_OFFSETS {
+        let (mut mount, number) = mount_with_legacy_file();
+        leave_free_blocks(&mut mount, 3);
+        let before = inode(&mut mount, number);
+        let (result, _) = cut_at_every_commit(
+            &mut mount,
+            |mount| mount.write_inode(number, offset, &[7; 4 * BLOCK as usize]),
+            |cut| assert_eq!(inode(cut, number).size(), 0),
+        );
+        assert_eq!(result.unwrap_err().kind(), Ext4ErrorKind::NoSpace);
+        let after = inode(&mut mount, number);
+        assert_eq!(after.i_block, before.i_block);
+        assert_eq!(after.i_blocks_lo, before.i_blocks_lo);
+        assert_eq!(mount.filesystem.superblock.free_blocks_count(), 3);
+        mount.sync().unwrap();
+        Baseline::of(&mut power_loss(&mut mount)).assert_agrees(&mut mount);
+    }
+}

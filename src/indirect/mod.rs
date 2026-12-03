@@ -134,8 +134,8 @@ pub(crate) fn resolve_all_legacy_inode_blocks<B: BlockIo>(
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct LegacyInodeOwnership {
-    data_blocks: Vec<AbsoluteBN>,
-    metadata_blocks: Vec<AbsoluteBN>,
+    pub(crate) data_blocks: Vec<AbsoluteBN>,
+    pub(crate) metadata_blocks: Vec<AbsoluteBN>,
 }
 
 impl LegacyInodeOwnership {
