@@ -371,6 +371,10 @@ fn truncate_inode_mapping<B: BlockIo>(
     finish_orphaned_truncate(device, fs, inode_num)
 }
 
+/// One past the last logical block number, so a removal up to it reaches
+/// every block a file can map.
+const MAPPING_END: u64 = 0x1_0000_0000;
+
 /// Frees the blocks a file maps past its end, keeping its size and contents.
 ///
 /// Nothing is zeroed or published first: no byte of the file changes, and a
@@ -410,12 +414,19 @@ fn remove_extents_past_end<B: BlockIo>(
         return Ok(());
     }
     let start = u64::from(first_logical);
-    let end = u64::from(u32::MAX) + 1;
-    let removal = prepare_extent_mapping_removal(device, fs, inode_num, inode, start, end)?;
+    let removal = prepare_extent_mapping_removal(device, fs, inode_num, inode, start, MAPPING_END)?;
     let restart_limit =
-        extent_removal_restart_limit(device, fs, inode_num, inode, start, end, &removal)?;
+        extent_removal_restart_limit(device, fs, inode_num, inode, start, MAPPING_END, &removal)?;
     if let Some(limit) = restart_limit {
-        remove_extent_mapping_with_restarts(device, fs, inode_num, inode, start, end, limit)?;
+        remove_extent_mapping_with_restarts(
+            device,
+            fs,
+            inode_num,
+            inode,
+            start,
+            MAPPING_END,
+            limit,
+        )?;
         return finalize_restarted_inode_update(
             device,
             fs,
@@ -448,13 +459,20 @@ fn remove_legacy_blocks_past_end<B: BlockIo>(
     if !crate::indirect::legacy_inode_maps_past(fs, device, inode_num, inode, start)? {
         return Ok(());
     }
-    let end = u64::from(u32::MAX) + 1;
     let plan = crate::indirect::plan_legacy_inode_truncate(fs, device, inode_num, inode, start)?;
     let removal = build_legacy_mapping_transaction(fs, plan)?;
     let restart_limit =
-        legacy_mapping_restart_limit(device, fs, inode_num, inode, start, end, &removal)?;
+        legacy_mapping_restart_limit(device, fs, inode_num, inode, start, MAPPING_END, &removal)?;
     if let Some(limit) = restart_limit {
-        remove_legacy_mapping_with_restarts(device, fs, inode_num, inode, start, end, limit)?;
+        remove_legacy_mapping_with_restarts(
+            device,
+            fs,
+            inode_num,
+            inode,
+            start,
+            MAPPING_END,
+            limit,
+        )?;
         return finalize_restarted_inode_update(
             device,
             fs,
