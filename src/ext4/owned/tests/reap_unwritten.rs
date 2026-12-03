@@ -105,3 +105,27 @@ fn orphan_recovery_finishes_an_interrupted_reap() {
     assert_eq!(mount.filesystem.superblock.s_last_orphan, number.raw());
     assert_eq!(free_counts(&power_loss(&mut mount)), before);
 }
+
+/// The journal of `oversized_reap` grown until one transaction holds exactly
+/// the reap: 27 fixed credits, 64 for the data and one revoke block.
+#[test]
+fn a_reap_that_just_fits_the_journal_is_not_truncated_first() {
+    let (mut mount, number, before) = oversized_reap();
+    (SMALL_JOURNAL_BLOCKS..1024)
+        .find(|blocks| {
+            install_journal(&mut mount, *blocks);
+            mount.device.transaction_credit_limit().unwrap() == Some(27 + 64 + 1)
+        })
+        .unwrap();
+    mount
+        .filesystem
+        .modify_inode(&mut mount.device, number, |inode| inode.i_mtime = 1)
+        .unwrap();
+    mount.reap_unlinked_inode(number).unwrap();
+    assert_eq!(free_counts(&mount), before);
+    let inode = mount
+        .filesystem
+        .get_inode_by_num(&mut mount.device, number)
+        .unwrap();
+    assert_eq!(inode.i_mtime, 1, "the freed inode was truncated first");
+}
