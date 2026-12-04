@@ -74,7 +74,7 @@ fn blocks_written_in_descending_order_are_read_back_at_depth_three() {
 
 #[test]
 fn blocks_written_in_random_order_are_read_back_at_depth_three() {
-    let mut order: Vec<u64> = (0..15_000).map(|index| index * 2).collect();
+    let mut order: Vec<u64> = (0..18_000).map(|index| index * 2).collect();
     let mut random = Random(7);
     for index in (1..order.len()).rev() {
         order.swap(index, random.below(index as u64 + 1) as usize);
