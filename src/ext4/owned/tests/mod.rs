@@ -13,6 +13,7 @@ mod end_of_file_tail;
 mod freed_block_release;
 mod freed_block_reuse;
 mod handle_power_loss;
+mod index_key;
 mod inode_load;
 #[cfg(feature = "USE_MULTILEVEL_CACHE")]
 mod inode_writeback;
