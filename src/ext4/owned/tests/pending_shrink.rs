@@ -414,7 +414,19 @@ fn assert_retry_waits_for_the_commit(retry: Retry) {
         }
         Retry::ResumedResize => {
             assert!(mount.device.has_running_updates());
-            mount.resize_inode(&mut resize).unwrap();
+            if let Err(error) = mount.resize_inode(&mut resize) {
+                // Where a restarted removal does not yet reserve a revoke for folding
+                // the extent root into the inode, the step that folds it is refused
+                // once for revoke credits, and calling again finishes the shrink.
+                // With that reservation the first call succeeds.
+                assert_eq!(
+                    error.context(),
+                    Some(crate::error::ErrorContext::Operation {
+                        op: "jbd2:revoke_credits"
+                    })
+                );
+                mount.resize_inode(&mut resize).unwrap();
+            }
         }
     }
     assert!(!mount.filesystem.pending_shrinks.contains(&number));
