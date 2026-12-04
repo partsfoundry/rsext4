@@ -338,9 +338,8 @@ impl<'a> ExtentTree<'a> {
                 )?;
 
                 let new_child_key = Self::get_node_start_block(&child_node);
-                if entries[idx_pos].ei_block != new_child_key {
-                    entries[idx_pos].ei_block = new_child_key;
-                }
+                let child_key_changed = entries[idx_pos].ei_block != new_child_key;
+                entries[idx_pos].ei_block = new_child_key;
 
                 if let Some(split_info) = child_split_res {
                     // Insert the promoted child pointer in sorted order.
@@ -418,6 +417,10 @@ impl<'a> ExtentTree<'a> {
                         phy_block: new_phy_block,
                     }))
                 } else {
+                    // The parent records this node under the same new key.
+                    if let Some(block_id) = phy_block.filter(|_| child_key_changed) {
+                        self.write_node_to_block(block_dev, block_id, node)?;
+                    }
                     Ok(None)
                 }
             }
