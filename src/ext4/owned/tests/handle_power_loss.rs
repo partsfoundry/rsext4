@@ -56,7 +56,7 @@ fn is_commit_record(bytes: &[u8]) -> bool {
 
 /// Runs `operation`, commits, and mounts the device as it stood before and
 /// after each commit record. Returns how many commits there were.
-fn cut_at_every_commit<T>(
+pub(super) fn cut_at_every_commit<T>(
     mount: &mut TestMount,
     operation: impl FnOnce(&mut TestMount) -> T,
     mut check: impl FnMut(&mut TestMount),
