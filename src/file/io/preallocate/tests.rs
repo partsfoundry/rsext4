@@ -3,7 +3,7 @@
 //! space cuts short, the size it publishes, and an inode it leaves alone when
 //! nothing is reserved.
 
-use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, rc::Rc, vec::Vec};
 use core::cell::Cell;
 
 use super::*;
@@ -27,6 +27,8 @@ struct SparseDevice {
     total_blocks: u64,
     /// Seconds since the epoch; every reading of the clock advances it.
     seconds: Cell<i64>,
+    /// A block whose reads fail.
+    failing_read: Rc<Cell<Option<u64>>>,
 }
 
 impl BlockIo for SparseDevice {
@@ -44,7 +46,7 @@ impl BlockIo for SparseDevice {
     fn read(&mut self, buffer: &mut [u8], sector: SectorId, _count: u32) -> Ext4Result<()> {
         for (index, chunk) in buffer.chunks_mut(BLOCK_SIZE).enumerate() {
             let block = sector.raw() + index as u64;
-            if block >= self.total_blocks {
+            if block >= self.total_blocks || self.failing_read.get() == Some(block) {
                 return Err(Ext4Error::io());
             }
             match self.blocks.get(&block) {
@@ -83,10 +85,19 @@ type Device = Jbd2Dev<SparseDevice>;
 
 /// Mounts a fresh filesystem of `total_blocks` blocks holding one empty file.
 fn mounted(total_blocks: u64) -> (Device, Ext4FileSystem, InodeNumber) {
+    mounted_with_failing_read(total_blocks, Rc::default())
+}
+
+/// As `mounted`, with reads of the block that `failing_read` names failing.
+fn mounted_with_failing_read(
+    total_blocks: u64,
+    failing_read: Rc<Cell<Option<u64>>>,
+) -> (Device, Ext4FileSystem, InodeNumber) {
     let device = SparseDevice {
         blocks: BTreeMap::new(),
         total_blocks,
         seconds: Cell::new(1_700_000_000),
+        failing_read,
     };
     let mut dev = Jbd2Dev::initial_jbd2dev(0, device, true);
     mkfs(&mut dev).expect("mkfs");
@@ -213,6 +224,23 @@ fn a_range_that_is_already_mapped_inside_the_size_leaves_the_inode_alone() {
         (after.i_mtime, after.i_ctime),
         (before.i_mtime, before.i_ctime)
     );
+}
+
+#[test]
+fn a_reservation_that_runs_out_of_space_reports_no_space_when_the_tail_also_fails() {
+    let failing_read = Rc::new(Cell::new(None));
+    let (mut dev, mut fs, file) = mounted_with_failing_read(16 * 1024, failing_read.clone());
+    write_file(&mut dev, &mut fs, "/f", 0, &[7; 100]).expect("write");
+    fs.umount(&mut dev).expect("unmount");
+    let mut fs = Ext4FileSystem::mount(&mut dev).expect("remount");
+    let (_, tail_block, _) = extents(&mut dev, &mut fs, file)[0];
+    failing_read.set(Some(tail_block));
+    let free = fs.superblock.free_blocks_count();
+    // The reservation runs out of space, and zeroing the tail of the last
+    // block past the old size then fails to read that block.
+    let error = reserve(&mut dev, &mut fs, file, 1, free + 1_000).expect_err("the space runs out");
+    assert_eq!(error.kind(), Ext4ErrorKind::NoSpace);
+    assert_eq!(size(&mut dev, &mut fs, file), 100);
 }
 
 #[test]
