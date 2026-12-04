@@ -71,7 +71,7 @@ fn zero_mapped_inode_block_slice<B: BlockIo>(
 /// shrink then stays pending, and `finish_pending_truncate` zeroes them again
 /// before any later write or preallocation can grow the file over them. A
 /// pending shrink is zeroed only after a commit that holds its new size.
-pub(super) fn zero_mapped_inode_tail<B: BlockIo>(
+pub(in crate::file) fn zero_mapped_inode_tail<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     fs: &mut Ext4FileSystem,
     inode_num: InodeNumber,

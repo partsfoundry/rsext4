@@ -114,6 +114,9 @@ pub fn preallocate_inode<B: BlockIo>(
     if !options.keep_size {
         let allocated_end = core::cmp::min(logical.saturating_mul(block_size), end);
         if allocated_end > old_size {
+            // The last block may hold bytes past the old end, which a write
+            // whose size a power loss dropped leaves there.
+            zero_mapped_inode_tail(device, fs, inode_num, &mut inode, old_size)?;
             let current_inode = inode;
             let size_result = fs.with_metadata_transaction(device, 1, |fs, device| {
                 let mut updated_inode = current_inode;
