@@ -6,6 +6,8 @@
 // Miri runs only the tests that reach unsafe code, and this file reaches none.
 #![cfg(not(miri))]
 
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
@@ -163,12 +165,14 @@ fn open(path: &PathBuf) -> Jbd2Dev<Image> {
 /// same file-preservation, new-space allocation and Linux consistency contract.
 #[test]
 fn growth_preserves_files_and_exposes_new_groups_to_linux() {
-    // The orphan file is named in every layout, since mkfs.ext4 1.47 and later
-    // turns it on by default and older versions leave it off.
+    // The orphan file is named in every layout, because the mkfs.ext4 default
+    // differs between hosts.
     for (block_size, features) in [
-        ("1024", "metadata_csum,64bit,orphan_file"),
-        ("4096", "metadata_csum,64bit,orphan_file"),
+        ("1024", "metadata_csum,64bit,^orphan_file"),
+        ("4096", "metadata_csum,64bit,^orphan_file"),
         ("1024", "^metadata_csum,^64bit,uninit_bg,^orphan_file"),
+        ("4096", "^metadata_csum,^64bit,^uninit_bg,^orphan_file"),
+        ("1024", "metadata_csum,64bit,orphan_file"),
         ("4096", "^metadata_csum,^64bit,^uninit_bg,orphan_file"),
     ] {
         growth_round_trip(block_size, features);
@@ -530,6 +534,17 @@ fn fault_device(
 fn growth_with_checksummed_descriptors_recovers_interruptions() {
     interrupted_growth_round_trip(
         "checksummed",
+        "metadata_csum,64bit,^orphan_file",
+        false,
+        CutShare { index: 0, of: 1 },
+    );
+}
+
+/// Cuts a growth whose descriptors are 64 bytes and checksummed, with the orphan file.
+#[test]
+fn growth_with_checksummed_descriptors_and_orphan_file_recovers_interruptions() {
+    interrupted_growth_round_trip(
+        "orphan-file",
         "metadata_csum,64bit,orphan_file",
         false,
         CutShare { index: 0, of: 1 },
@@ -552,7 +567,7 @@ fn growth_with_legacy_descriptors_recovers_interruptions() {
 fn growth_under_journal_pressure_recovers_interruptions_share_1_of_4() {
     interrupted_growth_round_trip(
         "pressure-1",
-        "metadata_csum,64bit,orphan_file",
+        "metadata_csum,64bit,^orphan_file",
         true,
         CutShare { index: 0, of: 4 },
     );
@@ -563,7 +578,7 @@ fn growth_under_journal_pressure_recovers_interruptions_share_1_of_4() {
 fn growth_under_journal_pressure_recovers_interruptions_share_2_of_4() {
     interrupted_growth_round_trip(
         "pressure-2",
-        "metadata_csum,64bit,orphan_file",
+        "metadata_csum,64bit,^orphan_file",
         true,
         CutShare { index: 1, of: 4 },
     );
@@ -574,7 +589,7 @@ fn growth_under_journal_pressure_recovers_interruptions_share_2_of_4() {
 fn growth_under_journal_pressure_recovers_interruptions_share_3_of_4() {
     interrupted_growth_round_trip(
         "pressure-3",
-        "metadata_csum,64bit,orphan_file",
+        "metadata_csum,64bit,^orphan_file",
         true,
         CutShare { index: 2, of: 4 },
     );
@@ -585,7 +600,7 @@ fn growth_under_journal_pressure_recovers_interruptions_share_3_of_4() {
 fn growth_under_journal_pressure_recovers_interruptions_share_4_of_4() {
     interrupted_growth_round_trip(
         "pressure-4",
-        "metadata_csum,64bit,orphan_file",
+        "metadata_csum,64bit,^orphan_file",
         true,
         CutShare { index: 3, of: 4 },
     );
@@ -670,6 +685,17 @@ fn interrupted_growth_round_trip(
     }
     drop(expanded);
     copy_image(&original, &baseline);
+    #[cfg(unix)]
+    if journal_pressure && original.metadata().unwrap().blocks() * 512 < target_bytes / 2 {
+        // Replay each cut against sparse capacity rather than copying the
+        // pressure fixture's unused tail onto the host disk each time.
+        let allocated = baseline.metadata().unwrap().blocks() * 512;
+        assert!(
+            allocated < target_bytes / 2,
+            "copying the sparse pressure fixture must retain its holes: allocated={allocated}, \
+             logical={target_bytes}"
+        );
+    }
     let (mut device, trace) = fault_device(&baseline, None);
     let filesystem = Ext4FileSystem::mount_growing(&mut device).unwrap();
     let expected_blocks = filesystem.superblock.blocks_count();

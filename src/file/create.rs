@@ -160,7 +160,7 @@ pub(crate) fn create_inode_at<B: BlockIo>(
         && request.mode & Ext4Inode::S_IFMT == Ext4Inode::S_IFLNK
         && target.len() >= fs.block_size()
     {
-        return Err(Ext4Error::invalid_input().with_operation("symlink:target_too_long"));
+        return Err(Ext4Error::name_too_long().with_operation("symlink:target_too_long"));
     }
     let data_blocks = match payload {
         CreateInodePayload::Data(data) => data.len().div_ceil(fs.block_size()),
