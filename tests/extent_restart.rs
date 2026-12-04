@@ -1375,6 +1375,100 @@ fn commit_after_small_legacy_truncate_holds_the_zeroed_tail() {
     assert_commit_after_small_truncate_holds_the_zeroed_tail(SmallFileMapping::Legacy);
 }
 
+#[test]
+fn commit_after_extent_grow_truncate_holds_the_zeroed_tail() {
+    assert_commit_after_grow_truncate_holds_the_zeroed_tail(SmallFileMapping::Extent);
+}
+
+#[test]
+fn commit_after_legacy_grow_truncate_holds_the_zeroed_tail() {
+    assert_commit_after_grow_truncate_holds_the_zeroed_tail(SmallFileMapping::Legacy);
+}
+
+/// Gives a small file a size of 100 bytes over a block that still holds old
+/// bytes past it, grows it to 3000 bytes with `truncate`, evicts the inode
+/// from the inode cache, commits the running transaction without a filesystem
+/// sync, loses power, remounts, and checks that the grown range reads as
+/// zeros.
+///
+/// Old bytes past the end of the file are what a shrink leaves when it stops
+/// between committing its new size and zeroing the tail. The inode cache
+/// writes a dirty inode into the running transaction when it makes room for
+/// another, so the larger size can be committed without a filesystem sync,
+/// and a commit for lack of credits writes back no cached data first. The
+/// zeroed tail must already be on the device or the old bytes show inside
+/// the new size.
+fn assert_commit_after_grow_truncate_holds_the_zeroed_tail(mapping: SmallFileMapping) {
+    const OLD_SIZE: usize = 100;
+    const NEW_SIZE: usize = 3000;
+    let (mut journal, mut filesystem, _power_cut, inode_number, first_block) =
+        build_small_file_fixture(mapping);
+    filesystem
+        .modify_inode(&mut journal, inode_number, |inode| {
+            inode.i_size_lo = OLD_SIZE as u32;
+            inode.i_size_high = 0;
+        })
+        .expect("size change without zeroing failed");
+    filesystem
+        .sync_filesystem(&mut journal)
+        .expect("sync of the small size failed");
+    journal
+        .flush()
+        .expect("checkpoint of the small size failed");
+    let mut stale = vec![0u8; BLOCK_SIZE];
+    journal
+        .read_blocks(&mut stale, first_block, 1)
+        .expect("first block read failed");
+    assert_ne!(
+        stale[OLD_SIZE..NEW_SIZE].iter().position(|byte| *byte != 0),
+        None,
+        "the fixture must leave old bytes past the end of the file"
+    );
+
+    truncate_inode(&mut journal, &mut filesystem, inode_number, NEW_SIZE as u64)
+        .expect("the grow itself must succeed");
+    // Stands in for the eviction that makes room for another inode.
+    filesystem
+        .inodetable_cache
+        .evict(&mut journal, inode_number)
+        .expect("inode eviction failed");
+    journal.commit().expect("the commit after the grow failed");
+
+    // Power is lost: the cached blocks never reach the device.
+    drop(filesystem);
+    let device = journal.into_inner();
+    let mut remount_device = Jbd2Dev::initial_jbd2dev(0, device, false);
+    let mut remounted =
+        Ext4FileSystem::mount(&mut remount_device).expect("mount after the power loss failed");
+    assert_eq!(
+        remounted
+            .get_inode_by_num(&mut remount_device, inode_number)
+            .expect("inode read after remount failed")
+            .size(),
+        NEW_SIZE as u64,
+        "the committed grow must keep its new size"
+    );
+    let mut data = vec![0u8; NEW_SIZE];
+    read_inode_data_into(
+        &mut remount_device,
+        &mut remounted,
+        inode_number,
+        0,
+        &mut data,
+    )
+    .expect("read after remount failed");
+    assert_eq!(
+        data[..OLD_SIZE],
+        stale[..OLD_SIZE],
+        "the bytes inside the old size must be kept"
+    );
+    assert_eq!(
+        data[OLD_SIZE..].iter().position(|byte| *byte != 0),
+        None,
+        "a grow must not show the old bytes past the old size"
+    );
+}
+
 /// Shrinks a small file to 100 bytes, commits the running transaction without
 /// a filesystem sync, loses power, remounts, and checks the EOF block.
 ///
