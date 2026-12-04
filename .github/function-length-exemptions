@@ -10,13 +10,13 @@ src/ext4/alloc.rs Ext4FileSystem::alloc_inodes 107 upstream code, plus 2 lines o
 src/ext4/grow/resize_inode.rs validate 106 upstream code, unchanged
 src/ext4/grow/step.rs Ext4FileSystem::prepare_growth_step 200 upstream code, unchanged
 src/ext4/mkfs.rs compute_fs_layout 112 upstream code, unchanged
-src/ext4/mount.rs Ext4FileSystem::mount_inner 320 upstream code, plus 1 line of fix 2b, which upstream pull request 2829 adds to the same function
+src/ext4/mount.rs Ext4FileSystem::mount_inner 320 upstream code
 src/ext4/owned/directory.rs Ext4::read_directory_with_reader 122 upstream code, unchanged
 src/extents_tree/insert.rs ExtentTree::insert_recursive 152 upstream code, plus 2 lines of fix 40
 src/extents_tree/remove.rs ExtentTree::remove_extent 461 upstream code, plus 2 lines of fix 2a, which upstream pull request 2827 adds to the same function
 src/extents_tree/remove.rs remove_extent::leaf_step 116 upstream code, less its insert of a split that fix 38 moves
 src/file/create.rs create_inode_at_inner 225 upstream code, plus 8 lines of fix 36
-src/file/io/resize.rs truncate_inode_mapping 173 upstream code, plus 16 lines of fixes 2b and 2c, which upstream pull requests 2829 and 2845 add to the same function
+src/file/io/resize.rs truncate_inode_mapping 173 upstream code, as fix 2c changes it, which upstream pull request 2845 makes to the same function
 src/file/write/unwritten/prepare.rs prepare_unwritten_write 109 upstream code, plus a line of fix 28; the fork moved the split of one run into its own function
 src/file/xattr.rs persist_xattrs 143 upstream code, plus 3 lines of fix 28
 src/file/xattr.rs parse_xattrs 103 upstream code, unchanged
@@ -41,10 +41,10 @@ src/test_contracts.rs rsext4_extent_tree_lookup_and_run_rules_hold 266 upstream 
 src/test_contracts.rs rsext4_dirblock_checksum_edge_rules_hold 117 upstream code, unchanged
 src/test_contracts.rs rsext4_mounted_filesystem_file_dir_and_metadata_rules_hold 799 upstream code, unchanged but for the bound that fix 19 adds to every read_file call
 tests/extent_restart.rs build_large_legacy_fixture 129 upstream code, unchanged
-tests/extent_restart.rs assert_first_restart_commit 111 fix 2b, as upstream pull request 2829 adds it
+tests/extent_restart.rs assert_first_restart_commit 111 upstream code
 tests/file_operations.rs failed_legacy_truncate_bitmap_write_restores_mapping_and_accounting 118 upstream code, unchanged
 tests/filesystem_growth.rs growth_round_trip 195 upstream code, unchanged
-tests/filesystem_growth.rs interrupted_growth_round_trip 289 upstream code, unchanged but for its image copies, which go through copy_image, its directory name and the share of the cuts it takes
+tests/filesystem_growth.rs interrupted_growth_round_trip 298 upstream code, unchanged but for its image copies, which go through copy_image, its directory name and the share of the cuts it takes
 tests/integration_test.rs owned_mount_injects_clock_separately_from_block_io 132 upstream code, unchanged
 tests/linux_image_repro.rs linux_indexed_directory_lookup_uses_on_disk_htree_root 166 upstream code, unchanged but for the bound that fix 19 adds to every read_file call
 tests/linux_image_repro.rs failed_linear_to_htree_conversion_restores_linear_directory 175 upstream code, unchanged

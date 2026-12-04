@@ -23,5 +23,5 @@
 slow-timeout = { period = "60s", terminate-after = 2 }
 
 [[profile.default.overrides]]
-filter = 'binary(filesystem_growth) and test(/^growth_(with_(checksummed|legacy)_descriptors_recovers_interruptions|under_journal_pressure_recovers_interruptions_share_[1-4]_of_4)$/)'
+filter = 'binary(filesystem_growth) and test(/^growth_(with_(checksummed_descriptors(_and_orphan_file)?|legacy_descriptors)_recovers_interruptions|under_journal_pressure_recovers_interruptions_share_[1-4]_of_4)$/)'
 slow-timeout = { period = "60s", terminate-after = 5 }
