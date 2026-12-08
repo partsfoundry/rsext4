@@ -179,22 +179,47 @@ fn insert_must_start_before_the_end_of_the_file() {
     insert_range_inode(&mut dev, &mut fs, file, BLOCK, BLOCK).unwrap();
 }
 
-#[test]
-fn insert_may_grow_a_file_to_exactly_two_to_the_32_blocks() {
+/// A file of one block, empty of data, on a filesystem with or without
+/// `huge_file`.
+fn one_block_file(huge_files: bool) -> (Device, Ext4FileSystem, InodeNumber) {
     let (mut dev, mut fs) = mounted();
+    if huge_files {
+        fs.superblock.s_feature_ro_compat |=
+            crate::superblock::Ext4Superblock::EXT4_FEATURE_RO_COMPAT_HUGE_FILE;
+    }
     mkfile(&mut dev, &mut fs, "/f", None, None).unwrap();
     let file = number(&mut fs, &mut dev, "/f");
     truncate_inode(&mut dev, &mut fs, file, BLOCK).unwrap();
-    let one_block_short = u64::from(u32::MAX) * BLOCK;
+    (dev, fs, file)
+}
+
+/// Inserts `len` bytes at the start of the file, and asserts that one block
+/// more is refused as too large and leaves the size alone.
+fn insert_grows_to(dev: &mut Device, fs: &mut Ext4FileSystem, file: InodeNumber, len: u64) {
     assert_eq!(
-        insert_range_inode(&mut dev, &mut fs, file, 0, one_block_short + BLOCK)
+        insert_range_inode(dev, fs, file, 0, len + BLOCK)
             .expect_err("past the limit")
             .kind(),
         Ext4ErrorKind::FileTooLarge
     );
-    insert_range_inode(&mut dev, &mut fs, file, 0, one_block_short).unwrap();
-    let inode = fs.get_inode_by_num(&mut dev, file).unwrap();
-    assert_eq!(inode.size(), (1 << 32) * BLOCK);
+    assert_eq!(fs.get_inode_by_num(dev, file).unwrap().size(), BLOCK);
+    insert_range_inode(dev, fs, file, 0, len).unwrap();
+    assert_eq!(fs.get_inode_by_num(dev, file).unwrap().size(), BLOCK + len);
+}
+
+#[test]
+fn insert_may_grow_a_file_to_the_last_logical_block_an_extent_maps() {
+    let (mut dev, mut fs, file) = one_block_file(true);
+    // An extent ends at or below block 2^32 - 1, so a file holds at most
+    // 2^32 - 1 blocks.
+    insert_grows_to(&mut dev, &mut fs, file, (u64::from(u32::MAX) - 1) * BLOCK);
+}
+
+#[test]
+fn without_huge_files_insert_grows_a_file_only_as_far_as_i_blocks_counts() {
+    let (mut dev, mut fs, file) = one_block_file(false);
+    // 2^32 - 1 sectors of 512 bytes hold 2^29 - 1 blocks of 4 KiB.
+    insert_grows_to(&mut dev, &mut fs, file, ((1 << 29) - 2) * BLOCK);
 }
 
 #[test]
