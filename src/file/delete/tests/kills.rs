@@ -204,12 +204,51 @@ fn removal_refuses_a_block_whose_records_are_malformed() {
     );
 }
 
+// ---- block runs ----
+
+fn run(start: u64, len: u32) -> BlockRun {
+    BlockRun::new(AbsoluteBN::new(start), len).unwrap().unwrap()
+}
+
+#[test]
+fn runs_overlap_when_they_share_a_block() {
+    assert!(!runs_overlap(&[run(10, 5)], &[run(15, 1)]));
+    assert!(!runs_overlap(&[run(15, 1)], &[run(10, 5)]));
+    assert!(runs_overlap(&[run(10, 5)], &[run(14, 1)]));
+    assert!(runs_overlap(&[run(14, 1)], &[run(10, 5)]));
+    // A run is passed over only once no later run of the other list can
+    // reach it, even when runs within a list overlap.
+    assert!(runs_overlap(
+        &[run(1, 2), run(2, 100)],
+        &[run(5, 1), run(50, 1)]
+    ));
+    assert!(!runs_overlap(
+        &[run(1, 2), run(2, 10)],
+        &[run(0, 1), run(12, 1)]
+    ));
+    assert!(!runs_overlap(&[], &[run(0, 1)]));
+}
+
+#[test]
+fn a_run_is_empty_or_ends_at_a_block_number() {
+    assert_eq!(BlockRun::new(AbsoluteBN::new(7), 0).unwrap(), None);
+    assert_eq!(
+        BlockRun::new(AbsoluteBN::new(u64::MAX - 2), 3)
+            .unwrap_err()
+            .kind(),
+        Ext4ErrorKind::Overflow
+    );
+    let blocks: Vec<u64> = run(7, 3).blocks().map(AbsoluteBN::raw).collect();
+    assert_eq!(blocks, [7, 8, 9]);
+    assert_eq!(run(7, 3).last(), AbsoluteBN::new(9));
+}
+
 // ---- mounted tests ----
 
 mod mounted {
     use alloc::{vec, vec::Vec};
 
-    use super::{FILE, operation};
+    use super::{FILE, operation, run};
     use crate::{
         BLOCK_SIZE, DeviceCapabilities, DeviceGeometry, SectorId, create_symbol_link,
         dir::get_inode_with_num, mkdir, mkfile, mkfs, runtime::Clock,
@@ -740,15 +779,63 @@ mod mounted {
             let (number, mut inode) = lookup(&mut fs, &mut dev, path);
             let owned = inode_owned_blocks(&mut fs, &mut dev, number, &mut inode).unwrap();
             if path == "/link" {
-                assert_eq!(owned.revoke_records(), owned.metadata.len());
-                assert_eq!(owned.data.len(), 0);
+                assert_eq!(owned.revoke_records().unwrap(), blocks(&owned.metadata));
+                assert_eq!(blocks(&owned.data), 0);
                 continue;
             }
-            assert_eq!(owned.metadata.len(), metadata, "{path}");
-            assert_eq!(owned.data.len(), data, "{path}");
-            assert_eq!(owned.revoke_records(), metadata, "{path}");
+            assert_eq!(blocks(&owned.metadata), metadata, "{path}");
+            assert_eq!(blocks(&owned.data), data, "{path}");
+            assert_eq!(owned.revoke_records().unwrap(), metadata, "{path}");
             assert_eq!(owned.group_count(&fs).unwrap(), 1, "{path}");
         }
+    }
+
+    fn blocks(runs: &[BlockRun]) -> usize {
+        runs.iter().map(|run| run.len as usize).sum()
+    }
+
+    /// A reap holds one run per extent, so its memory does not grow with the
+    /// blocks a preallocation reserves.
+    #[test]
+    fn owned_blocks_of_a_preallocated_file_are_one_run_per_extent() {
+        let (mut dev, mut fs) = mounted();
+        mkfile(&mut dev, &mut fs, "/f", None, None).unwrap();
+        let (number, _) = lookup(&mut fs, &mut dev, "/f");
+        let len = 4096 * BLOCK_SIZE as u64;
+        crate::file::preallocate_inode(
+            &mut dev,
+            &mut fs,
+            number,
+            0,
+            len,
+            crate::PreallocationOptions::KEEP_SIZE,
+        )
+        .unwrap();
+        let (_, mut inode) = lookup(&mut fs, &mut dev, "/f");
+        let extents = ExtentTree::with_filesystem(&mut inode, &fs, number)
+            .all_extents(&mut dev)
+            .unwrap();
+        let owned = inode_owned_blocks(&mut fs, &mut dev, number, &mut inode).unwrap();
+        assert_eq!(blocks(&owned.data), 4096);
+        assert_eq!(owned.data.len(), extents.len());
+        assert!(owned.data.len() < 8, "{} runs", owned.data.len());
+    }
+
+    #[test]
+    fn a_run_counts_every_group_it_crosses() {
+        let (_device, fs) = mounted();
+        let per_group = u64::from(fs.superblock.s_blocks_per_group);
+        let first = u64::from(fs.superblock.s_first_data_block);
+        let owned = InodeOwnedBlocks {
+            data: vec![run(first + per_group - 1, 2)],
+            metadata: Vec::new(),
+        };
+        assert_eq!(owned.group_count(&fs).unwrap(), 2);
+        let owned = InodeOwnedBlocks {
+            data: vec![run(first, 1)],
+            metadata: vec![run(first + 1, 1)],
+        };
+        assert_eq!(owned.group_count(&fs).unwrap(), 1);
     }
 
     #[test]
