@@ -60,11 +60,6 @@ impl CommitLedger {
         }
     }
 
-    /// No detached commit is pending or running in the background.
-    pub(super) fn is_quiet(&self) -> bool {
-        self.pending.is_none() && self.background.is_none()
-    }
-
     pub(super) fn ensure_idle(&self) -> Ext4Result<()> {
         if self.pending.is_some() {
             Err(Ext4Error::busy().with_operation("jbd2:detached_commit_pending"))
@@ -641,10 +636,14 @@ impl<B: BlockIo> Jbd2Dev<B> {
         })
     }
 
-    /// Requests checkpoint while there is still room to seal a full transaction.
+    /// Requests checkpoint while there is still room to seal a full transaction,
+    /// or once the committed images held for checkpoint pass the mount's bound.
     pub fn checkpoint_needed(&self) -> Ext4Result<bool> {
         if !self.journal_use {
             return Ok(false);
+        }
+        if self.pending_checkpoint_bytes_exceeded() {
+            return Ok(true);
         }
         let maximum = self.journal_maximum_transaction_records()?;
         Ok(self.journal_available_log_records()? < maximum.saturating_mul(2))
@@ -756,6 +755,7 @@ impl<B: BlockIo> Jbd2Dev<B> {
 mod tests {
     use crate::Ext4ErrorKind;
 
+    mod checkpoint_bytes;
     mod kills;
 
     #[test]

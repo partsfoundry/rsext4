@@ -274,20 +274,28 @@ impl<B: BlockIo> Jbd2Dev<B> {
         })
     }
 
+    /// Whether the committed images held for checkpoint exceed the mount's
+    /// `pending_checkpoint_bytes_maximum`.
+    pub(super) fn pending_checkpoint_bytes_exceeded(&self) -> bool {
+        self.journal_use && self.pending_checkpoint_bytes() > self.pending_checkpoint_bytes_maximum
+    }
+
     /// Checkpoints every committed transaction once the images they hold pass
     /// the mount's `pending_checkpoint_bytes_maximum`. Called where a new
     /// transaction reserves its log space, the point that already checkpoints
     /// for log space. A detached commit in flight or a block edit not yet
     /// published defers it to the next transaction rather than refusing this
-    /// one.
+    /// one. In background mode the checkpoint belongs to the embedder, so the
+    /// transaction is refused with a journal-progress request, as a log-space
+    /// shortage is, and `checkpoint_needed` reports the checkpoint as due.
     fn checkpoint_past_pending_bytes_maximum(&mut self) -> Ext4Result<()> {
-        if !self.journal_use
-            || self.pending_checkpoint_bytes() <= self.pending_checkpoint_bytes_maximum
-            || !self.commits.is_quiet()
+        if !self.pending_checkpoint_bytes_exceeded()
+            || self.commits.ensure_idle().is_err()
             || self.inner.has_unpublished_edit()
         {
             return Ok(());
         }
+        self.commits.request_external_progress()?;
         self.checkpoint_all_pending_transactions().map(|_| ())
     }
 }

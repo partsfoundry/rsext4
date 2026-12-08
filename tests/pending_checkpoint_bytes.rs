@@ -4,7 +4,9 @@
 //! Each test formats a disk with a 64 MiB journal (mkfs.ext4), then loops
 //! create, write, sync, unlink, reap and sync, and counts the heap the mount
 //! holds after each step against `Ext4::set_pending_checkpoint_bytes_maximum`.
-//! This binary's allocator counts live bytes: allocated less freed.
+//! This binary's allocator counts live bytes: allocated less freed. One test
+//! runs the same loop with background writeback, answering each
+//! journal-progress request the way an embedder's writeback worker would.
 
 // Miri runs only the tests that reach unsafe code, and this file reaches none.
 #![cfg(not(miri))]
@@ -68,6 +70,12 @@ const CYCLES: usize = 1500;
 
 #[derive(Clone)]
 struct Disk(Rc<RefCell<Vec<u8>>>);
+
+impl ForkBlockIo for Disk {
+    fn fork_io(&self) -> Ext4Result<Self> {
+        Ok(self.clone())
+    }
+}
 
 impl BlockIo for Disk {
     fn geometry(&self) -> DeviceGeometry {
@@ -144,16 +152,83 @@ fn check(case: &str, disk: &Disk) {
     fs::remove_file(path).unwrap();
 }
 
+type Mount = Ext4<Disk, MountedServices<(), NoopObserver>>;
+
+/// Durability in the two journal modes: a synchronous sync, or with
+/// background writeback the detached commit an embedder runs outside its lock.
+#[derive(Clone, Copy, PartialEq)]
+enum Writeback {
+    Synchronous,
+    Background,
+}
+
+/// Answers a journal-progress request as an embedder's writeback worker does:
+/// seal and publish the running transaction, and, when a checkpoint is due,
+/// close admission while sealing it, then prepare and publish the checkpoint.
+fn answer_progress(filesystem: &mut Mount, requests: &mut usize) {
+    *requests += 1;
+    if filesystem.writeback_checkpoint_needed().unwrap() {
+        let mut progress = filesystem
+            .prepare_writeback_progress_for_checkpoint()
+            .unwrap()
+            .execute();
+        filesystem.finish_sync(&mut progress).unwrap();
+        let mut checkpoint = filesystem.prepare_writeback_checkpoint().unwrap().execute();
+        filesystem.finish_sync(&mut checkpoint).unwrap();
+    } else {
+        let mut progress = filesystem.prepare_writeback_progress().unwrap().execute();
+        filesystem.finish_sync(&mut progress).unwrap();
+    }
+}
+
+/// Runs `operation`, answering journal-progress requests until it succeeds.
+fn with_progress<T>(
+    filesystem: &mut Mount,
+    requests: &mut usize,
+    mut operation: impl FnMut(&mut Mount) -> Ext4Result<T>,
+) -> T {
+    loop {
+        match operation(filesystem) {
+            Ok(value) => return value,
+            Err(error) if error.requires_journal_progress() => {
+                answer_progress(filesystem, requests)
+            }
+            Err(error) => panic!("{error:?}"),
+        }
+    }
+}
+
+fn make_durable(filesystem: &mut Mount, writeback: Writeback, requests: &mut usize) {
+    match writeback {
+        Writeback::Synchronous => filesystem.sync().unwrap(),
+        Writeback::Background => {
+            let mut receipt =
+                with_progress(filesystem, requests, |filesystem| filesystem.prepare_sync())
+                    .execute();
+            filesystem.finish_sync(&mut receipt).unwrap();
+        }
+    }
+}
+
 /// The most bytes the mount held above what it held once mounted, over
 /// [`CYCLES`] cycles, under `bound` or else the default one.
 fn peak_held_bytes(case: &str, bound: Option<usize>) -> usize {
+    peak_held_bytes_with(case, bound, Writeback::Synchronous).0
+}
+
+/// [`peak_held_bytes`] in either writeback mode, with the number of
+/// journal-progress requests the mount made.
+fn peak_held_bytes_with(case: &str, bound: Option<usize>, writeback: Writeback) -> (usize, usize) {
     let disk = disk_with_a_large_journal(case);
-    let mut filesystem = Ext4::mount(
+    let mut filesystem: Mount = Ext4::mount(
         disk.clone(),
         MountServices::new(TestClock, (), NoopObserver),
         MountOptions::read_write(),
     )
     .unwrap();
+    if writeback == Writeback::Background {
+        filesystem.enable_background_writeback().unwrap();
+    }
     if let Some(bound) = bound {
         filesystem.set_pending_checkpoint_bytes_maximum(bound);
     }
@@ -165,29 +240,42 @@ fn peak_held_bytes(case: &str, bound: Option<usize>) -> usize {
     let name = FileName::new(b"cycle").unwrap();
     let mounted = LIVE_BYTES.load(Ordering::Relaxed);
     let mut peak = 0;
-    let mut note = || peak = peak.max(LIVE_BYTES.load(Ordering::Relaxed).saturating_sub(mounted));
+    let mut requests = 0;
+    let note = |peak: &mut usize| {
+        *peak = (*peak).max(LIVE_BYTES.load(Ordering::Relaxed).saturating_sub(mounted));
+    };
     for _ in 0..CYCLES {
-        let number = filesystem
-            .create_regular_file(
+        let root = filesystem.root_inode();
+        let number = with_progress(&mut filesystem, &mut requests, |filesystem| {
+            filesystem.create_regular_file(
                 MutationContext::new(0, 0, 0, 0),
-                filesystem.root_inode(),
+                root,
                 name,
                 FilePermissions::new(0o600).unwrap(),
             )
-            .unwrap()
-            .number;
-        filesystem.write_inode(number, 0, &data).unwrap();
-        filesystem.sync().unwrap();
-        note();
-        let outcome = filesystem.unlink(filesystem.root_inode(), name).unwrap();
+        })
+        .number;
+        with_progress(&mut filesystem, &mut requests, |filesystem| {
+            filesystem.write_inode(number, 0, &data)
+        });
+        make_durable(&mut filesystem, writeback, &mut requests);
+        note(&mut peak);
+        let outcome = with_progress(&mut filesystem, &mut requests, |filesystem| {
+            filesystem.unlink(root, name)
+        });
         assert!(outcome.requires_reap());
-        filesystem.reap_unlinked_inode(number).unwrap();
-        filesystem.sync().unwrap();
-        note();
+        with_progress(&mut filesystem, &mut requests, |filesystem| {
+            filesystem.reap_unlinked_inode(number)
+        });
+        make_durable(&mut filesystem, writeback, &mut requests);
+        note(&mut peak);
+    }
+    if writeback == Writeback::Background {
+        filesystem.disable_background_writeback().unwrap();
     }
     filesystem.unmount().unwrap();
     check(case, &disk);
-    peak
+    (peak, requests)
 }
 
 #[test]
@@ -230,4 +318,27 @@ fn without_a_bound_the_same_cycles_hold_more() {
         peak > bounded,
         "held only {peak} bytes with no bound, not past {bounded}"
     );
+}
+
+/// With background writeback the mount cannot checkpoint by itself. Past the
+/// bound it requests journal progress, and an embedder that answers keeps the
+/// held images under the same bound and slack, about once per bound's worth
+/// of committed images.
+#[test]
+fn background_writeback_holds_the_bound_when_the_embedder_answers() {
+    let _one = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let bound = 256 << 10;
+    let (peak, requests) = peak_held_bytes_with("background", Some(bound), Writeback::Background);
+    assert!(
+        peak <= bound + SLACK_BYTES,
+        "held {peak} bytes, past {bound} and {SLACK_BYTES} of slack"
+    );
+    assert!(requests > 0, "the bound never asked for progress");
+}
+
+#[test]
+fn the_default_bound_is_four_mebibytes() {
+    assert_eq!(DEFAULT_PENDING_CHECKPOINT_BYTES_MAXIMUM, 4_194_304);
 }

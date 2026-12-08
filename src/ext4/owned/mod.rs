@@ -258,6 +258,15 @@ where
     /// written home more times than with a larger bound. `usize::MAX`
     /// checkpoints only for log space, at a flush and at unmount. The bound
     /// lasts for this mount, across a remount.
+    ///
+    /// With background writeback enabled, the embedder owns the checkpoint.
+    /// Past the bound, the next transaction is refused with an error for which
+    /// [`Ext4Error::requires_journal_progress`](crate::Ext4Error::requires_journal_progress)
+    /// is true, and `writeback_checkpoint_needed` reports true, exactly as when
+    /// the log runs short of space. The embedder answers by sealing progress for
+    /// checkpoint, publishing it, then preparing and publishing the checkpoint.
+    /// It sees that request about once per `bytes` of committed block images, so
+    /// raising the bound trades memory for fewer requests.
     pub fn set_pending_checkpoint_bytes_maximum(&mut self, bytes: usize) {
         self.device.set_pending_checkpoint_bytes_maximum(bytes);
     }
