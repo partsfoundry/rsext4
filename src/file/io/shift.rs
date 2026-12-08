@@ -69,8 +69,12 @@ pub fn insert_range_inode<B: BlockIo>(
         .size()
         .checked_add(len)
         .ok_or_else(Ext4Error::file_too_large)?;
-    if new_size.div_ceil(block_bytes) > u64::from(u32::MAX) + 1 {
-        return Err(Ext4Error::file_too_large());
+    // As for a write: the file may extend no further than its last extent
+    // can map and its `i_blocks` field can count.
+    if new_size > maximum_inode_bytes(fs, true)? {
+        return Err(
+            Ext4Error::file_too_large().with_operation("fallocate:insert_maximum_file_size")
+        );
     }
 
     rebuild_shifted_extent_mapping(
