@@ -158,3 +158,22 @@ fn the_block_map_refuses_more_blocks_than_the_device_holds() {
         })
     );
 }
+
+#[test]
+fn the_block_map_accepts_as_many_blocks_as_the_device_holds() {
+    let (mut fs, mut journal) = mounted();
+    let inode_num = InodeNumber::new(fs.root_inode.raw() + 1).unwrap();
+    let first_free = fs.alloc_block(&mut journal).expect("block").raw();
+    // Four runs of 2048 blocks claim exactly the 8192 blocks of the device.
+    let mut inode = inode_claiming_more_than_its_size(first_free, 2048);
+    inode.i_mode = Ext4Inode::S_IFREG;
+    inode.set_size(1 << 40);
+    let blocks = resolve_inode_blocks_with_reader(
+        BlockMapContext::from_filesystem(&fs),
+        &mut journal,
+        inode_num,
+        &mut inode,
+    )
+    .expect("a map as large as the device is not refused");
+    assert_eq!(blocks.len(), BLOCKS);
+}
