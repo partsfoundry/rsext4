@@ -254,6 +254,10 @@ impl<B: BlockIo> Jbd2Dev<B> {
         self.checkpoint_past_pending_bytes_maximum()
     }
 
+    pub(crate) fn pending_checkpoint_bytes_maximum(&self) -> usize {
+        self.pending_checkpoint_bytes_maximum
+    }
+
     pub(crate) fn set_pending_checkpoint_bytes_maximum(&mut self, bytes: usize) {
         self.pending_checkpoint_bytes_maximum = bytes;
     }
@@ -271,7 +275,7 @@ impl<B: BlockIo> Jbd2Dev<B> {
     }
 
     /// Checkpoints every committed transaction once the images they hold pass
-    /// `MountOptions::pending_checkpoint_bytes_maximum`. Called where a new
+    /// the mount's `pending_checkpoint_bytes_maximum`. Called where a new
     /// transaction reserves its log space, the point that already checkpoints
     /// for log space. A detached commit in flight or a block edit not yet
     /// published defers it to the next transaction rather than refusing this

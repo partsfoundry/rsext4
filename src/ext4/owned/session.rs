@@ -45,7 +45,8 @@ where
             if Ext4FileSystem::device_has_error_state(device)? {
                 Ok(MountOptions {
                     readonly: true,
-                    ..MountOptions::read_write()
+                    replay_journal: true,
+                    block_validity: true,
                 })
             } else {
                 Ok(MountOptions::read_write())

@@ -225,8 +225,6 @@ where
             }
             return Err(error_after_cleanup(error, rollback));
         }
-        self.device
-            .set_pending_checkpoint_bytes_maximum(options.pending_checkpoint_bytes_maximum);
         self.options = options;
         Ok(())
     }
@@ -237,6 +235,31 @@ where
 
     pub fn statfs(&self) -> FileSystemStats {
         self.filesystem.statfs()
+    }
+
+    /// The most bytes of committed block images this mount holds in memory
+    /// while they wait for their checkpoint.
+    pub fn pending_checkpoint_bytes_maximum(&self) -> usize {
+        self.device.pending_checkpoint_bytes_maximum()
+    }
+
+    /// Bounds the committed block images this mount holds in memory while
+    /// they wait for their checkpoint, which starts at
+    /// [`DEFAULT_PENDING_CHECKPOINT_BYTES_MAXIMUM`](crate::DEFAULT_PENDING_CHECKPOINT_BYTES_MAXIMUM).
+    ///
+    /// When a transaction starts and the copies held exceed `bytes`, with no
+    /// commit in flight and no edit unpublished, every committed transaction
+    /// is checkpointed first. The memory held is then at most `bytes` plus the
+    /// copies of the transactions committed since that check.
+    ///
+    /// A smaller bound holds less memory and checkpoints more often: each
+    /// checkpoint writes the blocks home, flushes the device and rewrites the
+    /// journal superblock, so a block changed in several transactions is
+    /// written home more times than with a larger bound. `usize::MAX`
+    /// checkpoints only for log space, at a flush and at unmount. The bound
+    /// lasts for this mount, across a remount.
+    pub fn set_pending_checkpoint_bytes_maximum(&mut self, bytes: usize) {
+        self.device.set_pending_checkpoint_bytes_maximum(bytes);
     }
 
     pub fn sync(&mut self) -> Ext4Result<()> {

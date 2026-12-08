@@ -3,7 +3,7 @@
 //!
 //! Each test formats a disk with a 64 MiB journal (mkfs.ext4), then loops
 //! create, write, sync, unlink, reap and sync, and counts the heap the mount
-//! holds after each step against `MountOptions::pending_checkpoint_bytes_maximum`.
+//! holds after each step against `Ext4::set_pending_checkpoint_bytes_maximum`.
 //! This binary's allocator counts live bytes: allocated less freed.
 
 // Miri runs only the tests that reach unsafe code, and this file reaches none.
@@ -145,15 +145,22 @@ fn check(case: &str, disk: &Disk) {
 }
 
 /// The most bytes the mount held above what it held once mounted, over
-/// [`CYCLES`] cycles under `options`.
-fn peak_held_bytes(case: &str, options: MountOptions) -> usize {
+/// [`CYCLES`] cycles, under `bound` or else the default one.
+fn peak_held_bytes(case: &str, bound: Option<usize>) -> usize {
     let disk = disk_with_a_large_journal(case);
     let mut filesystem = Ext4::mount(
         disk.clone(),
         MountServices::new(TestClock, (), NoopObserver),
-        options,
+        MountOptions::read_write(),
     )
     .unwrap();
+    if let Some(bound) = bound {
+        filesystem.set_pending_checkpoint_bytes_maximum(bound);
+    }
+    assert_eq!(
+        filesystem.pending_checkpoint_bytes_maximum(),
+        bound.unwrap_or(DEFAULT_PENDING_CHECKPOINT_BYTES_MAXIMUM)
+    );
     let data = vec![0x5a; 4096];
     let name = FileName::new(b"cycle").unwrap();
     let mounted = LIVE_BYTES.load(Ordering::Relaxed);
@@ -188,8 +195,8 @@ fn the_default_bound_holds_on_a_large_journal() {
     let _one = ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
-    let bound = MountOptions::DEFAULT_PENDING_CHECKPOINT_BYTES_MAXIMUM;
-    let peak = peak_held_bytes("default", MountOptions::read_write());
+    let bound = DEFAULT_PENDING_CHECKPOINT_BYTES_MAXIMUM;
+    let peak = peak_held_bytes("default", None);
     assert!(
         peak <= bound + SLACK_BYTES,
         "held {peak} bytes, past {bound} and {SLACK_BYTES} of slack"
@@ -202,10 +209,7 @@ fn a_smaller_bound_holds_less() {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     let bound = 256 << 10;
-    let peak = peak_held_bytes(
-        "small",
-        MountOptions::read_write().with_pending_checkpoint_bytes_maximum(bound),
-    );
+    let peak = peak_held_bytes("small", Some(bound));
     assert!(
         peak <= bound + SLACK_BYTES,
         "held {peak} bytes, past {bound} and {SLACK_BYTES} of slack"
@@ -220,11 +224,8 @@ fn without_a_bound_the_same_cycles_hold_more() {
     let _one = ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
-    let peak = peak_held_bytes(
-        "unbounded",
-        MountOptions::read_write().with_pending_checkpoint_bytes_maximum(usize::MAX),
-    );
-    let bounded = MountOptions::DEFAULT_PENDING_CHECKPOINT_BYTES_MAXIMUM + SLACK_BYTES;
+    let peak = peak_held_bytes("unbounded", Some(usize::MAX));
+    let bounded = DEFAULT_PENDING_CHECKPOINT_BYTES_MAXIMUM + SLACK_BYTES;
     assert!(
         peak > bounded,
         "held only {peak} bytes with no bound, not past {bounded}"

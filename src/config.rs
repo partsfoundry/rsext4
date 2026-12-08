@@ -108,3 +108,15 @@ pub const EXT4_MAJOR_VERSION: u32 = 1;
 
 /// Filesystem minor revision advertised by mkfs.
 pub const EXT4_MINOR_VERSION: u16 = 0;
+
+/// The default bound on the committed block images a mount holds in memory
+/// while they wait for their checkpoint (their writes to their home
+/// locations): 4 MiB, a thousand 4 KiB blocks.
+///
+/// A committed transaction keeps a copy of every block it logged until the
+/// checkpoint writes the block home. Without a bound the checkpoint waits until
+/// the journal runs short of log space, so the copies held can reach the size
+/// of the journal, which a disk formatted elsewhere may make 64 MiB or more.
+/// Every mount starts with this bound; `Ext4::set_pending_checkpoint_bytes_maximum`
+/// changes it.
+pub const DEFAULT_PENDING_CHECKPOINT_BYTES_MAXIMUM: usize = 4 * 1024 * 1024;
