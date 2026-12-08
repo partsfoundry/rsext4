@@ -184,3 +184,34 @@ fn a_failing_source_writes_nothing() {
     assert_eq!(error.kind(), Ext4ErrorKind::UnsupportedCapability);
     assert_eq!(writes.get(), 0);
 }
+
+/// A source of one repeated byte.
+struct Repeating(u8);
+
+impl EntropySource for Repeating {
+    fn fill_bytes(&mut self, output: &mut [u8]) -> Ext4Result<()> {
+        output.fill(self.0);
+        Ok(())
+    }
+}
+
+/// All ones and all zeros drawn still give version nibble exactly 4 and variant bits exactly 10,
+/// in the UUID and in the hash seed: the marking clears what it replaces.
+#[test]
+fn the_version_and_variant_bits_are_exact_whatever_is_drawn() {
+    for byte in [0x00, 0xFF] {
+        let device = format_with_entropy(
+            Memory::new(),
+            Seconds(Cell::new(1_700_000_000)),
+            &mut Repeating(byte),
+            MkfsOptions::default(),
+        )
+        .expect("format with entropy");
+        for identity in [uuid(&device), hash_seed(&device)] {
+            assert_eq!(identity[6] >> 4, 4, "version nibble from {byte:#04x}");
+            assert_eq!(identity[8] >> 6, 0b10, "variant bits from {byte:#04x}");
+            assert_eq!(identity[6] & 0x0f, byte & 0x0f);
+            assert_eq!(identity[8] & 0x3f, byte & 0x3f);
+        }
+    }
+}
