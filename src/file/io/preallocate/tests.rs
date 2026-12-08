@@ -1,5 +1,6 @@
 //! Tests that pin what preallocation reserves: the last logical block an
-//! extent can map, the longest run it asks for at once, a run that the free
+//! extent can map, the last one `i_blocks` can count without `huge_file`, the
+//! longest run it asks for at once, a run that the free
 //! space cuts short, the size it publishes, and an inode it leaves alone when
 //! nothing is reserved.
 
@@ -18,6 +19,9 @@ use crate::{
 const BLOCK: u64 = BLOCK_SIZE as u64;
 /// The highest logical block an extent can map.
 const LAST_LOGICAL: u64 = u32::MAX as u64 - 1;
+/// The highest logical block `i_blocks` counts without `huge_file`: 2^32 - 1
+/// sectors of 512 bytes hold 2^29 - 1 blocks of 4 KiB.
+const LAST_LOGICAL_WITHOUT_HUGE_FILES: u64 = (1 << 29) - 2;
 const RUN: u64 = Ext4Extent::EXT_UNINIT_MAX_LEN as u64;
 
 /// A device that stores only the blocks written to it and reads zeros
@@ -114,6 +118,13 @@ fn small() -> (Device, Ext4FileSystem, InodeNumber) {
     mounted(16 * 1024)
 }
 
+/// As `small`, with `huge_file` set, so `i_blocks` no longer limits the size.
+fn small_with_huge_files() -> (Device, Ext4FileSystem, InodeNumber) {
+    let (dev, mut fs, file) = small();
+    fs.superblock.s_feature_ro_compat |= Ext4Superblock::EXT4_FEATURE_RO_COMPAT_HUGE_FILE;
+    (dev, fs, file)
+}
+
 /// Every extent of the file as (logical start, physical start, length).
 fn extents(dev: &mut Device, fs: &mut Ext4FileSystem, file: InodeNumber) -> Vec<(u64, u64, u64)> {
     let mut inode = fs.get_inode_by_num(dev, file).unwrap();
@@ -154,7 +165,7 @@ fn reserve(
 
 #[test]
 fn the_last_logical_block_an_extent_maps_can_be_reserved() {
-    let (mut dev, mut fs, file) = small();
+    let (mut dev, mut fs, file) = small_with_huge_files();
     reserve(&mut dev, &mut fs, file, LAST_LOGICAL, 1).expect("the block fits one extent");
     let mapped = extents(&mut dev, &mut fs, file);
     assert_eq!(mapped.len(), 1);
@@ -165,13 +176,36 @@ fn the_last_logical_block_an_extent_maps_can_be_reserved() {
 #[test]
 fn a_range_past_the_last_logical_block_reserves_nothing() {
     for blocks in [2, 3] {
-        let (mut dev, mut fs, file) = small();
+        let (mut dev, mut fs, file) = small_with_huge_files();
         let free = fs.superblock.free_blocks_count();
         let error = reserve(&mut dev, &mut fs, file, LAST_LOGICAL, blocks)
             .expect_err("no extent maps block 2^32 - 1");
         assert_eq!(error.kind(), Ext4ErrorKind::FileTooLarge);
         assert_eq!(extents(&mut dev, &mut fs, file), []);
         assert_eq!(fs.superblock.free_blocks_count(), free);
+    }
+}
+
+#[test]
+fn without_huge_files_a_reservation_ends_where_i_blocks_stops_counting() {
+    for options in [
+        PreallocationOptions::EXTEND_SIZE,
+        PreallocationOptions::KEEP_SIZE,
+    ] {
+        let (mut dev, mut fs, file) = small();
+        let free = fs.superblock.free_blocks_count();
+        let first = LAST_LOGICAL_WITHOUT_HUGE_FILES * BLOCK;
+        let error = preallocate_inode(&mut dev, &mut fs, file, first, BLOCK + 1, options)
+            .expect_err("the range ends past the limit");
+        assert_eq!(error.kind(), Ext4ErrorKind::FileTooLarge);
+        assert_eq!(extents(&mut dev, &mut fs, file), []);
+        assert_eq!(fs.superblock.free_blocks_count(), free);
+        preallocate_inode(&mut dev, &mut fs, file, first, BLOCK, options).expect("reserve");
+        let mapped = extents(&mut dev, &mut fs, file);
+        assert_eq!(
+            (mapped[0].0, mapped[0].2),
+            (LAST_LOGICAL_WITHOUT_HUGE_FILES, 1)
+        );
     }
 }
 

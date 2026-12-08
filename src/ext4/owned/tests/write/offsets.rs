@@ -1,5 +1,5 @@
-//! Detached writes that start inside an extent or grow the size of a file
-//! within blocks it already maps.
+//! Detached writes that start inside an extent, grow the size of a file
+//! within blocks it already maps, or would grow it past what `i_blocks` counts.
 
 use super::*;
 
@@ -50,4 +50,23 @@ fn a_detached_write_that_grows_a_file_past_four_gibibytes_keeps_the_high_half_of
         .execute();
     mount.finish_inode_write(&mut completed).unwrap();
     assert_eq!(mount.inode(number).unwrap().size, start + 104);
+}
+
+#[test]
+fn without_huge_files_a_detached_write_ends_where_i_blocks_stops_counting() {
+    // 2^32 - 1 sectors of 512 bytes hold 2^29 - 1 blocks of 4 KiB.
+    let last = ((1 << 29) - 1) * BLOCK as u64 - 1;
+    let (mut mount, number) = shared_file();
+    let error = mount
+        .prepare_inode_write(number, last, b"xy")
+        .expect_err("past the limit");
+    assert_eq!(error.kind(), Ext4ErrorKind::FileTooLarge);
+    assert_eq!(mount.inode(number).unwrap().size, 0);
+    let mut completed = mount
+        .prepare_inode_write(number, last, b"x")
+        .unwrap()
+        .unwrap()
+        .execute();
+    mount.finish_inode_write(&mut completed).unwrap();
+    assert_eq!(mount.inode(number).unwrap().size, last + 1);
 }

@@ -206,6 +206,11 @@ fn truncate_inode_mapping<B: BlockIo>(
     }
 
     if truncate_size > old_size {
+        // Only growth is refused, so a file already past the limit can
+        // still shrink.
+        if truncate_size > maximum_inode_bytes(fs, inode.uses_extents())? {
+            return Err(Ext4Error::file_too_large().with_operation("truncate:maximum_file_size"));
+        }
         if !inode.uses_extents() {
             crate::indirect::validate_legacy_block_count(fs.block_size(), new_blocks)?;
         }

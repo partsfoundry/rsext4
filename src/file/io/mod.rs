@@ -1,5 +1,6 @@
 //! Inode mappings: allocation, range changes, resize recovery and reads.
 
+use super::extent_map::maximum_inode_bytes;
 use super::*;
 use crate::blockdev::TransactionCredits;
 
