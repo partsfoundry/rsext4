@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::EntropySource;
 
 /// Derived filesystem geometry used only during mkfs planning.
 pub struct FsLayoutInfo {
@@ -283,6 +284,73 @@ pub fn mkfs_with_options<B: BlockIo>(
     block_dev: &mut Jbd2Dev<B>,
     options: MkfsOptions,
 ) -> Ext4Result<()> {
+    mkfs_with_identity(block_dev, options, Identity::fixed())
+}
+
+/// Creates a fresh ext4 filesystem whose UUID and directory hash seed are
+/// drawn from `entropy`, as `mke2fs` draws them, so that two filesystems made
+/// this way do not share an identity.
+///
+/// Both values are version 4 random UUIDs (RFC 9562, section 5.4). They are
+/// drawn before anything is written, so a source that fails leaves the device
+/// untouched. [`mkfs_with_options`] keeps its fixed identity.
+///
+/// # Errors
+///
+/// Returns the source's error when it cannot supply the bytes, and otherwise
+/// every error [`mkfs_with_options`] returns.
+pub fn mkfs_with_entropy<B: BlockIo, E: EntropySource>(
+    block_dev: &mut Jbd2Dev<B>,
+    options: MkfsOptions,
+    entropy: &mut E,
+) -> Ext4Result<()> {
+    let identity = Identity::drawn(entropy)?;
+    mkfs_with_identity(block_dev, options, identity)
+}
+
+/// The UUID and directory hash seed a new superblock carries.
+#[derive(Clone, Copy)]
+struct Identity {
+    uuid: [u8; 16],
+    hash_seed: [u32; 4],
+}
+
+impl Identity {
+    /// The crate's stable identity, used when no entropy source is given.
+    fn fixed() -> Self {
+        Self {
+            uuid: generate_uuid_8(),
+            hash_seed: generate_uuid().0,
+        }
+    }
+
+    /// Two version 4 random UUIDs from `entropy`.
+    fn drawn<E: EntropySource>(entropy: &mut E) -> Ext4Result<Self> {
+        let mut uuid = [0u8; 16];
+        let mut seed = [0u8; 16];
+        entropy.fill_bytes(&mut uuid)?;
+        entropy.fill_bytes(&mut seed)?;
+        mark_random_uuid(&mut uuid);
+        mark_random_uuid(&mut seed);
+        let word = |i: usize| u32::from_le_bytes([seed[i], seed[i + 1], seed[i + 2], seed[i + 3]]);
+        Ok(Self {
+            uuid,
+            hash_seed: [word(0), word(4), word(8), word(12)],
+        })
+    }
+}
+
+/// Sets the version (4) and variant (RFC) bits of a random UUID.
+fn mark_random_uuid(bytes: &mut [u8; 16]) {
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+}
+
+fn mkfs_with_identity<B: BlockIo>(
+    block_dev: &mut Jbd2Dev<B>,
+    options: MkfsOptions,
+    identity: Identity,
+) -> Ext4Result<()> {
     validate_mkfs_geometry(options.inode_size, options.block_size)?;
 
     let previous_block_size = block_dev.block_size() as usize;
@@ -307,7 +375,7 @@ pub fn mkfs_with_options<B: BlockIo>(
 
         // Write the primary superblock and any sparse backups first so every later
         // descriptor/bitmap write can assume a valid superblock image exists.
-        let superblock = build_superblock(total_blocks, &layout);
+        let superblock = build_superblock_with(total_blocks, &layout, identity);
         write_superblock(block_dev, &superblock)?;
 
         write_superblock_redundant_backup(block_dev, &superblock, total_groups, &layout)?;
@@ -363,8 +431,18 @@ pub fn mkfs_with_options<B: BlockIo>(
     }
 }
 
-/// Builds the in-memory superblock used by mkfs.
+/// Builds the in-memory superblock used by mkfs, with the fixed identity.
+#[cfg(test)]
 fn build_superblock(total_blocks: u64, layout: &FsLayoutInfo) -> Ext4Superblock {
+    build_superblock_with(total_blocks, layout, Identity::fixed())
+}
+
+/// Builds the in-memory superblock used by mkfs, carrying `identity`.
+fn build_superblock_with(
+    total_blocks: u64,
+    layout: &FsLayoutInfo,
+    identity: Identity,
+) -> Ext4Superblock {
     let mut sb = Ext4Superblock {
         s_magic: EXT4_SUPER_MAGIC,
         s_blocks_count_lo: (total_blocks & 0xFFFFFFFF) as u32,
@@ -388,11 +466,8 @@ fn build_superblock(total_blocks: u64, layout: &FsLayoutInfo) -> Ext4Superblock 
 
     // Seed the directory hash machinery and UUID fields up front so every
     // later checksum uses the final superblock identity.
-    let uuid = generate_uuid();
-    sb.s_hash_seed = uuid.0;
-
-    let filesys_uuid = generate_uuid_8();
-    sb.s_uuid = filesys_uuid;
+    sb.s_hash_seed = identity.hash_seed;
+    sb.s_uuid = identity.uuid;
 
     // Reserved blocks remain part of the filesystem's free-block count; the
     // reserved count only limits which callers may consume them. Derive the

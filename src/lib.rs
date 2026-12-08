@@ -45,7 +45,8 @@ pub use ext4::{
     InodeReadCache, InodeReadPreparation, LiveInodeRead, MkfsOptions, MountOptions,
     MutationContext, PreparedDirectoryLookup, PreparedInodeRead, PreparedInodeTableRead,
     PreparedInodeWrite, PreparedLiveInodeRead, PreparedUnmount, SpecialInodeKind, UnmountReceipt,
-    ValidatedInodeRead, format, mkfs, mkfs_with_options, umount,
+    ValidatedInodeRead, format, format_with_entropy, mkfs, mkfs_with_entropy, mkfs_with_options,
+    umount,
 };
 pub use file::{
     FileExtent, FileExtentMap, FileExtentState, FileExtentTarget, InodeResize,
