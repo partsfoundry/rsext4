@@ -60,6 +60,11 @@ impl CommitLedger {
         }
     }
 
+    /// No detached commit is pending or running in the background.
+    pub(super) fn is_quiet(&self) -> bool {
+        self.pending.is_none() && self.background.is_none()
+    }
+
     pub(super) fn ensure_idle(&self) -> Ext4Result<()> {
         if self.pending.is_some() {
             Err(Ext4Error::busy().with_operation("jbd2:detached_commit_pending"))

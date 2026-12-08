@@ -7,14 +7,41 @@ pub struct MountOptions {
     pub readonly: bool,
     pub replay_journal: bool,
     pub block_validity: bool,
+    /// The most bytes of committed block images the journal holds in memory
+    /// while they wait for their checkpoint (their writes to their home
+    /// locations).
+    ///
+    /// A committed transaction keeps a copy of every block it logged until the
+    /// checkpoint writes the block home. Without a bound, the checkpoint waits
+    /// until the journal runs short of log space, so the copies held can reach
+    /// the size of the journal, which a disk formatted elsewhere may make
+    /// 64 MiB or more. With this bound, when a new transaction starts and the
+    /// copies held exceed it, every committed transaction is checkpointed
+    /// first. The memory held is then at most this bound plus the copies of
+    /// the transactions committed since that check.
+    ///
+    /// A smaller bound holds less memory and checkpoints more often: each
+    /// checkpoint writes the blocks home, flushes the device and rewrites the
+    /// journal superblock, so a block changed in several transactions is
+    /// written home more times than it would be with a larger bound.
+    ///
+    /// [`Self::DEFAULT_PENDING_CHECKPOINT_BYTES_MAXIMUM`] is the default.
+    /// `usize::MAX` restores checkpointing only for log space.
+    pub pending_checkpoint_bytes_maximum: usize,
 }
 
 impl MountOptions {
+    /// The default [`Self::pending_checkpoint_bytes_maximum`]: 4 MiB, a
+    /// thousand 4 KiB blocks, so a mount holds a bounded amount of memory
+    /// whatever the size of the disk's journal.
+    pub const DEFAULT_PENDING_CHECKPOINT_BYTES_MAXIMUM: usize = 4 * 1024 * 1024;
+
     pub const fn read_write() -> Self {
         Self {
             readonly: false,
             replay_journal: true,
             block_validity: true,
+            pending_checkpoint_bytes_maximum: Self::DEFAULT_PENDING_CHECKPOINT_BYTES_MAXIMUM,
         }
     }
 
@@ -23,7 +50,14 @@ impl MountOptions {
             readonly: true,
             replay_journal: false,
             block_validity: true,
+            pending_checkpoint_bytes_maximum: Self::DEFAULT_PENDING_CHECKPOINT_BYTES_MAXIMUM,
         }
+    }
+
+    /// Sets [`Self::pending_checkpoint_bytes_maximum`].
+    pub const fn with_pending_checkpoint_bytes_maximum(mut self, bytes: usize) -> Self {
+        self.pending_checkpoint_bytes_maximum = bytes;
+        self
     }
 
     pub const fn with_block_validity(mut self, enabled: bool) -> Self {
@@ -506,6 +540,7 @@ impl Ext4FileSystem {
         use crate::runtime::{Event, MountEvent};
 
         observer.event(Event::Mount(MountEvent::Started));
+        block_dev.set_pending_checkpoint_bytes_maximum(options.pending_checkpoint_bytes_maximum);
         match Self::mount_inner(
             block_dev,
             options,

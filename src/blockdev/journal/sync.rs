@@ -250,6 +250,40 @@ impl<B: BlockIo> Jbd2Dev<B> {
 
     pub(super) fn reserve_maximum_transaction_log_space(&mut self) -> Ext4Result<()> {
         let required_records = self.journal_maximum_transaction_records()?;
-        self.checkpoint_until_log_records(required_records)
+        self.checkpoint_until_log_records(required_records)?;
+        self.checkpoint_past_pending_bytes_maximum()
+    }
+
+    pub(crate) fn set_pending_checkpoint_bytes_maximum(&mut self, bytes: usize) {
+        self.pending_checkpoint_bytes_maximum = bytes;
+    }
+
+    /// Bytes of committed block images held until their checkpoint.
+    pub(crate) fn pending_checkpoint_bytes(&self) -> usize {
+        self.system.as_ref().map_or(0, |system| {
+            system
+                .checkpoint_transactions
+                .iter()
+                .flat_map(|transaction| transaction.updates.iter())
+                .map(|update| update.1.len())
+                .fold(0, usize::saturating_add)
+        })
+    }
+
+    /// Checkpoints every committed transaction once the images they hold pass
+    /// `MountOptions::pending_checkpoint_bytes_maximum`. Called where a new
+    /// transaction reserves its log space, the point that already checkpoints
+    /// for log space. A detached commit in flight or a block edit not yet
+    /// published defers it to the next transaction rather than refusing this
+    /// one.
+    fn checkpoint_past_pending_bytes_maximum(&mut self) -> Ext4Result<()> {
+        if !self.journal_use
+            || self.pending_checkpoint_bytes() <= self.pending_checkpoint_bytes_maximum
+            || !self.commits.is_quiet()
+            || self.inner.has_unpublished_edit()
+        {
+            return Ok(());
+        }
+        self.checkpoint_all_pending_transactions().map(|_| ())
     }
 }

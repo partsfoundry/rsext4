@@ -225,6 +225,8 @@ where
             }
             return Err(error_after_cleanup(error, rollback));
         }
+        self.device
+            .set_pending_checkpoint_bytes_maximum(options.pending_checkpoint_bytes_maximum);
         self.options = options;
         Ok(())
     }
