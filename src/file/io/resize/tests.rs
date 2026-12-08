@@ -29,6 +29,9 @@ const GIB: u64 = 1 << 30;
 const LAST_LOGICAL: u64 = u32::MAX as u64 - 1;
 /// The size whose last block is `LAST_LOGICAL`.
 const LARGEST_SIZE: u64 = u32::MAX as u64 * BLOCK as u64;
+/// Without `huge_file`, `i_blocks` counts at most 2^32 - 1 sectors of 512
+/// bytes, so a file of 1 KiB blocks holds at most 2^31 - 1 of them.
+const LARGEST_SIZE_WITHOUT_HUGE_FILES: u64 = ((1 << 31) - 1) * BLOCK as u64;
 /// Direct, single, double and triple indirect blocks at 1 KiB blocks.
 const LEGACY_BLOCKS: u64 = 12 + 256 + 256 * 256 + 256 * 256 * 256;
 /// A journal whose transactions hold five credits: one group's removal
@@ -159,6 +162,14 @@ fn mount() -> Mount {
         writes_before_cut,
         invalid_commit_time,
     }
+}
+
+/// As `mount`, with `huge_file` set, so `i_blocks` no longer limits the size.
+fn mount_with_huge_files() -> Mount {
+    let mut m = mount();
+    m.fs.superblock.s_feature_ro_compat |=
+        crate::superblock::Ext4Superblock::EXT4_FEATURE_RO_COMPAT_HUGE_FILE;
+    m
 }
 
 impl Mount {
@@ -419,7 +430,7 @@ fn growth_publishes_sizes_past_four_gibibytes() {
 
 #[test]
 fn an_extent_file_grows_to_the_last_logical_block_and_no_further() {
-    let mut m = mount();
+    let mut m = mount_with_huge_files();
     let file = m.file("/file", false);
     assert_eq!(
         m.truncate(file, LARGEST_SIZE + 1).unwrap_err().kind(),
@@ -428,6 +439,51 @@ fn an_extent_file_grows_to_the_last_logical_block_and_no_further() {
     m.truncate(file, LARGEST_SIZE)
         .expect("past the legacy limit");
     assert_eq!(m.size(file), LARGEST_SIZE);
+}
+
+#[test]
+fn without_huge_files_an_extent_file_grows_to_two_tebibytes_and_no_further() {
+    let mut m = mount();
+    let file = m.file("/file", false);
+    assert_eq!(
+        m.truncate(file, LARGEST_SIZE_WITHOUT_HUGE_FILES + 1)
+            .unwrap_err()
+            .kind(),
+        Ext4ErrorKind::FileTooLarge
+    );
+    assert_eq!(m.size(file), 0);
+    m.truncate(file, LARGEST_SIZE_WITHOUT_HUGE_FILES)
+        .expect("grow");
+    assert_eq!(m.size(file), LARGEST_SIZE_WITHOUT_HUGE_FILES);
+}
+
+#[test]
+fn a_file_already_past_the_limit_can_be_read_and_shrunk() {
+    let mut m = mount_with_huge_files();
+    let file = m.file("/file", false);
+    let past = LARGEST_SIZE_WITHOUT_HUGE_FILES / BLOCK as u64 + 10;
+    m.write(file, past, 0);
+    m.fs.superblock.s_feature_ro_compat &=
+        !crate::superblock::Ext4Superblock::EXT4_FEATURE_RO_COMPAT_HUGE_FILE;
+    let size = m.size(file);
+    let mut block = [0; BLOCK];
+    let read = crate::file::read_inode_data_into(
+        &mut m.dev,
+        &mut m.fs,
+        file,
+        past * BLOCK as u64,
+        &mut block,
+    )
+    .expect("read");
+    assert_eq!(read, BLOCK);
+    assert!(block == [0x5a; BLOCK]);
+    assert_eq!(
+        m.truncate(file, size + 1).unwrap_err().kind(),
+        Ext4ErrorKind::FileTooLarge
+    );
+    m.write(file, 0, 0);
+    m.truncate(file, BLOCK as u64).expect("shrink");
+    assert_eq!(m.mapped(file), [0]);
 }
 
 #[test]
@@ -445,7 +501,7 @@ fn a_legacy_file_grows_to_its_triple_indirect_limit_and_no_further() {
 
 #[test]
 fn a_shrink_within_the_last_logical_block_removes_nothing() {
-    let mut m = mount();
+    let mut m = mount_with_huge_files();
     let file = m.file("/file", false);
     m.truncate(file, LARGEST_SIZE).expect("grow");
     m.truncate(file, LARGEST_SIZE - 1).expect("shrink");
@@ -537,7 +593,7 @@ fn a_user_resize_to_a_size_no_block_number_reaches_succeeds() {
 
 #[test]
 fn a_user_resize_to_the_same_size_frees_the_last_logical_block() {
-    let mut m = mount();
+    let mut m = mount_with_huge_files();
     let file = m.file("/file", false);
     m.write(file, 0, 0);
     m.write(file, LAST_LOGICAL, 0);
@@ -657,7 +713,7 @@ fn a_resize_to_the_same_size_clears_set_user_id_when_it_frees_blocks() {
 
 #[test]
 fn a_resize_to_the_same_size_refuses_extents_without_the_feature() {
-    let mut m = mount();
+    let mut m = mount_with_huge_files();
     let file = m.file("/file", false);
     // The fourth extent lies where a legacy inode keeps its pointer blocks.
     for logical in [0, 2, 4, LAST_LOGICAL] {
@@ -756,7 +812,7 @@ fn a_shrink_that_fails_to_zero_its_tail_has_published_its_size() {
 
 #[test]
 fn a_restarted_user_shrink_removes_the_last_logical_block_and_finishes() {
-    let mut m = mount();
+    let mut m = mount_with_huge_files();
     let file = m.file("/file", false);
     m.write(file, 0, 0);
     let first = m.group_of(file, 0);
@@ -773,7 +829,7 @@ fn a_restarted_user_shrink_removes_the_last_logical_block_and_finishes() {
 
 #[test]
 fn a_removal_whose_first_step_cannot_fit_publishes_nothing() {
-    let mut m = mount();
+    let mut m = mount_with_huge_files();
     let file = m.file("/file", false);
     m.write(file, LAST_LOGICAL, 0);
     m.install_journal(THREE_CREDIT_JOURNAL, 3);

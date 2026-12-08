@@ -185,6 +185,17 @@ pub(super) fn finish_extent_map(
     })
 }
 
+/// The largest size a file of this kind may reach, as Linux computes it in
+/// `ext4_max_size` for extent files and `ext4_max_bitmap_size` for legacy ones.
+///
+/// Without the `huge_file` read-only feature, `i_blocks` counts the 512-byte
+/// sectors a file holds in 32 bits; with it, in 48 bits, and in filesystem
+/// blocks once the inode sets `EXT4_HUGE_FILE_FL` (the ext4 format
+/// documentation: `i_blocks_lo` of the inode, and bit 0x8 of
+/// `s_feature_ro_compat`). The legacy limit counts the indirect blocks too.
+/// The extent limit counts data blocks only, as Linux does, so the extent tree
+/// blocks of a dense file can still take `i_blocks` past what it holds;
+/// `Ext4Inode::set_blocks_count` refuses that count as `FileTooLarge`.
 pub(super) fn maximum_inode_bytes(
     filesystem: &Ext4FileSystem,
     uses_extents: bool,

@@ -162,7 +162,9 @@ impl Ext4Inode {
         let (raw, huge_file_inode) = if sectors <= u64::from(u32::MAX) {
             (sectors, false)
         } else if !huge_file_feature {
-            return Err(Ext4Error::corrupted().with_operation("inode:set_blocks_count"));
+            // A count the field cannot hold is a file too large for this
+            // filesystem, not damage to it.
+            return Err(Ext4Error::file_too_large().with_operation("inode:set_blocks_count"));
         } else if sectors <= Self::MAX_RAW_BLOCK_COUNT {
             (sectors, false)
         } else {

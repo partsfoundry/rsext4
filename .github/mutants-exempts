@@ -74,8 +74,8 @@ src/extents_tree/insert.rs:327 # the high leaf bits are shifted past the 32 low 
 src/file/blocks.rs:32 # with `/` the previous block of every block is the block itself, so each block starts its own one-block extent, and insert_extent merges an extent that continues the one before it up to the longest initialized extent, which is where the run is split, so the tree holds the same extents
 src/file/blocks.rs:40 # with `==` or `>` no run grows past one block, so each block starts its own one-block extent, and insert_extent merges an extent that continues the one before it up to the longest initialized extent, so the tree holds the same extents; the other mutants on this line are killed by file::blocks::tests
 src/file/extent_map.rs:174 # when the mapping count equals the limit, truncating to the limit keeps every mapping, so `>=` returns the same map as `>`
-src/file/extent_map.rs:193 # a mounted superblock gives a block size of 1024 shifted left by s_log_block_size, a power of two of at least 1024, so the original and each mutant on this line are all false
-src/file/extent_map.rs:269 # the upper limit is a run of one bits and so odd, while 12 direct blocks, the pointers per block and their square are all even, so the remaining count is odd and never equals the double indirect count; the other mutants on this line are killed by file::extent_map::tests
+src/file/extent_map.rs:204 # a mounted superblock gives a block size of 1024 shifted left by s_log_block_size, a power of two of at least 1024, so the original and each mutant on this line are all false
+src/file/extent_map.rs:280 # the upper limit is a run of one bits and so odd, while 12 direct blocks, the pointers per block and their square are all even, so the remaining count is odd and never equals the double indirect count; the other mutants on this line are killed by file::extent_map::tests
 src/file/xattr.rs:219 # an inline encoding error other than NoSpace names an entry that the block encoding refuses with the same error, so sending it to the block path changes nothing; the other mutants on this line are killed by persistence_kills::an_exclusive_external_block_is_rewritten_in_place
 src/file/xattr.rs:391 # `&&` to `||` only changes how many revoke records the transaction reserves credit for, and a larger reservation changes no stored byte; the other mutants on this line are killed by mutation_kills::shared_store_count_is_the_revoke_count
 src/file/xattr.rs:408 # read_external_store validates the header first, so a refcount of 0 or above 1024 never reaches this guard; the comparison mutants on this line are killed by persistence_kills::a_store_shared_by_the_most_inodes_is_still_copied_on_write
@@ -101,15 +101,15 @@ src/disknode/inode.rs:75 # the header bytes that these indices reach are all zer
 src/disknode/inode.rs:76 # the header bytes that these indices reach are all zero
 src/disknode/inode.rs:114 # the two halves of the value do not share bits, so | and ^ agree
 src/disknode/inode.rs:143 # the two halves of the value do not share bits, so | and ^ agree
-src/disknode/inode.rs:242 # the two halves of the value do not share bits, so | and ^ agree
-src/disknode/inode.rs:247 # the two halves of the value do not share bits, so | and ^ agree
-src/disknode/inode.rs:262 # the two halves of the value do not share bits, so | and ^ agree
-src/disknode/inode.rs:343 # the type bits and the permission bits do not overlap, so | and ^ agree
-src/disknode/inode.rs:351 # the three execute bits are distinct, so | and ^ agree
-src/disknode/inode.rs:362 # the two set-id bits are distinct, so | and ^ agree
-src/disknode/inode.rs:407 # the two halves of the value do not share bits, so | and ^ agree
-src/disknode/inode.rs:422 # nanoseconds are below 2^30, so they never reach the epoch bits and | and ^ agree
-src/disknode/inode.rs:427 # the epoch bits are only added when set, so | on the mask adds nothing
+src/disknode/inode.rs:244 # the two halves of the value do not share bits, so | and ^ agree
+src/disknode/inode.rs:249 # the two halves of the value do not share bits, so | and ^ agree
+src/disknode/inode.rs:264 # the two halves of the value do not share bits, so | and ^ agree
+src/disknode/inode.rs:345 # the type bits and the permission bits do not overlap, so | and ^ agree
+src/disknode/inode.rs:353 # the three execute bits are distinct, so | and ^ agree
+src/disknode/inode.rs:364 # the two set-id bits are distinct, so | and ^ agree
+src/disknode/inode.rs:409 # the two halves of the value do not share bits, so | and ^ agree
+src/disknode/inode.rs:424 # nanoseconds are below 2^30, so they never reach the epoch bits and | and ^ agree
+src/disknode/inode.rs:429 # the epoch bits are only added when set, so | on the mask adds nothing
 src/disknode/device_number.rs:39 # the only caller encodes the legacy form after has_legacy_encoding, so the minor is below 256 and shares no bits with the major shifted left by 8, and | and ^ agree
 src/disknode/device_number.rs:43 # the low minor byte, the major shifted into bits 8 to 19 and the high minor bits shifted into bits 20 to 31 share no bits, so | and ^ agree
 src/disknode/device_number.rs:57 # the low byte and the high minor bits shifted into bits 8 to 19 share no bits, so | and ^ agree
@@ -138,16 +138,16 @@ src/file/delete.rs:536 # the record at the wanted offset is handled just above, 
 src/file/delete.rs:828 # the rounded minimum length is only compared against a record length that the alignment and name-fit checks have already bounded, so a wrong rounding mask cannot change a result
 src/file/delete.rs:841 # a record longer than the block is always also caught by the last-valid-start check on the next line, and a record shorter than its minimum by the alignment or name-fit checks, so neither half of this pair can decide alone
 src/file/delete.rs:893 # the checksum verifier rejects a block without the tail, so this earlier tail test never decides alone
-src/file/io/preallocate.rs:72 # find_extent_at_or_after returns only an extent that ends past the block it is asked for, so when the extent starts at or before that block the block is always inside it and `<=` on the end changes no decision
+src/file/io/preallocate.rs:77 # find_extent_at_or_after returns only an extent that ends past the block it is asked for, so when the extent starts at or before that block the block is always inside it and `<=` on the end changes no decision
 src/file/io/read.rs:323 # mapped keys are distinct, so a map with as many keys as blocks whose last key is the last block holds every block from 0 and its first key is always 0; with `!=` the dense test is never true and the sparse walk appends the same blocks in the same order with no hole to fill, so the bytes are the same; the `&&` to `||` mutant on this line is killed by file::io::read::tests::a_whole_file_read_leaves_out_a_block_mapped_past_the_end_of_the_file
 src/file/io/removal.rs:26 # a range that meets an end of the extent adds no entry, so hole_splits_node counts no block for it and the answer is the same; the other mutants fail only_the_step_inside_an_extent_splits_a_full_node
 src/file/io/removal.rs:340 # each pass removes the extents below the cursor it ends at and cuts any extent that crosses full_end there, so the extra pass at cursor equal to full_end finds no extent to remove and stops without a change
 src/file/io/zero.rs:18 # the last block number is used only when the end is not block aligned, and for such an end (end - 1) / block size and end / block size name the same block, so `/` changes no block that is zeroed; the `+` mutant here fails file::io::ranges::tests::a_punch_ending_one_byte_before_a_block_end_zeroes_that_block_only
-src/file/io/resize.rs:228 # this branch is reached only when the size shrinks or the purpose forces cleanup, because the returns above take an unchanged size without forced cleanup and every growth, so `<=` differs from `<` only at an unchanged size, where the forced cleanup already makes the condition true
-src/file/io/resize.rs:299 # unreachable: the branch at line 228 is always taken, because the returns above leave only a shrink or a forced cleanup, so this size is never written
-src/file/io/resize.rs:300 # unreachable: the branch at line 228 is always taken, because the returns above leave only a shrink or a forced cleanup, so this size is never written
-src/file/write/mod.rs:92 # with `<=` a single aligned block also takes the run map, but existing_full_block_run returns no run shorter than two blocks, so that block still goes through the data cache; the `==` and `>` mutants here fail file::write::tests::an_aligned_overwrite_of_several_blocks_goes_straight_to_the_device
-src/file/write/mod.rs:124 # with `>=` a write that ends at the old size stores that same size again, so the inode keeps the size it had
+src/file/io/resize.rs:233 # this branch is reached only when the size shrinks or the purpose forces cleanup, because the returns above take an unchanged size without forced cleanup and every growth, so `<=` differs from `<` only at an unchanged size, where the forced cleanup already makes the condition true
+src/file/io/resize.rs:304 # unreachable: the branch at line 233 is always taken, because the returns above leave only a shrink or a forced cleanup, so this size is never written
+src/file/io/resize.rs:305 # unreachable: the branch at line 233 is always taken, because the returns above leave only a shrink or a forced cleanup, so this size is never written
+src/file/write/mod.rs:98 # with `<=` a single aligned block also takes the run map, but existing_full_block_run returns no run shorter than two blocks, so that block still goes through the data cache; the `==` and `>` mutants here fail file::write::tests::an_aligned_overwrite_of_several_blocks_goes_straight_to_the_device
+src/file/write/mod.rs:130 # with `>=` a write that ends at the old size stores that same size again, so the inode keeps the size it had
 src/indirect/mod.rs:130 # at the 4 KiB maximum block size the triple indirect block maps no logical block past 1,074,791,435, so a limit of 2^32 - 2 from `-` or 2^32 - 1 from `*` is above every mappable block, and the minimum with the mappable count is the same
 src/indirect/mod.rs:341 # a superblock block size is 1024 shifted left by the log, or 0 when the shift does not fit, so it is never 4 and `<` and `<=` refuse the same sizes; `==` and `&&` here fail tests::kills::a_zero_block_size_has_no_pointers_per_block
 src/indirect/truncate.rs:387 # at depth 1 the loop frees data pointers and continues before it reads next_stride, and the division cannot fail because pointers_per_block is never zero, so computing the stride at depth 1 changes nothing
@@ -181,7 +181,7 @@ src/file/io/shift.rs:361 # in this branch the extent overlaps the range, so the 
 src/file/io/shift.rs:371 # with `>=`, an extent that ends at the range end pushes a right slice of length zero, which push_extent_slice drops
 src/file/write/unwritten/completion.rs:66 # the guard only chooses whether a failed conversion restores the leaves and inode captured before it; when admission fails for journal progress the conversion never ran and the restore writes back the same bytes, which the pause still accepts (ext4::owned::tests::write::checkpoint_progress_on_an_external_leaf_still_asks_for_progress), and when the conversion fails inside its transaction the transaction already discards its cached edits, so restoring or not leaves the same mapping either way
 src/file/write/unwritten/completion.rs:112 # a write that ends exactly at the old size stores that same size again, so `>=` changes no stored byte
-src/file/write/detached/mod.rs:115 # `>=` also stores the size when the write ends exactly at it, and storing the size the inode already holds changes nothing
+src/file/write/detached/mod.rs:120 # `>=` also stores the size when the write ends exactly at it, and storing the size the inode already holds changes nothing
 src/blockdev/journal/mod.rs:201 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
 src/blockdev/journal/mod.rs:202 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
 src/blockdev/journal/mod.rs:203 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands

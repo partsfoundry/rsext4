@@ -343,7 +343,13 @@ mod tests {
         assert_ne!(inode.i_flags & Ext4Inode::EXT4_HUGE_FILE_FL, 0);
         assert_eq!(inode.blocks_count(4096, true), sectors_in_fs_blocks);
 
-        assert!(inode.set_blocks_count(sectors_48, 4096, false).is_err());
+        assert_eq!(
+            inode
+                .set_blocks_count(sectors_48, 4096, false)
+                .unwrap_err()
+                .kind(),
+            crate::error::Ext4ErrorKind::FileTooLarge
+        );
     }
 
     #[test]

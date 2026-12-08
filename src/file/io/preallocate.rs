@@ -40,6 +40,11 @@ pub fn preallocate_inode<B: BlockIo>(
     if end_lbn > u64::from(u32::MAX) {
         return Err(Ext4Error::file_too_large());
     }
+    // Only an extent file can be preallocated, and it may extend no further
+    // than its `i_blocks` field can count.
+    if end > maximum_inode_bytes(fs, true)? {
+        return Err(Ext4Error::file_too_large().with_operation("fallocate:maximum_file_size"));
+    }
 
     let inode = fs.get_inode_by_num(device, inode_num)?;
     if !inode.is_file() {

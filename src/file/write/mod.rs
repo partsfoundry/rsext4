@@ -1,5 +1,6 @@
 //! File-write orchestration and shared input ranges.
 
+use super::extent_map::maximum_inode_bytes;
 use super::*;
 
 mod data;
@@ -43,6 +44,11 @@ pub fn write_inode_data<B: BlockIo>(
         .ok_or_else(Ext4Error::file_too_large)?;
 
     let mut inode = fs.get_inode_by_num(device, inode_num)?;
+    // A file may extend no further than its `i_blocks` field can count; a
+    // file already past that limit can still be written below it.
+    if end > maximum_inode_bytes(fs, inode.uses_extents())? {
+        return Err(Ext4Error::file_too_large().with_operation("write:maximum_file_size"));
+    }
     if end > inode.size() {
         // Growing the file exposes the bytes between the old size and this
         // write, so an unfinished shrink must zero or unmap them first.

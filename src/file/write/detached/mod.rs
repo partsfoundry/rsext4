@@ -41,6 +41,11 @@ impl PreparedFileWrite {
         let last =
             u32::try_from(last_byte / block_bytes).map_err(|_| Ext4Error::file_too_large())?;
         let mut inode = fs.get_inode_by_num(device, number)?;
+        // As for a serialized write: refuse to extend the file past what its
+        // `i_blocks` field can count.
+        if bytes.end > maximum_inode_bytes(fs, inode.uses_extents())? {
+            return Err(Ext4Error::file_too_large().with_operation("write:maximum_file_size"));
+        }
         if bytes.end > inode.size() {
             // As for a serialized write: finish an unfinished shrink before
             // this write can grow the file over the bytes it left.

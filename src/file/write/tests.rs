@@ -1,7 +1,8 @@
 //! Tests that pin how a write reaches the device: whole blocks inside the
 //! old size go straight to the device in runs, other blocks go through the
 //! data cache, a full block replaces its old contents without reading them,
-//! and the size of a write past 4 GiB keeps its high half.
+//! the size of a write past 4 GiB keeps its high half, and a write stops
+//! where the extent tree or the `i_blocks` field stops.
 
 use alloc::{rc::Rc, vec, vec::Vec};
 use core::cell::{Cell, RefCell};
@@ -13,6 +14,9 @@ use crate::{
 };
 
 const BLOCK: u64 = BLOCK_SIZE as u64;
+/// Without `huge_file`, `i_blocks` counts at most 2^32 - 1 sectors of 512
+/// bytes, so a file of 4 KiB blocks holds at most 2^29 - 1 of them.
+const LARGEST_SIZE_WITHOUT_HUGE_FILES: u64 = ((1 << 29) - 1) * BLOCK;
 
 /// A memory device that records the blocks it writes and fails every read
 /// that covers one chosen block.
@@ -142,6 +146,13 @@ impl Mounted {
         crate::file::read_file(&mut self.dev, &mut self.fs, "/f", usize::MAX).expect("read")
     }
 
+    /// Sets `huge_file`, so `i_blocks` no longer limits the file size.
+    fn with_huge_files(mut self) -> Self {
+        self.fs.superblock.s_feature_ro_compat |=
+            crate::superblock::Ext4Superblock::EXT4_FEATURE_RO_COMPAT_HUGE_FILE;
+        self
+    }
+
     /// Unmounts and mounts again, so the data cache starts empty.
     fn remount(self) -> Self {
         let Self {
@@ -233,7 +244,7 @@ fn a_write_past_four_gibibytes_records_the_high_half_of_the_size() {
 
 #[test]
 fn the_last_logical_block_an_extent_maps_can_be_written() {
-    let mut mounted = written(1);
+    let mut mounted = written(1).with_huge_files();
     let offset = u64::from(u32::MAX - 1) * BLOCK;
     mounted.write(offset, b"x").expect("write");
     let inode = mounted
@@ -246,13 +257,71 @@ fn the_last_logical_block_an_extent_maps_can_be_written() {
 #[test]
 fn a_write_past_the_last_logical_block_an_extent_maps_is_refused() {
     for block in [u64::from(u32::MAX), u64::from(u32::MAX) + 1] {
-        let mut mounted = written(1);
+        let mut mounted = written(1).with_huge_files();
         let error = mounted
             .write(block * BLOCK, b"x")
             .expect_err("no extent maps the block");
         assert_eq!(error.kind(), Ext4ErrorKind::FileTooLarge);
         assert_eq!(mounted.contents(), pattern(0, 1));
     }
+}
+
+#[test]
+fn without_huge_files_a_write_ends_where_i_blocks_stops_counting() {
+    let mut mounted = written(1);
+    let last = LARGEST_SIZE_WITHOUT_HUGE_FILES - 1;
+    for (offset, data) in [(last, &b"xy"[..]), (last + 1, b"x")] {
+        let error = mounted.write(offset, data).expect_err("past the limit");
+        assert_eq!(error.kind(), Ext4ErrorKind::FileTooLarge);
+        assert_eq!(mounted.contents(), pattern(0, 1));
+    }
+    mounted.write(last, b"x").expect("write");
+    let inode = mounted
+        .fs
+        .get_inode_by_num(&mut mounted.dev, mounted.file)
+        .unwrap();
+    assert_eq!(inode.size(), LARGEST_SIZE_WITHOUT_HUGE_FILES);
+}
+
+#[test]
+fn without_huge_files_a_block_that_i_blocks_cannot_count_is_refused() {
+    let mut mounted = written(1);
+    // The file's one block and the extent tree blocks of a dense file near
+    // the size limit: one more block takes the count past 2^32 - 1 sectors.
+    mounted
+        .fs
+        .modify_inode(&mut mounted.dev, mounted.file, |inode| {
+            inode.i_blocks_lo = u32::MAX - 7;
+        })
+        .unwrap();
+    let free = mounted.fs.superblock.free_blocks_count();
+    let error = mounted.write(BLOCK, b"x").expect_err("i_blocks is full");
+    assert_eq!(error.kind(), Ext4ErrorKind::FileTooLarge);
+    assert_eq!(mounted.fs.superblock.free_blocks_count(), free);
+    assert_eq!(mounted.contents(), pattern(0, 1));
+}
+
+#[test]
+fn without_huge_files_a_legacy_write_ends_where_i_blocks_stops_counting() {
+    let mut mounted = written(0);
+    mounted
+        .fs
+        .modify_inode(&mut mounted.dev, mounted.file, |inode| {
+            inode.i_flags &= !Ext4Inode::EXT4_EXTENTS_FL;
+            inode.i_block = [0; 15];
+        })
+        .unwrap();
+    // 2^32 - 1 sectors, less the indirect blocks that map them, as Linux
+    // ext4_max_bitmap_size computes it for 4 KiB blocks.
+    let last = 2_196_873_666_560 - 1;
+    let error = mounted.write(last, b"xy").expect_err("past the limit");
+    assert_eq!(error.kind(), Ext4ErrorKind::FileTooLarge);
+    mounted.write(last, b"x").expect("write");
+    let inode = mounted
+        .fs
+        .get_inode_by_num(&mut mounted.dev, mounted.file)
+        .unwrap();
+    assert_eq!(inode.size(), last + 1);
 }
 
 #[test]
