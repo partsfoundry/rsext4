@@ -827,6 +827,7 @@ mod mounted {
 
     /// A regular file whose runs pass the limit has no plan, so a reap holds
     /// at most the limit's worth of runs, however many extents the file has.
+    /// A file with exactly the limit's worth is still planned.
     #[test]
     fn owned_blocks_of_a_file_past_the_run_limit_are_not_planned() {
         let (mut dev, mut fs) = mounted();
@@ -838,6 +839,7 @@ mod mounted {
         };
         // Every other block, so that each preallocation is its own extent.
         let mut extents = 0;
+        let mut planned_at_the_limit = false;
         while extents <= REAP_RUN_LIMIT {
             crate::file::preallocate_inode(
                 &mut dev,
@@ -853,7 +855,17 @@ mod mounted {
                 let plan = owned(&mut dev, &mut fs).unwrap();
                 assert_eq!(blocks(&plan.data), extents);
             }
+            // The tree's nodes are runs too, so the limit falls a few
+            // extents before the extent count reaches it.
+            if extents + 8 >= REAP_RUN_LIMIT
+                && let Some(plan) = owned(&mut dev, &mut fs)
+            {
+                let runs = plan.data.len() + plan.metadata.len();
+                assert!(runs <= REAP_RUN_LIMIT, "{runs} runs");
+                planned_at_the_limit |= runs == REAP_RUN_LIMIT;
+            }
         }
+        assert!(planned_at_the_limit);
         assert!(owned(&mut dev, &mut fs).is_none());
     }
 
