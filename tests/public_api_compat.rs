@@ -307,6 +307,8 @@ fn calc_group_layout_handles_primary_sparse_super_and_regular_groups() {
 fn resolve_inode_blocks_returns_all_initialized_extent_mappings() {
     let (mut dev, mut fs) = setup_fs(16 * 1024);
     let (mut inode, first, second) = build_mapped_inode(&mut fs, &mut dev);
+    inode.i_mode = Ext4Inode::S_IFREG;
+    inode.set_size(5 * BLOCK_SIZE as u64);
 
     let inode_num = fs.root_inode;
     let resolved = resolve_inode_blocks(&mut fs, &mut dev, inode_num, &mut inode)

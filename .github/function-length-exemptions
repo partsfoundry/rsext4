@@ -39,7 +39,7 @@ src/test_contracts.rs rsext4_bmalloc_allocator_rules_hold 119 upstream code, unc
 src/test_contracts.rs rsext4_blockgroup_table_and_stats_rules_hold 131 upstream code, unchanged
 src/test_contracts.rs rsext4_extent_tree_lookup_and_run_rules_hold 266 upstream code, unchanged
 src/test_contracts.rs rsext4_dirblock_checksum_edge_rules_hold 117 upstream code, unchanged
-src/test_contracts.rs rsext4_mounted_filesystem_file_dir_and_metadata_rules_hold 799 upstream code, unchanged but for the bound that fix 19 adds to every read_file call
+src/test_contracts.rs rsext4_mounted_filesystem_file_dir_and_metadata_rules_hold 803 upstream code, unchanged but for the bound that fix 19 adds to every read_file call and the file sizes the bounded block map needs
 tests/extent_restart.rs build_large_legacy_fixture 129 upstream code, unchanged
 tests/extent_restart.rs assert_first_restart_commit 111 upstream code
 tests/file_operations.rs failed_legacy_truncate_bitmap_write_restores_mapping_and_accounting 118 upstream code, unchanged

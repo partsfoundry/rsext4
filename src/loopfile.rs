@@ -50,8 +50,11 @@ pub(crate) fn resolve_inode_block_with_reader<R: MetadataBlockRead>(
 
 /// Builds a logical-block to physical-block map for an extent-based inode.
 ///
-/// The helper walks the entire extent tree, materializes every mapped block,
-/// and returns the final map sorted by logical block number.
+/// The helper walks the extent tree, materializes every mapped block that the
+/// inode's size can hold, and returns the final map sorted by logical block
+/// number. Blocks mapped past the size are left out, as for a block-mapped
+/// inode, and a tree that maps more blocks than the device holds is refused as
+/// corrupt, so the map never outgrows the file or the device.
 pub fn resolve_inode_blocks<B: BlockIo>(
     fs: &mut Ext4FileSystem,
     block_dev: &mut Jbd2Dev<B>,
@@ -76,10 +79,23 @@ pub(crate) fn resolve_inode_blocks_with_reader<R: MetadataBlockRead>(
         return resolve_legacy_inode_blocks_with_reader(context, reader, inode_num, inode);
     }
 
+    let size_blocks = context
+        .inode_size(inode)
+        .div_ceil(context.block_size() as u64);
+    let Some(last_block) = size_blocks.checked_sub(1) else {
+        return Ok(BTreeMap::new());
+    };
+    let last_block = u32::try_from(last_block).unwrap_or(u32::MAX);
+    let device_blocks = reader.total_blocks();
     let mut tree = ExtentTree::with_context(inode, context, inode_num);
-    let runs = tree.initialized_runs_with_reader(reader, 0, u32::MAX)?;
+    let runs = tree.initialized_runs_with_reader(reader, 0, last_block)?;
     let mut out = BTreeMap::new();
+    let mut claimed = 0u64;
     for run in runs {
+        claimed = claimed.saturating_add(u64::from(run.len));
+        if claimed > device_blocks {
+            return Err(Ext4Error::corrupted().with_operation("extent:mapped_blocks"));
+        }
         for offset in 0..run.len {
             let lbn = run
                 .logical_start
