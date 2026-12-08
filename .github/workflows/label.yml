@@ -9,4 +9,4 @@ permissions:
   actions: write
 jobs:
   label:
-    uses: partsfoundry/crate-workflows/.github/workflows/label.yml@011c76e14da13d3c2a03b211fb13e93b1eeda43d
+    uses: partsfoundry/crate-workflows/.github/workflows/label.yml@f205f03b5bc2901e65d26142f9e1cdfef54ff87f
