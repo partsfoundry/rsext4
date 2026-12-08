@@ -83,7 +83,7 @@ fn truncate_legacy_indirect_mapping_before_free<B: BlockIo>(
 /// A run of `len` blocks from `start`, one extent or one tree node.
 ///
 /// A reap keeps runs rather than single blocks: a keep-size preallocation of
-/// a terabyte is a few hundred extents but some 2^28 blocks of 4 KiB.
+/// a terabyte is a few thousand extents but some 2^28 blocks of 4 KiB.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct BlockRun {
     start: u64,

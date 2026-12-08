@@ -838,6 +838,32 @@ mod mounted {
         assert_eq!(owned.group_count(&fs).unwrap(), 1);
     }
 
+    /// Extents of a corrupt image may share blocks. Each shared block is
+    /// freed once: the second free finds its bit clear and changes nothing,
+    /// so the free counts rise by the blocks the runs cover together.
+    #[test]
+    fn partly_overlapping_runs_free_each_block_once() {
+        let (mut dev, mut fs) = mounted();
+        let blocks = fs.alloc_blocks(&mut dev, 4).unwrap();
+        let start = blocks[0].raw();
+        assert_eq!(
+            blocks.iter().map(|block| block.raw()).collect::<Vec<_>>(),
+            [start, start + 1, start + 2, start + 3]
+        );
+        let (group, _) = fs.block_allocator.global_to_group(blocks[0]).unwrap();
+        let group_free =
+            |fs: &Ext4FileSystem| fs.get_group_desc(group).unwrap().free_blocks_count();
+        let (filesystem_before, group_before) =
+            (fs.superblock.free_blocks_count(), group_free(&fs));
+        let owned = InodeOwnedBlocks {
+            data: vec![run(start, 3), run(start + 1, 3)],
+            metadata: Vec::new(),
+        };
+        release_inode_owned_blocks(&mut fs, &mut dev, owned).unwrap();
+        assert_eq!(fs.superblock.free_blocks_count(), filesystem_before + 4);
+        assert_eq!(group_free(&fs), group_before + 4);
+    }
+
     #[test]
     fn reap_credits_cover_the_owned_blocks_and_demand_room_for_an_external_xattr() {
         let (mut dev, mut fs) = mounted();
