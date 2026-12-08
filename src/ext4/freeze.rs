@@ -69,3 +69,77 @@ impl Ext4FileSystem {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[cfg(not(miri))]
+mod tests {
+    use super::*;
+    use crate::{
+        BLOCK_SIZE, DeviceCapabilities, DeviceGeometry, Ext4Timestamp, SectorId, mkfs,
+        runtime::Clock,
+    };
+
+    struct MemoryDevice {
+        bytes: Vec<u8>,
+    }
+
+    impl BlockIo for MemoryDevice {
+        fn write(&mut self, buffer: &[u8], sector: SectorId, _count: u32) -> Ext4Result<()> {
+            let start = sector.as_usize()? * BLOCK_SIZE;
+            self.bytes
+                .get_mut(start..start + buffer.len())
+                .ok_or_else(Ext4Error::io)?
+                .copy_from_slice(buffer);
+            Ok(())
+        }
+
+        fn read(&mut self, buffer: &mut [u8], sector: SectorId, _count: u32) -> Ext4Result<()> {
+            let start = sector.as_usize()? * BLOCK_SIZE;
+            buffer.copy_from_slice(
+                self.bytes
+                    .get(start..start + buffer.len())
+                    .ok_or_else(Ext4Error::io)?,
+            );
+            Ok(())
+        }
+
+        fn geometry(&self) -> DeviceGeometry {
+            DeviceGeometry::new(BLOCK_SIZE as u32, (self.bytes.len() / BLOCK_SIZE) as u64)
+        }
+
+        fn capabilities(&self) -> DeviceCapabilities {
+            DeviceCapabilities {
+                flush: true,
+                ..DeviceCapabilities::default()
+            }
+        }
+
+        fn flush(&mut self) -> Ext4Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Clock for MemoryDevice {
+        fn now(&self) -> Ext4Result<Ext4Timestamp> {
+            Ok(Ext4Timestamp::new(1_700_000_000, 0))
+        }
+    }
+
+    /// A volume that has a journal, on a device that is not using it, has
+    /// nothing to drain: a freeze only commits and the volume stays unfrozen,
+    /// whichever of the two conditions holds alone.
+    #[test]
+    fn a_journal_the_device_is_not_using_is_only_committed() {
+        let device = MemoryDevice {
+            bytes: vec![0; 16 * 1024 * BLOCK_SIZE],
+        };
+        let mut journal = Jbd2Dev::initial_jbd2dev(0, device, true);
+        mkfs(&mut journal).expect("mkfs");
+        let mut filesystem = Ext4FileSystem::mount(&mut journal).expect("mount");
+        assert!(filesystem.superblock.has_journal());
+        journal.set_journal_use(false).expect("direct writes");
+
+        assert!(!filesystem.freeze(&mut journal).expect("freeze"));
+        assert!(!journal.recovery_withdrawn());
+    }
+}

@@ -476,6 +476,11 @@ fn first_change_after_a_freeze_publishes_recover_first() {
         let (device, mut filesystem) = frozen(&base, fua);
         device.record();
         create_file(&mut filesystem, AFTER, AFTER_BYTES).unwrap();
+        assert_eq!(
+            device.superblock().s_state & Ext4Superblock::EXT4_VALID_FS,
+            0,
+            "the published superblock is marked in use, not valid"
+        );
         filesystem.sync().unwrap();
         assert_ne!(
             device.journal_writes(),
