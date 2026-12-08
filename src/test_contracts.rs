@@ -1204,6 +1204,7 @@ fn rsext4_tool_layout_and_blockgroup_disk_rules_hold() {
     assert!(!tool::is_numbers_power(0, 3));
     assert!(!tool::is_numbers_power(2, 1));
     assert!(tool::is_numbers_power(1, 1));
+    assert!(tool::is_numbers_power(8, 2));
     assert!(tool::need_redundant_backup(0));
     assert!(tool::need_redundant_backup(1));
     assert!(tool::need_redundant_backup(3 * 3 * 3));
