@@ -104,7 +104,7 @@ fn hash_seed(device: &Memory) -> [u8; 16] {
     device.data[at..at + 16].try_into().unwrap()
 }
 
-/// A version 4 RFC UUID: version nibble 4, variant bits 10.
+/// A version 4 Request for Comments (RFC) 9562 UUID: version nibble 4, variant bits 10.
 fn is_random_uuid(bytes: &[u8; 16]) -> bool {
     bytes[6] >> 4 == 4 && bytes[8] >> 6 == 0b10
 }
