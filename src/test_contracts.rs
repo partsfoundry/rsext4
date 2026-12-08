@@ -2539,6 +2539,8 @@ fn rsext4_mounted_filesystem_file_dir_and_metadata_rules_hold() {
     )
     .unwrap();
     assert!(mapped_inode.uses_extents());
+    mapped_inode.i_mode = Ext4Inode::S_IFREG;
+    mapped_inode.set_size(2 * BLOCK_SIZE as u64);
     let mapped_blocks =
         resolve_inode_blocks(&mut fs, &mut device, file_ino, &mut mapped_inode).unwrap();
     assert_eq!(mapped_blocks.len(), 2);
@@ -2645,6 +2647,8 @@ fn rsext4_mounted_filesystem_file_dir_and_metadata_rules_hold() {
     ExtentTree::new(&mut indexed_resolve_inode, BLOCK_SIZE)
         .store_root_to_inode(&indexed_root)
         .unwrap();
+    indexed_resolve_inode.i_mode = Ext4Inode::S_IFREG;
+    indexed_resolve_inode.set_size(10 * BLOCK_SIZE as u64);
     let indexed_blocks =
         resolve_inode_blocks(&mut fs, &mut device, file_ino, &mut indexed_resolve_inode).unwrap();
     assert_eq!(indexed_blocks.get(&0).copied(), Some(data_a));
