@@ -28,7 +28,10 @@ pub use session::Ext4Session;
 pub use shutdown::{PreparedUnmount, UnmountReceipt};
 pub use write::{CompletedInodeWrite, PreparedInodeWrite};
 
-use super::{Ext4FileSystem, FileSystemStats, MkfsOptions, MountOptions, mkfs_with_options};
+use super::{
+    Ext4FileSystem, FileSystemStats, MkfsOptions, MountOptions, mkfs_with_entropy,
+    mkfs_with_options,
+};
 use crate::{
     blockdev::Jbd2Dev,
     bmalloc::InodeNumber,
@@ -78,6 +81,30 @@ where
 {
     let mut device = Jbd2Dev::with_clock(0, device, clock, true);
     mkfs_with_options(&mut device, options)?;
+    Ok(device.into_inner())
+}
+
+/// Formats a device as [`format`] does, with the filesystem UUID and directory
+/// hash seed drawn from `entropy` ([`mkfs_with_entropy`]), and returns device
+/// ownership.
+///
+/// # Errors
+///
+/// Returns the source's error before any write when it cannot supply the
+/// bytes, and otherwise every error [`format`] returns.
+pub fn format_with_entropy<D, C, E>(
+    device: D,
+    clock: C,
+    entropy: &mut E,
+    options: MkfsOptions,
+) -> Ext4Result<D>
+where
+    D: BlockIo,
+    C: Clock + Send + 'static,
+    E: crate::runtime::EntropySource,
+{
+    let mut device = Jbd2Dev::with_clock(0, device, clock, true);
+    mkfs_with_entropy(&mut device, options, entropy)?;
     Ok(device.into_inner())
 }
 

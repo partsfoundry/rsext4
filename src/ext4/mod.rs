@@ -38,7 +38,8 @@ pub(crate) use fs::GroupCounters;
 pub use fs::{Ext4FileSystem, FileSystemStats};
 pub(crate) use geometry::BlockMapContext;
 pub use mkfs::{
-    BlockGroupLayout, FsLayoutInfo, MkfsOptions, compute_fs_layout, mkfs, mkfs_with_options,
+    BlockGroupLayout, FsLayoutInfo, MkfsOptions, compute_fs_layout, mkfs, mkfs_with_entropy,
+    mkfs_with_options,
 };
 pub use mount::MountOptions;
 pub use owned::{
@@ -50,6 +51,7 @@ pub use owned::{
     InodeReadPreparation, LiveInodeRead, MutationContext, PreparedDirectoryLookup,
     PreparedInodeRead, PreparedInodeTableRead, PreparedInodeWrite, PreparedLiveInodeRead,
     PreparedUnmount, SpecialInodeKind, UnmountReceipt, ValidatedInodeRead, format,
+    format_with_entropy,
 };
 pub use sync::umount;
 pub(crate) use system_zone::SystemZoneMap;
