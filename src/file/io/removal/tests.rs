@@ -266,8 +266,10 @@ fn a_full_bitmap_cache_adds_a_credit_for_each_group() {
         )
         .unwrap();
         assert_eq!(plan.credits, TransactionCredits::metadata(each + 2));
+        let mut inode = f.inode;
+        let tree = ExtentTree::with_filesystem(&mut inode, &f.fs, f.number);
         assert_eq!(
-            extent_removal_chunk_credits(&f.fs, 0, &[], AbsoluteBN::new(1000), 1),
+            extent_removal_chunk_credits(&f.fs, &mut f.journal, &tree, 0, AbsoluteBN::new(1000), 1),
             Ok(TransactionCredits::metadata(each + 2))
         );
     }
