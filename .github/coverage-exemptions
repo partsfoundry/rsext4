@@ -6,6 +6,4 @@
 # not changed it but for the Miri gate where noted.
 src/blockdev/journal/credits.rs # 82%, upstream code, unchanged
 src/blockdev/journal/handles.rs # 75%, upstream code, unchanged
-src/ext4/owned/mod.rs # 80%, upstream code, unchanged but for the Miri gate
-src/ext4/owned/writeback.rs # 63%, upstream code, unchanged
 src/file/read_plan/source.rs # 76%, upstream code, unchanged

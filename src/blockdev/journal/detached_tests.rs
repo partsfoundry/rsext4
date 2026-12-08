@@ -240,16 +240,21 @@ fn checkpoint_revoke_prevents_old_metadata_from_overwriting_reused_data() {
 #[test]
 fn data_only_sync_needs_no_new_journal_records() {
     let mut journal = journal();
-    loop {
+    // Each commit takes log records, so the 64-block log fills within 64
+    // commits; a bounded loop fails, rather than hangs, if one never does.
+    let mut filled = false;
+    for _ in 0..64 {
         write_image(&mut journal, 0xaa);
         let mut receipt = journal.prepare_commit().unwrap().execute();
         journal.finish_commit(&mut receipt).unwrap();
         if journal.journal_available_log_records().unwrap()
             < journal.journal_maximum_transaction_records().unwrap()
         {
+            filled = true;
             break;
         }
     }
+    assert!(filled, "64 commits never filled the log");
     let batch = journal
         .prepare_commit()
         .expect("a device flush requires no journal capacity");

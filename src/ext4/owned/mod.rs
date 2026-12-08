@@ -237,6 +237,40 @@ where
         self.filesystem.statfs()
     }
 
+    /// The most bytes of committed block images this mount holds in memory
+    /// while they wait for their checkpoint.
+    pub fn pending_checkpoint_bytes_maximum(&self) -> usize {
+        self.device.pending_checkpoint_bytes_maximum()
+    }
+
+    /// Bounds the committed block images this mount holds in memory while
+    /// they wait for their checkpoint, which starts at
+    /// [`DEFAULT_PENDING_CHECKPOINT_BYTES_MAXIMUM`](crate::DEFAULT_PENDING_CHECKPOINT_BYTES_MAXIMUM).
+    ///
+    /// When a transaction starts and the copies held exceed `bytes`, with no
+    /// commit in flight and no edit unpublished, every committed transaction
+    /// is checkpointed first. The memory held is then at most `bytes` plus the
+    /// copies of the transactions committed since that check.
+    ///
+    /// A smaller bound holds less memory and checkpoints more often: each
+    /// checkpoint writes the blocks home, flushes the device and rewrites the
+    /// journal superblock, so a block changed in several transactions is
+    /// written home more times than with a larger bound. `usize::MAX`
+    /// checkpoints only for log space, at a flush and at unmount. The bound
+    /// lasts for this mount, across a remount.
+    ///
+    /// With background writeback enabled, the embedder owns the checkpoint.
+    /// Past the bound, the next transaction is refused with an error for which
+    /// [`Ext4Error::requires_journal_progress`](crate::Ext4Error::requires_journal_progress)
+    /// is true, and `writeback_checkpoint_needed` reports true, exactly as when
+    /// the log runs short of space. The embedder answers by sealing progress for
+    /// checkpoint, publishing it, then preparing and publishing the checkpoint.
+    /// It sees that request about once per `bytes` of committed block images, so
+    /// raising the bound trades memory for fewer requests.
+    pub fn set_pending_checkpoint_bytes_maximum(&mut self, bytes: usize) {
+        self.device.set_pending_checkpoint_bytes_maximum(bytes);
+    }
+
     pub fn sync(&mut self) -> Ext4Result<()> {
         self.ensure_mounted("sync:unmounted")?;
         if self.options.readonly {

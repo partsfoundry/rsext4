@@ -158,6 +158,9 @@ pub struct Jbd2Dev<B: BlockIo> {
     abort_state: Option<JournalAbortState>,
     clock: ClockCallback<B>,
     commits: CommitLedger,
+    /// The bound `Ext4::set_pending_checkpoint_bytes_maximum` sets, by default
+    /// `DEFAULT_PENDING_CHECKPOINT_BYTES_MAXIMUM`.
+    pending_checkpoint_bytes_maximum: usize,
 }
 
 impl<B: BlockIo> Jbd2Dev<B> {
@@ -260,6 +263,8 @@ impl<B: BlockIo> Jbd2Dev<B> {
             abort_state: None,
             clock,
             commits: CommitLedger::new(),
+            pending_checkpoint_bytes_maximum:
+                crate::config::DEFAULT_PENDING_CHECKPOINT_BYTES_MAXIMUM,
         }
     }
 

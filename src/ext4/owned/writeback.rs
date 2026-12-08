@@ -139,7 +139,9 @@ where
         self.device.prepare_checkpoint()
     }
 
-    /// Whether the log needs home writeback before another full transaction.
+    /// Whether the log needs home writeback before another full transaction,
+    /// or the committed images held for checkpoint have passed
+    /// [`Self::pending_checkpoint_bytes_maximum`].
     pub fn writeback_checkpoint_needed(&self) -> Ext4Result<bool> {
         self.device.checkpoint_needed()
     }
