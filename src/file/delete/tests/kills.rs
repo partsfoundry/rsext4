@@ -777,7 +777,9 @@ mod mounted {
         create_symbol_link(&mut dev, &mut fs, &long, "/link").unwrap();
         for (path, metadata, data) in [("/d", 1, 0), ("/f", 0, 2), ("/link", 0, 0)] {
             let (number, mut inode) = lookup(&mut fs, &mut dev, path);
-            let owned = inode_owned_blocks(&mut fs, &mut dev, number, &mut inode).unwrap();
+            let owned = inode_owned_blocks(&mut fs, &mut dev, number, &mut inode)
+                .unwrap()
+                .unwrap();
             if path == "/link" {
                 assert_eq!(owned.revoke_records().unwrap(), blocks(&owned.metadata));
                 assert_eq!(blocks(&owned.data), 0);
@@ -815,10 +817,56 @@ mod mounted {
         let extents = ExtentTree::with_filesystem(&mut inode, &fs, number)
             .all_extents(&mut dev)
             .unwrap();
-        let owned = inode_owned_blocks(&mut fs, &mut dev, number, &mut inode).unwrap();
+        let owned = inode_owned_blocks(&mut fs, &mut dev, number, &mut inode)
+            .unwrap()
+            .unwrap();
         assert_eq!(blocks(&owned.data), 4096);
         assert_eq!(owned.data.len(), extents.len());
         assert!(owned.data.len() < 8, "{} runs", owned.data.len());
+    }
+
+    /// A regular file whose runs pass the limit has no plan, so a reap holds
+    /// at most the limit's worth of runs, however many extents the file has.
+    /// A file with exactly the limit's worth is still planned.
+    #[test]
+    fn owned_blocks_of_a_file_past_the_run_limit_are_not_planned() {
+        let (mut dev, mut fs) = mounted();
+        mkfile(&mut dev, &mut fs, "/f", None, None).unwrap();
+        let (number, _) = lookup(&mut fs, &mut dev, "/f");
+        let owned = |dev: &mut Jbd2Dev<MemoryDevice>, fs: &mut Ext4FileSystem| {
+            let (_, mut inode) = lookup(fs, dev, "/f");
+            inode_owned_blocks(fs, dev, number, &mut inode).unwrap()
+        };
+        // Every other block, so that each preallocation is its own extent.
+        let mut extents = 0;
+        let mut planned_at_the_limit = false;
+        while extents <= REAP_RUN_LIMIT {
+            crate::file::preallocate_inode(
+                &mut dev,
+                &mut fs,
+                number,
+                2 * extents as u64 * BLOCK_SIZE as u64,
+                BLOCK_SIZE as u64,
+                crate::PreallocationOptions::KEEP_SIZE,
+            )
+            .unwrap();
+            extents += 1;
+            if extents == REAP_RUN_LIMIT / 2 {
+                let plan = owned(&mut dev, &mut fs).unwrap();
+                assert_eq!(blocks(&plan.data), extents);
+            }
+            // The tree's nodes are runs too, so the limit falls a few
+            // extents before the extent count reaches it.
+            if extents + 8 >= REAP_RUN_LIMIT
+                && let Some(plan) = owned(&mut dev, &mut fs)
+            {
+                let runs = plan.data.len() + plan.metadata.len();
+                assert!(runs <= REAP_RUN_LIMIT, "{runs} runs");
+                planned_at_the_limit |= runs == REAP_RUN_LIMIT;
+            }
+        }
+        assert!(planned_at_the_limit);
+        assert!(owned(&mut dev, &mut fs).is_none());
     }
 
     #[test]

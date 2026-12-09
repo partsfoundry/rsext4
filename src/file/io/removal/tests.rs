@@ -266,8 +266,10 @@ fn a_full_bitmap_cache_adds_a_credit_for_each_group() {
         )
         .unwrap();
         assert_eq!(plan.credits, TransactionCredits::metadata(each + 2));
+        let mut inode = f.inode;
+        let tree = ExtentTree::with_filesystem(&mut inode, &f.fs, f.number);
         assert_eq!(
-            extent_removal_chunk_credits(&f.fs, 0, &[], AbsoluteBN::new(1000), 1),
+            extent_removal_chunk_credits(&f.fs, &mut f.journal, &tree, 0, AbsoluteBN::new(1000), 1),
             Ok(TransactionCredits::metadata(each + 2))
         );
     }
@@ -374,5 +376,65 @@ fn a_removal_that_splits_nothing_leaves_held_blocks_to_the_next_commit() {
         )
         .unwrap();
         assert_eq!(f.journal.held_freed_block_count(), held);
+    }
+}
+
+/// A tree whose two leaves lie in two block groups: the count stops at the
+/// limit, and below it counts each group the walk meets.
+#[test]
+fn external_node_groups_are_counted_up_to_the_limit() {
+    let mut f = fixture();
+    // Two blocks of the long extent, one on each side of the group boundary.
+    let boundary = u64::from(f.fs.superblock.s_first_data_block)
+        + 2 * u64::from(f.fs.superblock.s_blocks_per_group);
+    let leaves = [boundary - 1, boundary].map(AbsoluteBN::new);
+    let groups = leaves.map(|leaf| f.fs.block_allocator.global_to_group(leaf).unwrap().0);
+    assert_ne!(groups[0], groups[1]);
+    let mut inode = f.inode;
+    let mut tree = ExtentTree::with_filesystem(&mut inode, &f.fs, f.number);
+    for (index, leaf) in leaves.into_iter().enumerate() {
+        let logical = 10 * index as u32;
+        tree.write_node_to_block(
+            &mut f.journal,
+            leaf,
+            &ExtentNode::Leaf {
+                header: Ext4ExtentHeader {
+                    eh_magic: Ext4ExtentHeader::EXT4_EXT_MAGIC,
+                    eh_entries: 1,
+                    eh_max: 4,
+                    eh_depth: 0,
+                    eh_generation: 0,
+                },
+                entries: alloc::vec![Ext4Extent::new(logical, 2 + 2 * index as u64, 1)],
+            },
+        )
+        .unwrap();
+    }
+    tree.store_root_to_inode(&ExtentNode::Index {
+        header: Ext4ExtentHeader {
+            eh_magic: Ext4ExtentHeader::EXT4_EXT_MAGIC,
+            eh_entries: 2,
+            eh_max: 4,
+            eh_depth: 1,
+            eh_generation: 0,
+        },
+        entries: leaves
+            .into_iter()
+            .enumerate()
+            .map(|(index, leaf)| Ext4ExtentIdx {
+                ei_block: 10 * index as u32,
+                ei_leaf_lo: leaf.raw() as u32,
+                ei_leaf_hi: (leaf.raw() >> 32) as u16,
+                ei_unused: 0,
+            })
+            .collect(),
+    })
+    .unwrap();
+    for (limit, counted) in [(0, 0), (1, 1), (2, 2), (3, 2)] {
+        assert_eq!(
+            external_node_groups_up_to(&f.fs, &mut f.journal, &tree, limit),
+            Ok(counted),
+            "limit {limit}"
+        );
     }
 }
