@@ -183,10 +183,10 @@ src/file/io/shift.rs:375 # with `>=`, an extent that ends at the range end pushe
 src/file/write/unwritten/completion.rs:66 # the guard only chooses whether a failed conversion restores the leaves and inode captured before it; when admission fails for journal progress the conversion never ran and the restore writes back the same bytes, which the pause still accepts (ext4::owned::tests::write::checkpoint_progress_on_an_external_leaf_still_asks_for_progress), and when the conversion fails inside its transaction the transaction already discards its cached edits, so restoring or not leaves the same mapping either way
 src/file/write/unwritten/completion.rs:112 # a write that ends exactly at the old size stores that same size again, so `>=` changes no stored byte
 src/file/write/detached/mod.rs:120 # `>=` also stores the size when the write ends exactly at it, and storing the size the inode already holds changes nothing
-src/blockdev/journal/mod.rs:204 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
-src/blockdev/journal/mod.rs:205 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
-src/blockdev/journal/mod.rs:206 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
-src/blockdev/journal/mod.rs:351 # `|` to `^` is the same value: WriteFlags::METADATA is 1 << 1 and WriteFlags::FUA is 1 << 0, so no bit is set in both operands
+src/blockdev/journal/mod.rs:207 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
+src/blockdev/journal/mod.rs:208 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
+src/blockdev/journal/mod.rs:209 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
+src/blockdev/journal/mod.rs:355 # `|` to `^` is the same value: WriteFlags::METADATA is 1 << 1 and WriteFlags::FUA is 1 << 0, so no bit is set in both operands
 src/extents_tree/parse.rs:67 # unreachable: line 42 bounds entries by eh_max and eh_max by the buffer capacity, so offset + size never passes the length, and offset - size never does either
 src/extents_tree/parse.rs:84 # unreachable: line 42 bounds entries by eh_max and eh_max by the buffer capacity, so offset + size never passes the length, and offset - size never does either
 src/extents_tree/parse.rs:390 # | to ^ is the same value: ei_leaf_hi is shifted past the 32 bits that ei_leaf_lo occupies, so no bit is set in both

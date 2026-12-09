@@ -140,6 +140,21 @@ Kani prints that line for a message built at runtime. Then it prints `VERIFICATI
 ends with `Complete - 0 successfully verified harnesses, 1 failures, 1 total.`, and `cargo kani`
 exits 1. Each patch's opening lines name the check it expects to fail.
 
+A mount that may lose power between writes freezes the volume when it falls idle. `freeze`
+commits and checkpoints the journal, then writes a superblock that marks the volume clean with no
+journal to recover, so a check or a mount after a power loss finds nothing to replay. The mount
+stays writable: the next change publishes the recovery flag again, durably, before its transaction
+reaches the journal.
+
+```rust
+use rsext4::FreezeOutcome;
+
+match filesystem.freeze()? {
+    FreezeOutcome::Clean => assert!(filesystem.is_frozen()),
+    FreezeOutcome::Committed => {} // an orphan is live, or the volume has no journal
+}
+```
+
 ## BUGS
 
 - `Ext4::mount` refuses, with `UnsupportedFeature`, an image that sets an incompatible feature
@@ -159,6 +174,12 @@ exits 1. Each patch's opening lines name the check it expects to fail.
   no room for one more: at most one block for each level of the tree, and one more. Without them it
   returns `NoSpace` and removes nothing. A block range that the same call zeroed at either end of
   the hole stays zeroed.
+- `freeze` only commits while an orphaned inode is live, an open file with no link left or a
+  truncate that has not finished, since orphan recovery at the next mount needs the recovery flag
+  set. It returns `Committed`, and a later `freeze`, once the mount reaps the orphan, returns
+  `Clean`.
+- `freeze` sets the valid flag in the superblock it writes, so a frozen volume reads as cleanly
+  unmounted, where Linux leaves the valid flag clear on a frozen mounted volume.
 - The crate's names, comments and documentation follow upstream's conventions, not those of the
   other crates that share these workflows, because a change written to upstream's conventions can go
   upstream unchanged.

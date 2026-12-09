@@ -161,6 +161,9 @@ pub struct Jbd2Dev<B: BlockIo> {
     /// The bound `Ext4::set_pending_checkpoint_bytes_maximum` sets, by default
     /// `DEFAULT_PENDING_CHECKPOINT_BYTES_MAXIMUM`.
     pending_checkpoint_bytes_maximum: usize,
+    /// Set while a freeze has cleared `RECOVER` on the medium. No transaction
+    /// may then reach the log until `RECOVER` is published again.
+    recovery_withdrawn: bool,
 }
 
 impl<B: BlockIo> Jbd2Dev<B> {
@@ -265,6 +268,7 @@ impl<B: BlockIo> Jbd2Dev<B> {
             commits: CommitLedger::new(),
             pending_checkpoint_bytes_maximum:
                 crate::config::DEFAULT_PENDING_CHECKPOINT_BYTES_MAXIMUM,
+            recovery_withdrawn: false,
         }
     }
 
