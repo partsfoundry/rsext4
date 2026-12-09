@@ -185,9 +185,9 @@ match filesystem.freeze()? {
   often than log blocks, but a checkpoint of many transactions still makes one device request per
   block before its flush.
 - A mount with a journal holds a list of every block of the journal for as long as it is mounted,
-  since the journal addresses its blocks through that list: 2 MiB for a 1 GiB journal of 4 KiB
-  blocks, and up to one entry per block of the device for a crafted image. Every other reader looks
-  blocks up when it reaches them (#204).
+  since the journal addresses its blocks through that list. The list takes 2 MiB for a 1 GiB journal
+  of 4 KiB blocks, and up to one entry per block of the device for a crafted image. Every other
+  reader looks blocks up when it reaches them (#204).
 - The crate's names, comments and documentation follow upstream's conventions, not those of the
   other crates that share these workflows, because a change written to upstream's conventions can go
   upstream unchanged.
