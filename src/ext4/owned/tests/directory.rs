@@ -373,3 +373,43 @@ fn set_index_entries(block: &mut [u8], offset: usize, tail: usize, entries: &[(u
         block[at + 4..at + 8].copy_from_slice(&logical.to_le_bytes());
     }
 }
+
+/// A linear directory of several blocks reads back whole, a page at a time,
+/// with each page resuming from the cursor the last one ended on.
+#[test]
+fn a_linear_directory_of_several_blocks_reads_back_in_pages() {
+    let mut mount = mounted_filesystem();
+    mount.filesystem.superblock.s_feature_compat &=
+        !crate::superblock::Ext4Superblock::EXT4_FEATURE_COMPAT_DIR_INDEX;
+    let directory = create_subdirectory(&mut mount, b"linear");
+    let mut expected = alloc::vec![b".".to_vec(), b"..".to_vec()];
+    for index in 0..LONG_NAME_COUNT {
+        let name = alloc::format!("{index:03}{}", "n".repeat(200));
+        mount
+            .create_regular_file(
+                context(),
+                directory,
+                FileName::new(name.as_bytes()).unwrap(),
+                FilePermissions::new(0o600).unwrap(),
+            )
+            .unwrap();
+        expected.push(name.into_bytes());
+    }
+    let inode = mount
+        .filesystem
+        .get_inode_by_num(&mut mount.device, directory)
+        .unwrap();
+    assert!(!inode.is_htree_indexed());
+    assert!(inode.size() >= 3 * mount.filesystem.block_size() as u64);
+    drop_directory_blocks(&mut mount);
+
+    let mut found = Vec::new();
+    let mut cursor = DirectoryCursor::Start;
+    while cursor != DirectoryCursor::End {
+        let page = mount.read_directory(directory, cursor, 7).unwrap();
+        let Some(last) = page.last() else { break };
+        cursor = last.next_cursor;
+        found.extend(page.into_iter().map(|entry| entry.name));
+    }
+    assert_eq!(found, expected);
+}

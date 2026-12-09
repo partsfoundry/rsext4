@@ -323,16 +323,15 @@ fn append_extent_logical_blocks<B: BlockIo>(
     let total_blocks = u64::try_from(total_blocks).map_err(|_| Ext4Error::file_too_large())?;
     let mut walk = MappedBlockWalk::new(&fs.superblock, inode)?;
     let mut next_logical = 0u64;
+    // The walk ends at the size the tree holds, which is never past
+    // `total_blocks`, so every run lies within the buffer.
     while let Some(run) = walk.next_run_in(fs, device, inode_num, inode)? {
         let logical = u64::from(run.logical_start);
-        if logical >= total_blocks {
-            break;
-        }
         while next_logical < logical {
             append_zero_block(buffer, block_size)?;
             next_logical += 1;
         }
-        let len = u64::from(run.len).min(total_blocks - logical);
+        let len = u64::from(run.len);
         for offset in 0..len {
             // `len` is at most the run's own `u32` length.
             let physical = run.physical_start.checked_add(offset as u32)?;

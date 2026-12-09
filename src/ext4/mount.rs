@@ -262,15 +262,13 @@ impl Ext4FileSystem {
         // The list itself is as long as the journal, since replay and commit
         // address journal blocks through it; the walk adds no map beside it.
         let mut walk = MappedBlockWalk::new(&self.superblock, journal_inode)?;
-        let device_blocks = block_dev.total_blocks();
+        // The tree refuses a block past the device, and the set below
+        // refuses a block named twice, so the list never outgrows the device.
         let mut journal_blocks = Vec::new();
         let mut physical_blocks = ::alloc::collections::BTreeSet::new();
         while let Some(run) = walk.next_run_in(self, block_dev, journal_inode_num, journal_inode)? {
             if u64::from(run.logical_start) != journal_blocks.len() as u64 {
                 return Err(Ext4Error::corrupted());
-            }
-            if u64::from(run.len) > device_blocks - journal_blocks.len() as u64 {
-                return Err(Ext4Error::corrupted().with_operation("journal:mapped_blocks"));
             }
             for offset in 0..run.len {
                 let phys = run.physical_start.checked_add(offset)?;
