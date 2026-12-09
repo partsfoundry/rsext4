@@ -17,9 +17,11 @@ struct MemoryDevice {
 }
 
 impl BlockIo for MemoryDevice {
-    fn write(&mut self, buffer: &[u8], sector: SectorId, _count: u32) -> Ext4Result<()> {
+    fn write(&mut self, buffer: &[u8], sector: SectorId, count: u32) -> Ext4Result<()> {
         let start = sector.as_usize()? * BLOCK_SIZE;
-        self.written.borrow_mut().push(sector.raw());
+        // One entry per block, so a run of blocks in one write counts each.
+        let blocks = sector.raw()..sector.raw() + u64::from(count);
+        self.written.borrow_mut().extend(blocks);
         self.bytes
             .get_mut(start..start + buffer.len())
             .ok_or_else(Ext4Error::io)?

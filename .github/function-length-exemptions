@@ -24,7 +24,7 @@ src/file/xattr.rs failed_split_store_inode_publish_restores_inline_value_and_all
 src/hashtree/mutation.rs make_indexed_directory 142 upstream code, unchanged
 src/hashtree/mutation.rs split_leaf_and_insert 142 upstream code, unchanged but for the shared logical block check
 src/jbd2/jbd2.rs JBD2DEVSYSTEM::parse_replay_tags 120 upstream code, unchanged
-src/jbd2/jbd2.rs JBD2DEVSYSTEM::write_committing_transaction 246 upstream code, unchanged
+src/jbd2/jbd2.rs JBD2DEVSYSTEM::write_committing_transaction 255 upstream code, unchanged but for the log blocks queued as runs (log_run.rs) and the run written before the data flush
 src/jbd2/jbd2.rs JBD2DEVSYSTEM::scan_one_transaction 214 upstream code, unchanged
 src/jbd2/jbd2.rs JBD2DEVSYSTEM::replay_transaction 117 upstream code, unchanged
 src/jbd2/jbd2.rs JBD2DEVSYSTEM::replay_with_preview 101 upstream code, unchanged

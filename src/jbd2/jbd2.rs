@@ -20,7 +20,7 @@ use crate::{
     ext4::*,
     file::*,
     io::WriteFlags,
-    jbd2::jbdstruct::*,
+    jbd2::{jbdstruct::*, log_run::LogRun},
     metadata::Ext4InodeMetadataUpdate,
     runtime::JournalReplayPhase,
 };
@@ -676,6 +676,7 @@ impl JBD2DEVSYSTEM {
         tid: u32,
         block_size: usize,
         revoked_blocks: &[AbsoluteBN],
+        run: &mut LogRun,
     ) -> Ext4Result<()> {
         let has_block_checksums = self.checksum_mode()?.has_block_checksums();
         let has_64bit = self.has_incompat_feature(JBD2_FEATURE_INCOMPAT_64BIT);
@@ -738,8 +739,8 @@ impl JBD2DEVSYSTEM {
                         })?;
                 revoke_buffer[record_end..].copy_from_slice(&checksum.to_be_bytes());
             }
-            let revoke_block = self.set_next_log_block_with_mapping(block_dev, journal_blocks)?;
-            block_dev.write(&revoke_buffer, revoke_block, 1)?;
+            let revoke_block = self.next_log_block_after_run(block_dev, journal_blocks, run)?;
+            run.push(block_dev, revoke_block, &revoke_buffer)?;
         }
         Ok(())
     }
@@ -882,7 +883,17 @@ impl JBD2DEVSYSTEM {
 
         // Linux switches the committing transaction's revoke table first and
         // emits those records before descriptor/payload logging.
-        self.write_revoke_records(block_dev, journal_blocks, tid, block_size, &revoked_blocks)?;
+        // Each physically contiguous run of the log blocks below goes out in
+        // one device write, and every run is written before the data flush.
+        let mut run = LogRun::new();
+        self.write_revoke_records(
+            block_dev,
+            journal_blocks,
+            tid,
+            block_size,
+            &revoked_blocks,
+            &mut run,
+        )?;
         self.transition_committing_transaction(Jbd2CommitPhase::Flush, Jbd2CommitPhase::Commit)?;
 
         let mut compat_checksum = u32::MAX;
@@ -995,14 +1006,14 @@ impl JBD2DEVSYSTEM {
             // Linux interleaves every descriptor with the payload blocks
             // described by that descriptor, then writes one final commit.
             let descriptor_block =
-                self.set_next_log_block_with_mapping(block_dev, journal_blocks)?;
+                self.next_log_block_after_run(block_dev, journal_blocks, &mut run)?;
             if checksum_mode == Jbd2ChecksumMode::CompatChecksum {
                 compat_checksum = jbd2_compat_checksum_append(compat_checksum, &desc_buffer);
             }
-            block_dev.write(&desc_buffer, descriptor_block, 1)?;
+            run.push(block_dev, descriptor_block, &desc_buffer)?;
             for update_index in payload_offset..payload_end {
                 let payload_block =
-                    self.set_next_log_block_with_mapping(block_dev, journal_blocks)?;
+                    self.next_log_block_after_run(block_dev, journal_blocks, &mut run)?;
                 let transaction = self.committing_transaction.as_ref().ok_or_else(|| {
                     Ext4Error::corrupted().with_operation("jbd2:missing_committing_transaction")
                 })?;
@@ -1010,10 +1021,11 @@ impl JBD2DEVSYSTEM {
                 if checksum_mode == Jbd2ChecksumMode::CompatChecksum {
                     compat_checksum = jbd2_compat_checksum_append(compat_checksum, payload.bytes());
                 }
-                block_dev.write(payload.bytes(), payload_block, 1)?;
+                run.push(block_dev, payload_block, payload.bytes())?;
             }
             payload_offset = payload_end;
         }
+        run.write(block_dev)?;
 
         self.transition_committing_transaction(
             Jbd2CommitPhase::Commit,
@@ -1902,6 +1914,7 @@ pub fn create_journal_entry<B: BlockIo>(
 #[cfg(not(miri))]
 mod tests {
     mod kills;
+    mod log_runs;
 
     use alloc::{vec, vec::Vec};
 
