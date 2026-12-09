@@ -122,7 +122,7 @@ fn crafted() -> (Ext4FileSystem, Jbd2Dev<Disk>) {
     mkfile(&mut device, &mut fs, "/d/x", None, None).unwrap();
 
     let (number, mut inode) = get_file_inode(&mut fs, &mut device, "/d").unwrap().unwrap();
-    let first = resolve_inode_block(&mut fs, &mut device, number, &mut inode, 0)
+    let first = resolve_inode_block(&fs, &mut device, number, &mut inode, 0)
         .unwrap()
         .unwrap();
     let mut entries = vec![Ext4Extent::new(0, first.raw(), 1)];

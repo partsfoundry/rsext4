@@ -180,9 +180,11 @@ fn the_block_map_accepts_as_many_blocks_as_the_device_holds() {
 
 /// An extent inode holding `entries` in its root, sized to `size_blocks`.
 fn inode_with_extents(entries: Vec<Ext4Extent>, size_blocks: u64) -> Ext4Inode {
-    let mut inode = Ext4Inode::default();
-    inode.i_mode = Ext4Inode::S_IFREG;
-    inode.i_flags |= Ext4Inode::EXT4_EXTENTS_FL;
+    let mut inode = Ext4Inode {
+        i_mode: Ext4Inode::S_IFREG,
+        i_flags: Ext4Inode::EXT4_EXTENTS_FL,
+        ..Ext4Inode::default()
+    };
     inode.write_extend_header();
     let root = ExtentNode::Leaf {
         header: Ext4ExtentHeader {
