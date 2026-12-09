@@ -54,13 +54,14 @@ pub fn need_redundant_backup(gid: u32) -> bool {
 /// Returns whether `number` is an exact power of `base`, `base^0 = 1` included.
 ///
 /// Zero answers `false` for every base, and a base of zero or one answers
-/// `false` for every number but one: zero is a multiple of every base and
-/// dividing by one changes nothing, so the loop below would never end.
+/// `false` for every number but one.
 pub fn is_numbers_power(number: usize, base: usize) -> bool {
     let mut tmp_number = number;
     if tmp_number == 1 {
         return true;
     }
+    // Zero is a multiple of every base, and dividing by one changes nothing,
+    // so the loop below would never end for either.
     if tmp_number == 0 || base < 2 {
         return false;
     }
