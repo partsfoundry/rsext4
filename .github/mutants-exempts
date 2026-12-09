@@ -87,15 +87,15 @@ src/hashtree/mutation.rs:248 # both blocks are appended to a one-block directory
 src/jbd2/jbd2.rs:227 # the amount reserved only sets spare capacity of the vector, which no result reads, so `-` and `+` change no observable value
 src/jbd2/jbd2.rs:409 # the high half is shifted past bit 32 and the low half has no bits there, so `|` and `^` give the same block number
 src/jbd2/jbd2.rs:459 # the high half is shifted past bit 32 and the low half has no bits there, so `|` and `^` give the same block number
-src/jbd2/jbd2.rs:900 # the replay stops at the last tag flag, so tags left over from an earlier descriptor are never read and clearing the buffer cannot change a result
-src/jbd2/jbd2.rs:983 # the tag capacity computed from the block size keeps the offset within the descriptor, so this check cannot fail
-src/jbd2/jbd2.rs:1077 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
-src/jbd2/jbd2.rs:1083 # the committing transaction always ends in the journal flush phase with the current sequence, so neither half can be true on its own
+src/jbd2/jbd2.rs:911 # the replay stops at the last tag flag, so tags left over from an earlier descriptor are never read and clearing the buffer cannot change a result
+src/jbd2/jbd2.rs:994 # the tag capacity computed from the block size keeps the offset within the descriptor, so this check cannot fail
+src/jbd2/jbd2.rs:1089 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
+src/jbd2/jbd2.rs:1095 # the committing transaction always ends in the journal flush phase with the current sequence, so neither half can be true on its own
 src/jbd2/jbd2.rs:611 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
 src/jbd2/jbd2.rs:626 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
-src/jbd2/jbd2.rs:1133 # the set is only extended to filter transactions that are still to be scanned, and after the oldest selected transaction there are none, so extending it once more, after the oldest selected transaction, changes no write
-src/jbd2/jbd2.rs:1161 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
-src/jbd2/jbd2.rs:1862 # the file type bits and the permission bits share no bits, so `|` and `^` are the same value
+src/jbd2/jbd2.rs:1145 # the set is only extended to filter transactions that are still to be scanned, and after the oldest selected transaction there are none, so extending it once more, after the oldest selected transaction, changes no write
+src/jbd2/jbd2.rs:1173 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
+src/jbd2/jbd2.rs:1874 # the file type bits and the permission bits share no bits, so `|` and `^` are the same value
 src/disknode/inode.rs:75 # the header bytes that these indices reach are all zero
 src/disknode/inode.rs:76 # the header bytes that these indices reach are all zero
 src/disknode/inode.rs:114 # the two halves of the value do not share bits, so | and ^ agree

@@ -180,6 +180,10 @@ match filesystem.freeze()? {
   `Clean`.
 - `freeze` sets the valid flag in the superblock it writes, so a frozen volume reads as cleanly
   unmounted, where Linux leaves the valid flag clear on a frozen mounted volume.
+- A checkpoint writes each journaled block to its home location with a device write of its own,
+  where a commit writes each contiguous run of its log blocks in one. Home blocks are scattered more
+  often than log blocks, but a checkpoint of many transactions still makes one device request per
+  block before its flush.
 - The crate's names, comments and documentation follow upstream's conventions, not those of the
   other crates that share these workflows, because a change written to upstream's conventions can go
   upstream unchanged.

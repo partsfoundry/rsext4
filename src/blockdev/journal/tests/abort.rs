@@ -6,8 +6,8 @@ use super::*;
 fn commit_fault_matrix_aborts_at_every_write_and_flush_boundary() {
     let write_stages = [
         "open-superblock",
-        "descriptor",
-        "payload",
+        // The descriptor and its payload block are one contiguous run, so one write.
+        "descriptor-and-payload",
         "commit",
         "checkpoint",
         "close-superblock",
@@ -232,7 +232,7 @@ fn assert_commit_stage_fault_aborts_journal(device: MemBlockDev, stage: &str) {
     assert_eq!(state.cause.kind(), crate::Ext4ErrorKind::Io, "{stage}");
     assert_eq!(state.persistence_error, None, "{stage}");
     let expected_fua_writes = match stage {
-        "open-superblock" | "descriptor" | "payload" | "descriptor-payload-barrier" => 1,
+        "open-superblock" | "descriptor-and-payload" | "descriptor-payload-barrier" => 1,
         "commit" | "checkpoint" | "checkpoint-barrier" => 2,
         "close-superblock" => 3,
         _ => panic!("unknown commit fault stage: {stage}"),
