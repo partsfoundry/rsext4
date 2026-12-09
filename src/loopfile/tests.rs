@@ -271,6 +271,17 @@ fn a_walk_stops_at_the_last_block_the_size_holds() {
 }
 
 #[test]
+fn a_walk_reaches_the_last_block_an_extent_can_address() {
+    let (mut fs, mut journal) = mounted();
+    let first_free = fs.alloc_block(&mut journal).expect("block").raw();
+    // Logical blocks are 32 bits, so a walk holds blocks up to 2^32 whatever
+    // larger size the inode claims; a block just below that bound is walked.
+    let mut inode = inode_with_extents(vec![Ext4Extent::new(u32::MAX - 1, first_free, 1)], 1 << 33);
+    let runs = walk_runs(&fs, &mut journal, &mut inode, u64::from(u32::MAX - 1)).expect("walk");
+    assert_eq!(runs, vec![(u32::MAX - 1, first_free, 1)]);
+}
+
+#[test]
 fn a_walk_skips_unwritten_extents() {
     let (mut fs, mut journal) = mounted();
     let first_free = fs.alloc_block(&mut journal).expect("block").raw();
