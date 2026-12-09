@@ -37,8 +37,13 @@ fn protected_mount() -> (ProtectedMount, MemoryDevice, usize) {
         .filesystem
         .get_inode_by_num(&mut mount.device, number)
         .unwrap();
-    let block = resolve_inode_blocks(&mut mount.filesystem, &mut mount.device, number, &mut inode)
-        .unwrap()[&0];
+    let block = crate::loopfile::resolve_inode_blocks(
+        &mut mount.filesystem,
+        &mut mount.device,
+        number,
+        &mut inode,
+    )
+    .unwrap()[&0];
     let superblock = &mut mount.filesystem.superblock;
     superblock.s_mmp_block = block.raw();
     superblock.s_mmp_interval = 5;

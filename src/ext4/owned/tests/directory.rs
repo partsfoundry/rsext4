@@ -42,7 +42,7 @@ fn physical_block(mount: &mut TestMount, directory: InodeNumber, logical: u32) -
         .filesystem
         .get_inode_by_num(&mut mount.device, directory)
         .unwrap();
-    resolve_inode_blocks(
+    crate::loopfile::resolve_inode_blocks(
         &mut mount.filesystem,
         &mut mount.device,
         directory,

@@ -1,13 +1,14 @@
 //! Directory parsers consume the shared independent inode block reader.
 
-use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
+use alloc::{sync::Arc, vec::Vec};
 
 use super::*;
 use crate::{
     bmalloc::AbsoluteBN,
     dir::DirectoryBlockRead,
     ext4::owned::block_read::{IndependentBlockRead, InodeBlockKind},
-    loopfile::{resolve_inode_block_with_reader, resolve_inode_blocks_with_reader},
+    extents_tree::ExtentRun,
+    loopfile::{MappedBlockWalk, resolve_inode_block_with_reader},
     superblock::Ext4Superblock,
 };
 
@@ -46,10 +47,10 @@ impl<D: BlockIo, C: DirectoryReadCache> DirectoryBlockRead for IndependentDirect
         )
     }
 
-    fn mapped_blocks(&mut self) -> Ext4Result<BTreeMap<u32, AbsoluteBN>> {
+    fn next_mapped_run(&mut self, walk: &mut MappedBlockWalk) -> Ext4Result<Option<ExtentRun>> {
         let snapshot = self.blocks.snapshot().clone();
         let mut inode = snapshot.inode;
-        resolve_inode_blocks_with_reader(
+        walk.next_run(
             snapshot.context(),
             &mut self.blocks,
             snapshot.number,

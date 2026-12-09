@@ -302,102 +302,112 @@ where
         }
 
         let block_size = self.filesystem.block_size();
-        let mappings = resolve_inode_blocks(
-            &mut self.filesystem,
-            &mut self.device,
-            directory,
-            &mut inode,
+        // Each run is looked up when the read reaches it, from the block that
+        // holds the cursor, so the read never holds the directory's whole
+        // block map.
+        let mut walk = MappedBlockWalk::starting_at(
+            &self.filesystem.superblock,
+            &inode,
+            offset / block_size as u64,
         )?;
         let mut output = Vec::new();
-        for (logical_block, physical_block) in mappings {
-            let block_base = u64::from(logical_block)
-                .checked_mul(block_size as u64)
-                .ok_or_else(Ext4Error::overflow)?;
-            let block_end = block_base
-                .checked_add(block_size as u64)
-                .ok_or_else(Ext4Error::overflow)?;
-            if block_end <= offset {
-                continue;
-            }
+        while let Some(run) =
+            walk.next_run_in(&self.filesystem, &mut self.device, directory, &mut inode)?
+        {
+            for block in 0..run.len {
+                let logical_block = run.logical_start + block;
+                let physical_block = run.physical_start.checked_add(block)?;
+                let block_base = u64::from(logical_block)
+                    .checked_mul(block_size as u64)
+                    .ok_or_else(Ext4Error::overflow)?;
+                let block_end = block_base
+                    .checked_add(block_size as u64)
+                    .ok_or_else(Ext4Error::overflow)?;
+                if block_end <= offset {
+                    continue;
+                }
 
-            let cached = self
-                .filesystem
-                .datablock_cache
-                .get_or_load(&mut self.device, physical_block)?;
-            let data = &cached.data;
-            let checksum_ok = if inode.is_htree_indexed() {
-                verify_ext4_dx_checksum(
-                    &self.filesystem.superblock,
-                    directory.raw(),
-                    inode.i_generation,
-                    data,
-                )
-                .unwrap_or_else(|| {
+                let cached = self
+                    .filesystem
+                    .datablock_cache
+                    .get_or_load(&mut self.device, physical_block)?;
+                let data = &cached.data;
+                let checksum_ok = if inode.is_htree_indexed() {
+                    verify_ext4_dx_checksum(
+                        &self.filesystem.superblock,
+                        directory.raw(),
+                        inode.i_generation,
+                        data,
+                    )
+                    .unwrap_or_else(|| {
+                        verify_ext4_dirblock_checksum(
+                            &self.filesystem.superblock,
+                            directory.raw(),
+                            inode.i_generation,
+                            data,
+                        )
+                    })
+                } else {
                     verify_ext4_dirblock_checksum(
                         &self.filesystem.superblock,
                         directory.raw(),
                         inode.i_generation,
                         data,
                     )
-                })
-            } else {
-                verify_ext4_dirblock_checksum(
-                    &self.filesystem.superblock,
-                    directory.raw(),
-                    inode.i_generation,
-                    data,
-                )
-            };
-            if !checksum_ok {
-                return Err(Ext4Error::checksum().with_operation("directory:block"));
-            }
-
-            let mut position = 0usize;
-            while position < data.len() {
-                let header = data.get(position..position + 8).ok_or_else(|| {
-                    Ext4Error::corrupted().with_operation("directory:record_header")
-                })?;
-                let inode_raw = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
-                let record_len = usize::from(u16::from_le_bytes([header[4], header[5]]));
-                let name_len = usize::from(header[6]);
-                let file_type = header[7];
-                let record_end = position.checked_add(record_len).ok_or_else(|| {
-                    Ext4Error::corrupted().with_operation("directory:record_overflow")
-                })?;
-                if record_len < 8
-                    || !record_len.is_multiple_of(4)
-                    || record_end > data.len()
-                    || name_len > record_len - 8
-                {
-                    return Err(Ext4Error::corrupted().with_operation("directory:record"));
+                };
+                if !checksum_ok {
+                    return Err(Ext4Error::checksum().with_operation("directory:block"));
                 }
 
-                let entry_offset = block_base
-                    .checked_add(position as u64)
-                    .ok_or_else(Ext4Error::overflow)?;
-                let next_offset = block_base
-                    .checked_add(record_end as u64)
-                    .ok_or_else(Ext4Error::overflow)?;
-                if inode_raw != 0 && entry_offset >= offset {
-                    let inode_number = InodeNumber::new(inode_raw)
-                        .map_err(|_| Ext4Error::corrupted().with_operation("directory:inode"))?;
-                    let name = data[position + 8..position + 8 + name_len].to_vec();
-                    FileName::new(&name).map_err(|_| {
-                        Ext4Error::corrupted().with_operation("directory:stored_name")
+                let mut position = 0usize;
+                while position < data.len() {
+                    let header = data.get(position..position + 8).ok_or_else(|| {
+                        Ext4Error::corrupted().with_operation("directory:record_header")
                     })?;
-                    output.push(DirectoryEntry {
-                        inode: inode_number,
-                        file_type: DirectoryEntryType::from_disk(file_type)?,
-                        name,
-                        next_cursor: DirectoryCursor::Linear {
-                            offset: next_offset,
-                        },
-                    });
-                    if output.len() == max_entries {
-                        return Ok(output);
+                    let inode_raw =
+                        u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+                    let record_len = usize::from(u16::from_le_bytes([header[4], header[5]]));
+                    let name_len = usize::from(header[6]);
+                    let file_type = header[7];
+                    let record_end = position.checked_add(record_len).ok_or_else(|| {
+                        Ext4Error::corrupted().with_operation("directory:record_overflow")
+                    })?;
+                    if record_len < 8
+                        || !record_len.is_multiple_of(4)
+                        || record_end > data.len()
+                        || name_len > record_len - 8
+                    {
+                        return Err(Ext4Error::corrupted().with_operation("directory:record"));
                     }
+
+                    let entry_offset = block_base
+                        .checked_add(position as u64)
+                        .ok_or_else(Ext4Error::overflow)?;
+                    let next_offset = block_base
+                        .checked_add(record_end as u64)
+                        .ok_or_else(Ext4Error::overflow)?;
+                    if inode_raw != 0 && entry_offset >= offset {
+                        let inode_number = InodeNumber::new(inode_raw).map_err(|_| {
+                            Ext4Error::corrupted().with_operation("directory:inode")
+                        })?;
+                        let name = data[position + 8..position + 8 + name_len].to_vec();
+                        FileName::new(&name).map_err(|_| {
+                            Ext4Error::corrupted().with_operation("directory:stored_name")
+                        })?;
+                        output.push(DirectoryEntry {
+                            inode: inode_number,
+                            file_type: DirectoryEntryType::from_disk(file_type)?,
+                            name,
+                            next_cursor: DirectoryCursor::Linear {
+                                offset: next_offset,
+                            },
+                        });
+                        if output.len() == max_entries {
+                            return Ok(output);
+                        }
+                    }
+                    position = record_end;
                 }
-                position = record_end;
             }
         }
         Ok(output)

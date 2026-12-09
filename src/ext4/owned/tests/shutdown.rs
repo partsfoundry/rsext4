@@ -63,8 +63,13 @@ fn each_undrained_record_alone_refuses_the_unmount() {
         .filesystem
         .get_inode_by_num(&mut mount.device, root)
         .unwrap();
-    let block = resolve_inode_blocks(&mut mount.filesystem, &mut mount.device, root, &mut inode)
-        .unwrap()[&0];
+    let block = crate::loopfile::resolve_inode_blocks(
+        &mut mount.filesystem,
+        &mut mount.device,
+        root,
+        &mut inode,
+    )
+    .unwrap()[&0];
     mount
         .filesystem
         .datablock_cache

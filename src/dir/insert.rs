@@ -86,19 +86,18 @@ pub(crate) fn insert_dir_entry_raw<B: BlockIo>(
     let mut inserted = false;
     let mut modified_phys: Option<AbsoluteBN> = None;
 
-    // Try to satisfy the insertion inside already mapped directory blocks first.
-    let blocks = resolve_inode_blocks(fs, device, parent_ino_num, parent_inode)?;
-
+    // Try to satisfy the insertion inside already mapped directory blocks
+    // first. Each block is looked up when the scan reaches it, so the scan
+    // never holds the directory's whole block map.
     for lbn in 0..total_blocks {
         if modified_phys.is_some() {
             break;
         }
 
-        let phys = match blocks.get(&(lbn as u32)) {
-            Some(&b) => b,
-            None => {
-                return Err(Ext4Error::corrupted());
-            }
+        let logical = u32::try_from(lbn).map_err(|_| Ext4Error::corrupted())?;
+        let Some(phys) = resolve_inode_block(fs, device, parent_ino_num, parent_inode, logical)?
+        else {
+            return Err(Ext4Error::corrupted());
         };
 
         fs.datablock_cache.modify_metadata(device, phys, |data| {

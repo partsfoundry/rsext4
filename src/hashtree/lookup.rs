@@ -348,64 +348,56 @@ impl HashTreeManager {
         reader: &mut R,
         target_name: &[u8],
     ) -> Result<HashTreeSearchResult, HashTreeError> {
-        let total_size =
-            usize::try_from(reader.inode_size()).map_err(|_| HashTreeError::BlockOutOfRange)?;
-        let block_bytes = reader.block_size();
-        let total_blocks = if total_size == 0 {
-            0
-        } else {
-            total_size.div_ceil(block_bytes)
-        };
+        usize::try_from(reader.inode_size()).map_err(|_| HashTreeError::BlockOutOfRange)?;
 
-        let blocks_map = reader.mapped_blocks()?;
-
-        for lbn in 0..total_blocks {
-            let phys = match blocks_map.get(&(lbn as u32)) {
-                Some(block) => *block,
-                None => continue,
-            };
-
-            let block_data = reader.read_block(phys)?;
-            let checksum_ok = if reader.inode().is_htree_indexed() {
-                crate::checksum::verify_ext4_dx_checksum(
-                    reader.superblock(),
-                    reader.directory().raw(),
-                    reader.inode().i_generation,
-                    &block_data,
-                )
-                .unwrap_or_else(|| {
+        // Each run is looked up when the scan reaches it, so the scan never
+        // holds the directory's whole block map.
+        let mut walk = reader.mapped_block_walk(0)?;
+        while let Some(run) = reader.next_mapped_run(&mut walk)? {
+            for block in 0..run.len {
+                let phys = run.physical_start.checked_add(block)?;
+                let block_data = reader.read_block(phys)?;
+                let checksum_ok = if reader.inode().is_htree_indexed() {
+                    crate::checksum::verify_ext4_dx_checksum(
+                        reader.superblock(),
+                        reader.directory().raw(),
+                        reader.inode().i_generation,
+                        &block_data,
+                    )
+                    .unwrap_or_else(|| {
+                        crate::checksum::verify_ext4_dirblock_checksum(
+                            reader.superblock(),
+                            reader.directory().raw(),
+                            reader.inode().i_generation,
+                            &block_data,
+                        )
+                    })
+                } else {
                     crate::checksum::verify_ext4_dirblock_checksum(
                         reader.superblock(),
                         reader.directory().raw(),
                         reader.inode().i_generation,
                         &block_data,
                     )
-                })
-            } else {
-                crate::checksum::verify_ext4_dirblock_checksum(
-                    reader.superblock(),
-                    reader.directory().raw(),
-                    reader.inode().i_generation,
-                    &block_data,
-                )
-            };
-            if !checksum_ok {
-                return Err(HashTreeError::Filesystem(
-                    crate::Ext4Error::checksum().with_operation("htree:linear"),
-                ));
-            }
+                };
+                if !checksum_ok {
+                    return Err(HashTreeError::Filesystem(
+                        crate::Ext4Error::checksum().with_operation("htree:linear"),
+                    ));
+                }
 
-            if let Some((entry, offset)) =
-                classic_dir::find_entry_with_offset(&block_data, target_name)
-                && entry.file_type != Ext4DirEntryTail::RESERVED_FT
-            {
-                return Ok(HashTreeSearchResult {
-                    inode: InodeNumber::new(entry.inode)
-                        .map_err(|_| HashTreeError::CorruptedHashTree)?,
-                    file_type: entry.file_type,
-                    block_num: phys,
-                    offset,
-                });
+                if let Some((entry, offset)) =
+                    classic_dir::find_entry_with_offset(&block_data, target_name)
+                    && entry.file_type != Ext4DirEntryTail::RESERVED_FT
+                {
+                    return Ok(HashTreeSearchResult {
+                        inode: InodeNumber::new(entry.inode)
+                            .map_err(|_| HashTreeError::CorruptedHashTree)?,
+                        file_type: entry.file_type,
+                        block_num: phys,
+                        offset,
+                    });
+                }
             }
         }
 

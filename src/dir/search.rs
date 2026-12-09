@@ -1,7 +1,5 @@
 //! Exact-byte child lookup through a directory's read-only block capability.
 
-use alloc::vec::Vec;
-
 use super::DirectoryBlockRead;
 use crate::{
     Ext4Error, Ext4Result,
@@ -43,48 +41,34 @@ pub(crate) fn find_named_entry<R: DirectoryBlockRead>(
         };
     }
 
-    for physical in parent_data_blocks(reader)? {
-        let bytes = reader.read_block(physical)?;
-        if !crate::checksum::verify_ext4_dirblock_checksum(
-            reader.superblock(),
-            reader.directory().raw(),
-            reader.inode().i_generation,
-            &bytes,
-        ) {
-            return Err(Ext4Error::checksum().with_operation("directory:lookup_block"));
-        }
-        if let Some((inode, file_type, offset)) = find_record(&bytes, name) {
-            return Ok(ParentDirEntry {
-                ino: InodeNumber::new(inode).map_err(|_| Ext4Error::corrupted())?,
-                phys: physical,
-                offset,
-                file_type,
-            });
+    // Blocks are scanned in logical order, each run looked up when the scan
+    // reaches it, so the scan never holds the directory's whole block map. A
+    // block that two extents both map is read twice, and the second read finds
+    // no name the first did not.
+    let mut walk = reader.mapped_block_walk(0)?;
+    while let Some(run) = reader.next_mapped_run(&mut walk)? {
+        for block in 0..run.len {
+            let physical = run.physical_start.checked_add(block)?;
+            let bytes = reader.read_block(physical)?;
+            if !crate::checksum::verify_ext4_dirblock_checksum(
+                reader.superblock(),
+                reader.directory().raw(),
+                reader.inode().i_generation,
+                &bytes,
+            ) {
+                return Err(Ext4Error::checksum().with_operation("directory:lookup_block"));
+            }
+            if let Some((inode, file_type, offset)) = find_record(&bytes, name) {
+                return Ok(ParentDirEntry {
+                    ino: InodeNumber::new(inode).map_err(|_| Ext4Error::corrupted())?,
+                    phys: physical,
+                    offset,
+                    file_type,
+                });
+            }
         }
     }
     Err(Ext4Error::not_found())
-}
-
-fn parent_data_blocks<R: DirectoryBlockRead>(reader: &mut R) -> Ext4Result<Vec<AbsoluteBN>> {
-    let mut blocks: Vec<_> = if reader.inode().uses_extents() {
-        reader.mapped_blocks()?.into_values().collect()
-    } else {
-        let total_size =
-            usize::try_from(reader.inode_size()).map_err(|_| Ext4Error::file_too_large())?;
-        let total_blocks = total_size.div_ceil(reader.block_size());
-        let mut blocks = Vec::new();
-        for logical in 0..total_blocks {
-            if let Some(physical) = reader.map_block(logical as u32)? {
-                blocks.push(physical);
-            }
-        }
-        blocks
-    };
-    // Preserve the existing linear parent scan's physical ordering and alias
-    // deduplication. HTree's logical/hash traversal has its own ordering.
-    blocks.sort_unstable();
-    blocks.dedup();
-    Ok(blocks)
 }
 
 fn find_record(bytes: &[u8], name: &[u8]) -> Option<(u32, u8, usize)> {
