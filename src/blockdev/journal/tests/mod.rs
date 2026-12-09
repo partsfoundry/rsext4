@@ -376,14 +376,19 @@ impl BlockIo for MemBlockDev {
         &mut self,
         buffer: &[u8],
         block_id: crate::io::SectorId,
-        _count: u32,
+        count: u32,
     ) -> Ext4Result<()> {
         self.write_calls += 1;
         if self.fail_write_call == Some(self.write_calls) {
             self.fail_write_call = None;
             return Err(Ext4Error::io());
         }
-        if self.fail_write_sector == Some(block_id.raw()) {
+        // A write fails when any sector it covers is the failing one.
+        let covered = block_id.raw()..block_id.raw() + u64::from(count);
+        if self
+            .fail_write_sector
+            .is_some_and(|sector| covered.contains(&sector))
+        {
             self.fail_write_sector = None;
             return Err(Ext4Error::io());
         }

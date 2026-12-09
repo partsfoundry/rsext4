@@ -553,6 +553,19 @@ fn log_block(io: &CaptureIo, relative: u64) -> &[u8] {
     &io.blocks[start..start + BLOCK_SIZE]
 }
 
+/// Writes revoke records and then the run they queued, as a commit does.
+fn write_revokes(
+    writer: &mut JBD2DEVSYSTEM,
+    io: &mut CaptureIo,
+    tid: u32,
+    block_size: usize,
+    revoked: &[AbsoluteBN],
+) -> Ext4Result<()> {
+    let mut run = LogRun::new();
+    writer.write_revoke_records(io, &[], tid, block_size, revoked, &mut run)?;
+    run.write(io)
+}
+
 #[test]
 fn revoke_records_split_at_the_capacity_and_keep_every_block_number() {
     for (features, entry) in [(0, 4usize), (JBD2_FEATURE_INCOMPAT_64BIT, 8usize)] {
@@ -564,9 +577,7 @@ fn revoke_records_split_at_the_capacity_and_keep_every_block_number() {
             .map(|index| AbsoluteBN::new(500 + index as u64))
             .collect();
         let mut io = capture();
-        writer
-            .write_revoke_records(&mut io, &[], 9, BLOCK_SIZE, &revoked)
-            .expect("revoke records");
+        write_revokes(&mut writer, &mut io, 9, BLOCK_SIZE, &revoked).expect("revoke records");
         assert_eq!(writer.head, 3);
         let first = writer.parse_revoke_blocks(log_block(&io, 1)).unwrap();
         let second = writer.parse_revoke_blocks(log_block(&io, 2)).unwrap();
@@ -584,14 +595,12 @@ fn revoke_records_split_at_the_capacity_and_keep_every_block_number() {
 fn revoke_records_need_the_sixty_four_bit_feature_for_a_high_block_and_write_nothing_when_empty() {
     let mut writer = system(0);
     let mut io = capture();
-    writer
-        .write_revoke_records(&mut io, &[], 1, BLOCK_SIZE, &[])
-        .expect("nothing to write");
+    write_revokes(&mut writer, &mut io, 1, BLOCK_SIZE, &[]).expect("nothing to write");
     assert_eq!(writer.head, 1);
     assert!(io.blocks.iter().all(|b| *b == 0));
     let high = [AbsoluteBN::new(1 << 32)];
     assert_eq!(
-        operation(writer.write_revoke_records(&mut io, &[], 1, BLOCK_SIZE, &high)),
+        operation(write_revokes(&mut writer, &mut io, 1, BLOCK_SIZE, &high)),
         "jbd2:64bit_revoke"
     );
 }
@@ -600,8 +609,7 @@ fn revoke_records_need_the_sixty_four_bit_feature_for_a_high_block_and_write_not
 fn a_checksummed_revoke_block_ends_with_its_own_checksum_and_a_block_too_small_is_refused() {
     let mut writer = system(JBD2_FEATURE_INCOMPAT_CSUM_V3);
     let mut io = capture();
-    writer
-        .write_revoke_records(&mut io, &[], 3, BLOCK_SIZE, &[AbsoluteBN::new(5)])
+    write_revokes(&mut writer, &mut io, 3, BLOCK_SIZE, &[AbsoluteBN::new(5)])
         .expect("revoke records");
     let block = log_block(&io, 1);
     let mut zeroed = block.to_vec();
@@ -609,12 +617,24 @@ fn a_checksummed_revoke_block_ends_with_its_own_checksum_and_a_block_too_small_i
     let expected = jbd2_descriptor_block_csum32(&writer.jbd2_super_block.s_uuid, &zeroed).unwrap();
     assert_eq!(block[BLOCK_SIZE - 4..], expected.to_be_bytes());
     assert_eq!(
-        operation(writer.write_revoke_records(&mut io, &[], 3, 8, &[AbsoluteBN::new(5)])),
+        operation(write_revokes(
+            &mut writer,
+            &mut io,
+            3,
+            8,
+            &[AbsoluteBN::new(5)]
+        )),
         "jbd2:revoke_size"
     );
     // Room for the header only: no entry fits.
     assert_eq!(
-        operation(writer.write_revoke_records(&mut io, &[], 3, 20, &[AbsoluteBN::new(5)])),
+        operation(write_revokes(
+            &mut writer,
+            &mut io,
+            3,
+            20,
+            &[AbsoluteBN::new(5)]
+        )),
         "jbd2:revoke_capacity"
     );
 }
