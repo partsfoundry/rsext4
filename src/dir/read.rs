@@ -1,6 +1,6 @@
 //! Read capabilities for one directory incarnation, independent of its owner.
 
-use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
+use alloc::{sync::Arc, vec::Vec};
 
 use crate::{
     Ext4Result,
@@ -8,7 +8,8 @@ use crate::{
     bmalloc::{AbsoluteBN, InodeNumber},
     disknode::Ext4Inode,
     ext4::Ext4FileSystem,
-    loopfile::{resolve_inode_block, resolve_inode_blocks},
+    extents_tree::ExtentRun,
+    loopfile::{MappedBlockWalk, resolve_inode_block},
     superblock::Ext4Superblock,
 };
 
@@ -26,8 +27,18 @@ pub(crate) trait DirectoryBlockRead {
     fn inode(&self) -> &Ext4Inode;
     fn superblock(&self) -> &Ext4Superblock;
     fn map_block(&mut self, logical: u32) -> Ext4Result<Option<AbsoluteBN>>;
-    fn mapped_blocks(&mut self) -> Ext4Result<BTreeMap<u32, AbsoluteBN>>;
     fn read_block(&mut self, physical: AbsoluteBN) -> Ext4Result<Arc<Vec<u8>>>;
+
+    /// A walk of the directory's blocks from logical block `first`.
+    fn mapped_block_walk(&self, first: u64) -> Ext4Result<MappedBlockWalk> {
+        MappedBlockWalk::starting_at(self.superblock(), self.inode(), first)
+    }
+
+    /// The next run of `walk`, looked up when it is reached. A reader that
+    /// can find a whole extent at once overrides the block-by-block default.
+    fn next_mapped_run(&mut self, walk: &mut MappedBlockWalk) -> Ext4Result<Option<ExtentRun>> {
+        walk.next_run_by_block(|logical| self.map_block(logical))
+    }
 
     fn block_size(&self) -> usize {
         self.superblock().block_size() as usize
@@ -92,9 +103,9 @@ impl<B: BlockIo> DirectoryBlockRead for MountedDirectoryRead<'_, B> {
         )
     }
 
-    fn mapped_blocks(&mut self) -> Ext4Result<BTreeMap<u32, AbsoluteBN>> {
+    fn next_mapped_run(&mut self, walk: &mut MappedBlockWalk) -> Ext4Result<Option<ExtentRun>> {
         let mut inode = self.inode;
-        resolve_inode_blocks(self.filesystem, self.device, self.directory, &mut inode)
+        walk.next_run_in(self.filesystem, self.device, self.directory, &mut inode)
     }
 
     fn read_block(&mut self, physical: AbsoluteBN) -> Ext4Result<Arc<Vec<u8>>> {

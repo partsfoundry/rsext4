@@ -177,3 +177,177 @@ fn the_block_map_accepts_as_many_blocks_as_the_device_holds() {
     .expect("a map as large as the device is not refused");
     assert_eq!(blocks.len(), BLOCKS);
 }
+
+/// An extent inode holding `entries` in its root, sized to `size_blocks`.
+fn inode_with_extents(entries: Vec<Ext4Extent>, size_blocks: u64) -> Ext4Inode {
+    let mut inode = Ext4Inode {
+        i_mode: Ext4Inode::S_IFREG,
+        i_flags: Ext4Inode::EXT4_EXTENTS_FL,
+        ..Ext4Inode::default()
+    };
+    inode.write_extend_header();
+    let root = ExtentNode::Leaf {
+        header: Ext4ExtentHeader {
+            eh_magic: Ext4ExtentHeader::EXT4_EXT_MAGIC,
+            eh_entries: entries.len() as u16,
+            eh_max: 4,
+            eh_depth: 0,
+            eh_generation: 0,
+        },
+        entries,
+    };
+    ExtentTree::new(&mut inode, BLOCK)
+        .store_root_to_inode(&root)
+        .expect("store root");
+    inode.set_size(size_blocks * BLOCK as u64);
+    inode
+}
+
+/// Every run a walk of `inode` from `first` returns, as (logical, physical,
+/// length).
+fn walk_runs(
+    fs: &Ext4FileSystem,
+    journal: &mut Jbd2Dev<MemoryDevice>,
+    inode: &mut Ext4Inode,
+    first: u64,
+) -> Ext4Result<Vec<(u32, u64, u32)>> {
+    let inode_num = InodeNumber::new(fs.root_inode.raw() + 1).unwrap();
+    let mut walk = MappedBlockWalk::starting_at(&fs.superblock, inode, first)?;
+    let mut runs = Vec::new();
+    while let Some(run) = walk.next_run_in(fs, journal, inode_num, inode)? {
+        runs.push((run.logical_start, run.physical_start.raw(), run.len));
+    }
+    Ok(runs)
+}
+
+#[test]
+fn a_walk_returns_each_extent_as_one_run_and_skips_holes() {
+    let (mut fs, mut journal) = mounted();
+    let first_free = fs.alloc_block(&mut journal).expect("block").raw();
+    let mut inode = inode_with_extents(
+        vec![
+            Ext4Extent::new(0, first_free, 4),
+            Ext4Extent::new(10, first_free + 100, 6),
+        ],
+        16,
+    );
+    let runs = walk_runs(&fs, &mut journal, &mut inode, 0).expect("walk");
+    assert_eq!(runs, vec![(0, first_free, 4), (10, first_free + 100, 6)]);
+}
+
+#[test]
+fn a_walk_from_inside_a_run_returns_the_rest_of_it() {
+    let (mut fs, mut journal) = mounted();
+    let first_free = fs.alloc_block(&mut journal).expect("block").raw();
+    let mut inode = inode_with_extents(
+        vec![
+            Ext4Extent::new(0, first_free, 4),
+            Ext4Extent::new(10, first_free + 100, 6),
+        ],
+        16,
+    );
+    let runs = walk_runs(&fs, &mut journal, &mut inode, 12).expect("walk");
+    assert_eq!(runs, vec![(12, first_free + 102, 4)]);
+    let runs = walk_runs(&fs, &mut journal, &mut inode, 5).expect("walk");
+    assert_eq!(runs, vec![(10, first_free + 100, 6)]);
+}
+
+#[test]
+fn a_walk_stops_at_the_last_block_the_size_holds() {
+    let (mut fs, mut journal) = mounted();
+    let first_free = fs.alloc_block(&mut journal).expect("block").raw();
+    let mut inode = inode_with_extents(
+        vec![
+            Ext4Extent::new(0, first_free, 4),
+            Ext4Extent::new(10, first_free + 100, 6),
+        ],
+        12,
+    );
+    let runs = walk_runs(&fs, &mut journal, &mut inode, 0).expect("walk");
+    assert_eq!(runs, vec![(0, first_free, 4), (10, first_free + 100, 2)]);
+    let mut inode = inode_with_extents(vec![Ext4Extent::new(10, first_free, 6)], 10);
+    let runs = walk_runs(&fs, &mut journal, &mut inode, 0).expect("walk");
+    assert_eq!(runs, vec![]);
+}
+
+#[test]
+fn a_walk_reaches_the_last_block_an_extent_can_address() {
+    let (mut fs, mut journal) = mounted();
+    let first_free = fs.alloc_block(&mut journal).expect("block").raw();
+    // Logical blocks are 32 bits, so a walk holds blocks up to 2^32 whatever
+    // larger size the inode claims; a block just below that bound is walked.
+    let mut inode = inode_with_extents(vec![Ext4Extent::new(u32::MAX - 1, first_free, 1)], 1 << 33);
+    let runs = walk_runs(&fs, &mut journal, &mut inode, u64::from(u32::MAX - 1)).expect("walk");
+    assert_eq!(runs, vec![(u32::MAX - 1, first_free, 1)]);
+}
+
+#[test]
+fn a_block_mapped_walk_reaches_the_last_logical_block_number() {
+    // Block-mapped files of 64 KiB blocks reach logical block 2^32 - 1, the
+    // last a 32-bit block number names, through their triple-indirect block.
+    let superblock = Ext4Superblock {
+        s_log_block_size: 6,
+        ..Ext4Superblock::default()
+    };
+    let mut inode = Ext4Inode {
+        i_mode: Ext4Inode::S_IFREG,
+        ..Ext4Inode::default()
+    };
+    inode.set_size((u64::from(u32::MAX) + 1) * superblock.block_size());
+    let mut walk =
+        MappedBlockWalk::starting_at(&superblock, &inode, u64::from(u32::MAX)).expect("walk");
+    let run = walk
+        .next_run_by_block(|logical| Ok((logical == u32::MAX).then_some(AbsoluteBN::new(7))))
+        .expect("run")
+        .expect("the last block");
+    assert_eq!(
+        (run.logical_start, run.physical_start.raw(), run.len),
+        (u32::MAX, 7, 1)
+    );
+    assert!(walk.next_run_by_block(|_| Ok(None)).expect("end").is_none());
+}
+
+#[test]
+fn a_walk_skips_unwritten_extents() {
+    let (mut fs, mut journal) = mounted();
+    let first_free = fs.alloc_block(&mut journal).expect("block").raw();
+    let unwritten = Ext4Extent::new_unwritten(4, first_free + 50, 4).expect("unwritten");
+    let mut inode = inode_with_extents(
+        vec![
+            Ext4Extent::new(0, first_free, 4),
+            unwritten,
+            Ext4Extent::new(8, first_free + 100, 2),
+        ],
+        10,
+    );
+    let runs = walk_runs(&fs, &mut journal, &mut inode, 0).expect("walk");
+    assert_eq!(runs, vec![(0, first_free, 4), (8, first_free + 100, 2)]);
+}
+
+#[test]
+fn a_walk_of_an_empty_file_returns_nothing() {
+    let (mut fs, mut journal) = mounted();
+    let first_free = fs.alloc_block(&mut journal).expect("block").raw();
+    let mut inode = inode_with_extents(vec![Ext4Extent::new(0, first_free, 4)], 0);
+    let runs = walk_runs(&fs, &mut journal, &mut inode, 0).expect("walk");
+    assert_eq!(runs, vec![]);
+}
+
+#[test]
+fn a_walk_refuses_extents_that_overlap() {
+    let (mut fs, mut journal) = mounted();
+    let first_free = fs.alloc_block(&mut journal).expect("block").raw();
+    let mut inode = inode_with_extents(
+        vec![
+            Ext4Extent::new(0, first_free, 10),
+            Ext4Extent::new(20, first_free + 100, 10),
+        ],
+        32,
+    );
+    // The root's second extent is moved back over the first in place, past
+    // the checks a store makes: words 6 to 8 of `i_block` hold it, and its
+    // logical start is word 6.
+    inode.i_block[6] = 5;
+    let error = walk_runs(&fs, &mut journal, &mut inode, 0).expect_err("overlap");
+    assert_eq!(error.kind(), crate::Ext4ErrorKind::Corrupted);
+}

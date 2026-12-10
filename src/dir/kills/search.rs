@@ -2,7 +2,7 @@
 //! a name that fits inside its record, and reads no block past the size of a
 //! block-mapped directory. The reader here serves blocks from memory.
 
-use alloc::{collections::BTreeMap, sync::Arc};
+use alloc::sync::Arc;
 
 use super::*;
 use crate::{
@@ -53,17 +53,6 @@ impl DirectoryBlockRead for MemoryDirectory {
     fn map_block(&mut self, logical: u32) -> Ext4Result<Option<AbsoluteBN>> {
         let mapped = (logical as usize) < self.blocks.len();
         Ok(mapped.then(|| AbsoluteBN::new(FIRST_PHYSICAL_BLOCK + u64::from(logical))))
-    }
-
-    fn mapped_blocks(&mut self) -> Ext4Result<BTreeMap<u32, AbsoluteBN>> {
-        Ok((0..self.blocks.len() as u32)
-            .map(|logical| {
-                (
-                    logical,
-                    AbsoluteBN::new(FIRST_PHYSICAL_BLOCK + u64::from(logical)),
-                )
-            })
-            .collect())
     }
 
     fn read_block(&mut self, physical: AbsoluteBN) -> Ext4Result<Arc<Vec<u8>>> {

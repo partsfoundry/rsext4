@@ -211,8 +211,7 @@ fn read_file_follow<B: BlockIo>(
         .map_err(|_| Ext4Error::no_memory().with_operation("read_file:buffer"))?;
 
     if inode.uses_extents() {
-        let blocks = resolve_inode_blocks(fs, device, inode_num, &mut inode)?;
-        append_extent_logical_blocks(device, fs, &blocks, total_blocks, &mut buf)?;
+        append_extent_logical_blocks(device, fs, inode_num, &mut inode, total_blocks, &mut buf)?;
     } else {
         for lbn in 0..total_blocks {
             let logical = u32::try_from(lbn).map_err(|_| Ext4Error::file_too_large())?;
@@ -269,8 +268,7 @@ fn read_symlink_target<B: BlockIo>(
     let mut buf = Vec::with_capacity(size);
 
     if inode.uses_extents() {
-        let blocks = resolve_inode_blocks(fs, device, inode_num, inode)?;
-        append_extent_logical_blocks(device, fs, &blocks, total_blocks, &mut buf)?;
+        append_extent_logical_blocks(device, fs, inode_num, inode, total_blocks, &mut buf)?;
     } else {
         for lbn in 0..total_blocks {
             let logical = u32::try_from(lbn).map_err(|_| Ext4Error::file_too_large())?;
@@ -309,42 +307,38 @@ fn resolve_symlink_path(current_path: &str, target: &str) -> String {
     normalize_path(&combined)
 }
 
+/// Appends the first `total_blocks` blocks of an extent inode to `buffer`,
+/// holes and unwritten extents as zeros. Each run is looked up in the extent
+/// tree when the read reaches it, so the read holds no map of the file's
+/// blocks, as FreeBSD's `ext2_bmap` maps one block per request.
 fn append_extent_logical_blocks<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     fs: &mut Ext4FileSystem,
-    mappings: &alloc::collections::BTreeMap<u32, AbsoluteBN>,
+    inode_num: InodeNumber,
+    inode: &mut Ext4Inode,
     total_blocks: usize,
     buffer: &mut Vec<u8>,
 ) -> Ext4Result<()> {
     let block_size = fs.block_size();
     let total_blocks = u64::try_from(total_blocks).map_err(|_| Ext4Error::file_too_large())?;
-    let mapped_blocks = u64::try_from(mappings.len()).map_err(|_| Ext4Error::file_too_large())?;
-    let dense = mapped_blocks == total_blocks
-        && mappings.first_key_value().map(|(&key, _)| key) == Some(0)
-        && mappings
-            .last_key_value()
-            .is_some_and(|(&key, _)| u64::from(key) + 1 == total_blocks);
-    if dense {
-        for &physical in mappings.values() {
-            let cached = fs.datablock_cache.get_or_load(device, physical)?;
-            buffer.extend_from_slice(&cached.data);
-        }
-        return Ok(());
-    }
-
+    let mut walk = MappedBlockWalk::new(&fs.superblock, inode)?;
     let mut next_logical = 0u64;
-    for (&logical, &physical) in mappings {
-        let logical = u64::from(logical);
-        if logical >= total_blocks {
-            break;
-        }
+    // The walk ends at the size the tree holds, which is never past
+    // `total_blocks`, so every run lies within the buffer.
+    while let Some(run) = walk.next_run_in(fs, device, inode_num, inode)? {
+        let logical = u64::from(run.logical_start);
         while next_logical < logical {
             append_zero_block(buffer, block_size)?;
             next_logical += 1;
         }
-        let cached = fs.datablock_cache.get_or_load(device, physical)?;
-        buffer.extend_from_slice(&cached.data);
-        next_logical = logical + 1;
+        let len = u64::from(run.len);
+        for offset in 0..len {
+            // `len` is at most the run's own `u32` length.
+            let physical = run.physical_start.checked_add(offset as u32)?;
+            let cached = fs.datablock_cache.get_or_load(device, physical)?;
+            buffer.extend_from_slice(&cached.data);
+        }
+        next_logical = logical + len;
     }
     while next_logical < total_blocks {
         append_zero_block(buffer, block_size)?;

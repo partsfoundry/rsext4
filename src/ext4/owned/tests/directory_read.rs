@@ -235,8 +235,13 @@ fn independent_lookup_preserves_legacy_direct_directory_mapping() {
         .filesystem
         .get_inode_by_num(&mut mount.device, parent)
         .unwrap();
-    let mappings =
-        resolve_inode_blocks(&mut mount.filesystem, &mut mount.device, parent, &mut inode).unwrap();
+    let mappings = crate::loopfile::resolve_inode_blocks(
+        &mut mount.filesystem,
+        &mut mount.device,
+        parent,
+        &mut inode,
+    )
+    .unwrap();
     assert!(mappings.len() <= 12);
     assert!(mappings.keys().all(|logical| *logical < 12));
     let mut pointers = [0; 15];

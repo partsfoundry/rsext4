@@ -910,16 +910,19 @@ fn named_entries<B: BlockIo>(
     directory: InodeNumber,
 ) -> Ext4Result<Vec<(InodeNumber, Vec<u8>)>> {
     let mut inode = fs.get_inode_by_num(block_dev, directory)?;
-    let blocks = resolve_inode_blocks(fs, block_dev, directory, &mut inode)?;
+    let mut walk = MappedBlockWalk::new(&fs.superblock, &inode)?;
     let mut entries = Vec::new();
-    for block in blocks.into_values() {
-        let cached = fs.datablock_cache.get_or_load(block_dev, block)?;
-        for (entry, _) in DirEntryIterator::new(&cached.data) {
-            if entry.is_dot() || entry.is_dotdot() {
-                continue;
+    while let Some(run) = walk.next_run_in(fs, block_dev, directory, &mut inode)? {
+        for offset in 0..run.len {
+            let block = run.physical_start.checked_add(offset)?;
+            let cached = fs.datablock_cache.get_or_load(block_dev, block)?;
+            for (entry, _) in DirEntryIterator::new(&cached.data) {
+                if entry.is_dot() || entry.is_dotdot() {
+                    continue;
+                }
+                let child = InodeNumber::new(entry.inode).map_err(|_| Ext4Error::corrupted())?;
+                entries.push((child, entry.name.to_vec()));
             }
-            let child = InodeNumber::new(entry.inode).map_err(|_| Ext4Error::corrupted())?;
-            entries.push((child, entry.name.to_vec()));
         }
     }
     Ok(entries)
@@ -986,36 +989,80 @@ pub fn is_dir_empty<B: BlockIo>(
         return Err(Ext4Error::corrupted().with_operation("directory:empty_size"));
     }
 
-    let block_size = fs.block_size();
-    let total_blocks = directory_size.div_ceil(block_size as u64);
-    let dir_blocks = resolve_inode_blocks(fs, block_dev, inode_num, inode)?;
-    if !dir_blocks.contains_key(&0) {
-        return Err(Ext4Error::corrupted().with_operation("directory:first_block_hole"));
-    }
+    // Each run is looked up when the scan reaches it, so the scan never holds
+    // the directory's whole block map.
+    let mut walk = MappedBlockWalk::new(&fs.superblock, inode)?;
     let superblock = fs.superblock;
     let inode_count = superblock.s_inodes_count;
     let generation = inode.i_generation;
     let indexed = inode.is_htree_indexed();
     let mut first_block_entries = 0usize;
+    let mut first_run = true;
 
-    for logical in 0..total_blocks {
-        let logical = u32::try_from(logical).map_err(|_| Ext4Error::file_too_large())?;
-        let Some(&phys) = dir_blocks.get(&logical) else {
-            continue;
-        };
-        let cached = fs.datablock_cache.get_or_load(block_dev, phys)?;
-        let data = &cached.data;
-        let dx_checksum = if indexed {
-            crate::checksum::verify_ext4_dx_checksum(&superblock, inode_num.raw(), generation, data)
+    while let Some(run) = walk.next_run_in(fs, block_dev, inode_num, inode)? {
+        if first_run && run.logical_start != 0 {
+            return Err(Ext4Error::corrupted().with_operation("directory:first_block_hole"));
+        }
+        first_run = false;
+        for block in 0..run.len {
+            let logical = run.logical_start + block;
+            let phys = run.physical_start.checked_add(block)?;
+            let cached = fs.datablock_cache.get_or_load(block_dev, phys)?;
+            let block = DirectoryBlock {
+                data: &cached.data,
+                logical,
+                directory: inode_num,
+                generation,
+                indexed,
+            };
+            if !block.holds_no_entry(&superblock, inode_count, &mut first_block_entries)? {
+                return Ok(false);
+            }
+        }
+    }
+    if first_run {
+        return Err(Ext4Error::corrupted().with_operation("directory:first_block_hole"));
+    }
+    if first_block_entries != 2 {
+        return Err(Ext4Error::corrupted().with_operation("directory:dot_entries"));
+    }
+    Ok(true)
+}
+
+/// One block of a directory that [`is_dir_empty`] checks.
+struct DirectoryBlock<'a> {
+    data: &'a [u8],
+    logical: u32,
+    directory: InodeNumber,
+    generation: u32,
+    indexed: bool,
+}
+
+impl DirectoryBlock<'_> {
+    /// Whether the block holds no entry besides `.` and `..`, after its
+    /// checksum and records are checked. `first_block_entries` counts the
+    /// `.` and `..` records found in logical block 0.
+    fn holds_no_entry(
+        &self,
+        superblock: &Ext4Superblock,
+        inode_count: u32,
+        first_block_entries: &mut usize,
+    ) -> Ext4Result<bool> {
+        let data = self.data;
+        let logical = self.logical;
+        let inode_num = self.directory;
+        let generation = self.generation;
+        let dx_checksum = if self.indexed {
+            crate::checksum::verify_ext4_dx_checksum(superblock, inode_num.raw(), generation, data)
         } else {
             None
         };
         let checksum_ok = dx_checksum.unwrap_or_else(|| {
-            let has_required_tail = !crate::crc32c::ext4_superblock_has_metadata_csum(&superblock)
+            let has_required_tail = !crate::crc32c::ext4_superblock_has_metadata_csum(superblock)
                 || data.get(data.len().saturating_sub(5)) == Some(&Ext4DirEntryTail::RESERVED_FT);
             has_required_tail
                 && crate::checksum::verify_ext4_dirblock_checksum(
-                    &superblock,
+                    superblock,
                     inode_num.raw(),
                     generation,
                     data,
@@ -1029,26 +1076,23 @@ pub fn is_dir_empty<B: BlockIo>(
         while offset < data.len() {
             let (entry_inode, name, next_offset) =
                 checked_directory_record(data, offset, inode_count)?;
-            if logical == 0 && first_block_entries == 0 {
+            if logical == 0 && *first_block_entries == 0 {
                 if entry_inode != inode_num.raw() || name != b"." {
                     return Err(Ext4Error::corrupted().with_operation("directory:dot"));
                 }
-                first_block_entries += 1;
-            } else if logical == 0 && first_block_entries == 1 {
+                *first_block_entries += 1;
+            } else if logical == 0 && *first_block_entries == 1 {
                 if entry_inode == 0 || name != b".." {
                     return Err(Ext4Error::corrupted().with_operation("directory:dotdot"));
                 }
-                first_block_entries += 1;
+                *first_block_entries += 1;
             } else if entry_inode != 0 {
                 return Ok(false);
             }
             offset = next_offset;
         }
+        Ok(true)
     }
-    if first_block_entries != 2 {
-        return Err(Ext4Error::corrupted().with_operation("directory:dot_entries"));
-    }
-    Ok(true)
 }
 
 /// Remove a non-directory inode from its parent directory.

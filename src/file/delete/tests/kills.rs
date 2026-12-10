@@ -421,6 +421,48 @@ mod mounted {
     }
 
     #[test]
+    fn a_dotdot_record_outside_the_first_block_is_an_entry_not_the_parent() {
+        let (mut dev, mut fs) = mounted();
+        // A linear directory, so block 1 holds plain records.
+        fs.superblock.s_feature_compat &= !Ext4Superblock::EXT4_FEATURE_COMPAT_DIR_INDEX;
+        mkdir(&mut dev, &mut fs, "/d").unwrap();
+        let mut index = 0;
+        loop {
+            let (_, inode) = lookup(&mut fs, &mut dev, "/d");
+            if inode.size() >= 2 * fs.block_size() as u64 {
+                break;
+            }
+            let name = alloc::format!("/d/{index:03}{}", "n".repeat(200));
+            mkfile(&mut dev, &mut fs, &name, None, None).unwrap();
+            index += 1;
+        }
+        let (number, mut inode) = lookup(&mut fs, &mut dev, "/d");
+        assert_eq!(inode.size(), 2 * fs.block_size() as u64);
+        let blocks = resolve_inode_blocks(&mut fs, &mut dev, number, &mut inode).expect("blocks");
+        let (first, second) = (blocks[&0], blocks[&1]);
+        let original = block_bytes(&mut fs, &mut dev, first);
+        let dotdot_inode = u32::from_le_bytes(original[12..16].try_into().unwrap());
+        // Without metadata checksums a block has no tail record, so block 0
+        // can hold `.` alone, its record covering the whole block; block 1
+        // then opens with a `..` record covering the same.
+        fs.superblock.s_feature_ro_compat &= !Ext4Superblock::EXT4_FEATURE_RO_COMPAT_METADATA_CSUM;
+        let span = fs.block_size() as u16;
+        rewrite(&mut fs, &mut dev, first, number, &inode, |d| {
+            d[4..6].copy_from_slice(&span.to_le_bytes());
+            d[12..].fill(0);
+        });
+        rewrite(&mut fs, &mut dev, second, number, &inode, |d| {
+            d.fill(0);
+            d[0..4].copy_from_slice(&dotdot_inode.to_le_bytes());
+            d[4..6].copy_from_slice(&span.to_le_bytes());
+            d[6] = 2;
+            d[7] = 2;
+            d[8..10].copy_from_slice(b"..");
+        });
+        assert!(!is_dir_empty(&mut fs, &mut dev, number, &mut inode).unwrap());
+    }
+
+    #[test]
     fn a_directory_block_needs_its_checksum_tail_and_a_matching_checksum() {
         let (mut dev, mut fs) = mounted();
         assert!(crate::crc32c::ext4_superblock_has_metadata_csum(

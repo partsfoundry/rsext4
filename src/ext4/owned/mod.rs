@@ -56,7 +56,7 @@ use crate::{
         read_indexed_directory_range,
     },
     io::BlockIo,
-    loopfile::resolve_inode_blocks,
+    loopfile::MappedBlockWalk,
     metadata::{Ext4InodeMetadataUpdate, Ext4MetadataReason, Ext4ModeUpdate},
     runtime::{Clock, MountServices, MountedServices, Observer},
 };

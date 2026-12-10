@@ -259,20 +259,27 @@ impl Ext4FileSystem {
         journal_inode: &mut Ext4Inode,
     ) -> Ext4Result<Vec<AbsoluteBN>> {
         let journal_block_count = journal_inode.size().div_ceil(self.block_size() as u64);
-        let journal_block_map =
-            resolve_inode_blocks(self, block_dev, journal_inode_num, journal_inode)?;
+        // The list itself is as long as the journal, since replay and commit
+        // address journal blocks through it; the walk adds no map beside it.
+        let mut walk = MappedBlockWalk::new(&self.superblock, journal_inode)?;
+        // The tree refuses a block past the device, and the set below
+        // refuses a block named twice, so the list never outgrows the device.
         let mut journal_blocks = Vec::new();
         let mut physical_blocks = ::alloc::collections::BTreeSet::new();
-        for logical in 0..journal_block_count {
-            let logical = u32::try_from(logical).map_err(|_| Ext4Error::corrupted())?;
-            let phys = journal_block_map
-                .get(&logical)
-                .copied()
-                .ok_or_else(Ext4Error::corrupted)?;
-            if !physical_blocks.insert(phys) {
-                return Err(Ext4Error::corrupted().with_operation("journal:duplicate_block"));
+        while let Some(run) = walk.next_run_in(self, block_dev, journal_inode_num, journal_inode)? {
+            if u64::from(run.logical_start) != journal_blocks.len() as u64 {
+                return Err(Ext4Error::corrupted());
             }
-            journal_blocks.push(phys);
+            for offset in 0..run.len {
+                let phys = run.physical_start.checked_add(offset)?;
+                if !physical_blocks.insert(phys) {
+                    return Err(Ext4Error::corrupted().with_operation("journal:duplicate_block"));
+                }
+                journal_blocks.push(phys);
+            }
+        }
+        if journal_blocks.len() as u64 != journal_block_count {
+            return Err(Ext4Error::corrupted());
         }
         Ok(journal_blocks)
     }
