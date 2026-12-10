@@ -282,6 +282,32 @@ fn a_walk_reaches_the_last_block_an_extent_can_address() {
 }
 
 #[test]
+fn a_block_mapped_walk_reaches_the_last_logical_block_number() {
+    // Block-mapped files of 64 KiB blocks reach logical block 2^32 - 1, the
+    // last a 32-bit block number names, through their triple-indirect block.
+    let superblock = Ext4Superblock {
+        s_log_block_size: 6,
+        ..Ext4Superblock::default()
+    };
+    let mut inode = Ext4Inode {
+        i_mode: Ext4Inode::S_IFREG,
+        ..Ext4Inode::default()
+    };
+    inode.set_size((u64::from(u32::MAX) + 1) * superblock.block_size());
+    let mut walk =
+        MappedBlockWalk::starting_at(&superblock, &inode, u64::from(u32::MAX)).expect("walk");
+    let run = walk
+        .next_run_by_block(|logical| Ok((logical == u32::MAX).then_some(AbsoluteBN::new(7))))
+        .expect("run")
+        .expect("the last block");
+    assert_eq!(
+        (run.logical_start, run.physical_start.raw(), run.len),
+        (u32::MAX, 7, 1)
+    );
+    assert!(walk.next_run_by_block(|_| Ok(None)).expect("end").is_none());
+}
+
+#[test]
 fn a_walk_skips_unwritten_extents() {
     let (mut fs, mut journal) = mounted();
     let first_free = fs.alloc_block(&mut journal).expect("block").raw();
