@@ -821,11 +821,11 @@ fn failed_thaw_refuses_the_change() {
 }
 
 /// Loses or fails each operation of a freeze alone, then freezes again at
-/// once. A retry may fail, since an earlier failure can abort the journal,
-/// but a retry that reports `Clean` has put the clean superblock on the
-/// medium. A failure of the last operation, the clean superblock's own write
-/// or flush, leaves nothing else to redo, so the retry succeeds, and the
-/// volume does not count as frozen between the two.
+/// once. The volume does not count as frozen after a failed freeze. A retry
+/// may fail, since an earlier failure can abort the journal, but a retry that
+/// reports `Clean` has put the clean superblock on the medium. A failure of
+/// the clean superblock's own write, or of the flush after it on a device
+/// without FUA, leaves nothing else to redo, so the retry succeeds.
 #[test]
 fn freeze_retried_after_a_failed_operation_leaves_the_medium_clean() {
     for fua in [false, true] {
@@ -843,25 +843,29 @@ fn freeze_retried_after_a_failed_operation_leaves_the_medium_clean() {
                     break;
                 }
                 assert!(result.is_err(), "{case}: the freeze hid the failure");
-                let frozen_after_the_failure = filesystem.is_frozen();
+                assert!(
+                    !filesystem.is_frozen(),
+                    "{case}: is_frozen reported a freeze that failed"
+                );
                 let retry = filesystem.freeze();
                 if let Ok(outcome) = retry {
                     assert_eq!(outcome, FreezeOutcome::Clean, "{case}");
                     assert_clean(&device, &case);
-                    assert!(
-                        !frozen_after_the_failure,
-                        "{case}: is_frozen reported a clean write that failed"
-                    );
                     assert!(filesystem.is_frozen(), "{case}");
                 }
                 device.assert_no_early_journal_writes(&case);
                 assert_images_mount(&device, &case, &[KEPT]);
                 retried.push(retry.is_ok());
             }
-            assert_eq!(
-                retried.last(),
-                Some(&true),
-                "{failure:?}, fua {fua}: no retry after the clean write succeeded"
+            // With FUA the clean superblock is one write; without it, a
+            // write and then a flush.
+            let clean_operations = if fua { 1 } else { 2 };
+            assert!(
+                retried.len() >= clean_operations
+                    && retried[retried.len() - clean_operations..]
+                        .iter()
+                        .all(|&ok| ok),
+                "{failure:?}, fua {fua}: a retry after the clean write failed"
             );
         }
     }
@@ -882,6 +886,40 @@ fn freeze_after_a_failed_thaw_leaves_the_medium_clean() {
         assert!(filesystem.is_frozen());
         filesystem.unmount().unwrap();
         device.assert_no_early_journal_writes("after a failed thaw and a freeze");
+    }
+}
+
+/// Fails the superblock write that publishes `RECOVER` when a frozen volume,
+/// remounted read-only, is remounted read-write. The remount is refused, and
+/// the volume no longer counts as frozen, since the write may have reached
+/// the medium. The next read-write remount succeeds.
+#[test]
+fn failed_read_write_remount_after_a_freeze_ends_the_freeze() {
+    let read_only = MountOptions {
+        readonly: true,
+        ..MountOptions::read_write()
+    };
+    for failure in [Failure::Lost, Failure::Uncertain] {
+        let base = base_image(true);
+        let (device, mut filesystem) = frozen(&base, true);
+        filesystem.remount(read_only).unwrap();
+        assert!(filesystem.is_frozen(), "{failure:?}");
+        device.arm(0, failure);
+        filesystem.remount(MountOptions::read_write()).unwrap_err();
+        assert!(device.fired());
+        assert!(
+            !filesystem.is_frozen(),
+            "{failure:?}: is_frozen survived a RECOVER write that failed"
+        );
+        filesystem.remount(MountOptions::read_write()).unwrap();
+        create_file(&mut filesystem, AFTER, AFTER_BYTES).unwrap();
+        filesystem.unmount().unwrap();
+        device.assert_no_early_journal_writes("after a failed read-write remount");
+        assert_images_mount(
+            &device,
+            "after a failed read-write remount",
+            &[KEPT, PENDING, AFTER],
+        );
     }
 }
 

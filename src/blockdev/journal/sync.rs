@@ -77,8 +77,8 @@ impl<B: BlockIo> Jbd2Dev<B> {
 
     /// Records whether the clean superblock of the current freeze is known
     /// to be on the medium: set after its write succeeds, cleared before any
-    /// write that may put `RECOVER` back. Only a freeze or a thaw calls it,
-    /// while `RECOVER` is withdrawn.
+    /// write that may put `RECOVER` back: a thaw, or the publication of
+    /// `RECOVER` at mount and at a read-write remount.
     pub(crate) fn set_clean_superblock_written(&mut self, written: bool) {
         self.clean_superblock_written = written;
     }

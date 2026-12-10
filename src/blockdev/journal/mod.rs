@@ -161,8 +161,8 @@ pub struct Jbd2Dev<B: BlockIo> {
     /// The bound `Ext4::set_pending_checkpoint_bytes_maximum` sets, by default
     /// `DEFAULT_PENDING_CHECKPOINT_BYTES_MAXIMUM`.
     pending_checkpoint_bytes_maximum: usize,
-    /// Set while a freeze has cleared `RECOVER` on the medium. No transaction
-    /// may then reach the log until `RECOVER` is published again.
+    /// Set while a freeze may have cleared `RECOVER` on the medium. No
+    /// transaction may then reach the log until `RECOVER` is published again.
     recovery_withdrawn: bool,
     /// Set once the clean superblock of the current freeze has been written
     /// home and the device reported success. A withdrawn flag without it

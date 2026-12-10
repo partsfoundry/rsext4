@@ -63,8 +63,10 @@ impl Ext4FileSystem {
     }
 
     /// Publishes `RECOVER` again, with the state a writable mount keeps,
-    /// before a change after a freeze. On failure the volume stays frozen and
-    /// the change is refused; the next change tries again.
+    /// before a change after a freeze. On failure the change is refused and
+    /// the journal still refuses commits, but the volume no longer counts as
+    /// frozen, since the write may have reached the medium; the next change
+    /// tries again.
     pub(crate) fn thaw<B: BlockIo>(&mut self, block_dev: &mut Jbd2Dev<B>) -> Ext4Result<()> {
         if !block_dev.recovery_withdrawn() {
             return Ok(());
