@@ -164,6 +164,11 @@ pub struct Jbd2Dev<B: BlockIo> {
     /// Set while a freeze has cleared `RECOVER` on the medium. No transaction
     /// may then reach the log until `RECOVER` is published again.
     recovery_withdrawn: bool,
+    /// Set once the clean superblock of the current freeze has been written
+    /// home and the device reported success. A withdrawn flag without it
+    /// means the medium may still hold `RECOVER`, so a freeze writes the
+    /// clean superblock again.
+    clean_superblock_written: bool,
 }
 
 impl<B: BlockIo> Jbd2Dev<B> {
@@ -269,6 +274,7 @@ impl<B: BlockIo> Jbd2Dev<B> {
             pending_checkpoint_bytes_maximum:
                 crate::config::DEFAULT_PENDING_CHECKPOINT_BYTES_MAXIMUM,
             recovery_withdrawn: false,
+            clean_superblock_written: false,
         }
     }
 

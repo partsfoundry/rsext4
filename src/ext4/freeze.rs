@@ -16,13 +16,22 @@ impl Ext4FileSystem {
     /// without a journal, or while an orphan is live, since an orphan list
     /// under a clean superblock would not be reaped at the next mount.
     ///
-    /// Once the clean write is attempted the volume counts as frozen even if
+    /// Once the clean write is attempted the journal refuses commits even if
     /// the write fails, because a failed write may still reach the medium.
     /// The next change then publishes `RECOVER` first, whatever the medium
-    /// holds.
+    /// holds. A freeze while commits are refused writes the clean superblock
+    /// again unless its last write succeeded, since a failed write, or a
+    /// failed write of `RECOVER` by a change, may have left `RECOVER` there.
     pub(crate) fn freeze<B: BlockIo>(&mut self, block_dev: &mut Jbd2Dev<B>) -> Ext4Result<bool> {
         if block_dev.recovery_withdrawn() {
             self.sync_filesystem(block_dev)?;
+            if !block_dev.clean_superblock_written() {
+                let clean = clean_superblock(self.superblock);
+                self.superblock = clean;
+                self.superblock_dirty = false;
+                write_superblock_home(block_dev, &clean)?;
+                block_dev.set_clean_superblock_written(true);
+            }
             return Ok(true);
         }
         if !self.superblock.has_journal()
@@ -49,6 +58,7 @@ impl Ext4FileSystem {
         self.superblock = clean;
         self.superblock_dirty = false;
         write_superblock_home(block_dev, &clean)?;
+        block_dev.set_clean_superblock_written(true);
         Ok(true)
     }
 
@@ -63,6 +73,7 @@ impl Ext4FileSystem {
         dirty.s_state &= !Ext4Superblock::EXT4_VALID_FS;
         dirty.s_feature_incompat |= Ext4Superblock::EXT4_FEATURE_INCOMPAT_RECOVER;
         dirty.update_checksum();
+        block_dev.set_clean_superblock_written(false);
         write_superblock_home(block_dev, &dirty)?;
         self.superblock = dirty;
         block_dev.set_recovery_withdrawn(false);

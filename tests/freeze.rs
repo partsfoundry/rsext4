@@ -793,10 +793,11 @@ fn failed_freeze_operation_leaves_the_mount_usable() {
 }
 
 /// Fails the superblock write that publishes `RECOVER` after a freeze. The
-/// change is refused and the volume stays frozen and clean; the next change
-/// publishes `RECOVER` and succeeds.
+/// change is refused, and the volume no longer counts as frozen, since the
+/// write may have reached the medium; a lost write leaves it clean. The next
+/// change publishes `RECOVER` and succeeds.
 #[test]
-fn failed_thaw_refuses_the_change_and_stays_frozen() {
+fn failed_thaw_refuses_the_change() {
     for failure in [Failure::Lost, Failure::Uncertain] {
         let base = base_image(true);
         let (device, mut filesystem) = frozen(&base, true);
@@ -804,7 +805,7 @@ fn failed_thaw_refuses_the_change_and_stays_frozen() {
         let error = create_file(&mut filesystem, AFTER, AFTER_BYTES).unwrap_err();
         assert_eq!(error.kind(), Ext4ErrorKind::Io);
         assert!(device.fired());
-        assert!(filesystem.is_frozen(), "{failure:?}");
+        assert!(!filesystem.is_frozen(), "{failure:?}");
         if failure == Failure::Lost {
             assert_clean(&device, "a lost thaw");
         }
@@ -816,6 +817,71 @@ fn failed_thaw_refuses_the_change_and_stays_frozen() {
             mount_copy(device.durable(), "after a failed thaw")[2].as_deref(),
             Some(AFTER_BYTES)
         );
+    }
+}
+
+/// Loses or fails each operation of a freeze alone, then freezes again at
+/// once. A retry may fail, since an earlier failure can abort the journal,
+/// but a retry that reports `Clean` has put the clean superblock on the
+/// medium. A failure of the last operation, the clean superblock's own write
+/// or flush, leaves nothing else to redo, so the retry succeeds, and the
+/// volume does not count as frozen between the two.
+#[test]
+fn freeze_retried_after_a_failed_operation_leaves_the_medium_clean() {
+    for fua in [false, true] {
+        let base = base_image(fua);
+        for failure in [Failure::Lost, Failure::Uncertain] {
+            let mut retried = Vec::new();
+            for operation in 0.. {
+                let case = format!("{failure:?} at freeze operation {operation}, fua {fua}");
+                let (device, mut filesystem) = mount_with_pending(&base, fua);
+                device.arm(operation, failure);
+                let result = filesystem.freeze();
+                if !device.fired() {
+                    device.disarm();
+                    result.unwrap();
+                    break;
+                }
+                assert!(result.is_err(), "{case}: the freeze hid the failure");
+                let frozen_after_the_failure = filesystem.is_frozen();
+                let retry = filesystem.freeze();
+                if let Ok(outcome) = retry {
+                    assert_eq!(outcome, FreezeOutcome::Clean, "{case}");
+                    assert_clean(&device, &case);
+                    assert!(
+                        !frozen_after_the_failure,
+                        "{case}: is_frozen reported a clean write that failed"
+                    );
+                    assert!(filesystem.is_frozen(), "{case}");
+                }
+                device.assert_no_early_journal_writes(&case);
+                assert_images_mount(&device, &case, &[KEPT]);
+                retried.push(retry.is_ok());
+            }
+            assert_eq!(
+                retried.last(),
+                Some(&true),
+                "{failure:?}, fua {fua}: no retry after the clean write succeeded"
+            );
+        }
+    }
+}
+
+/// A failed thaw may have put `RECOVER` back on the medium, so a freeze after
+/// it writes the clean superblock again instead of trusting the earlier one.
+#[test]
+fn freeze_after_a_failed_thaw_leaves_the_medium_clean() {
+    for failure in [Failure::Lost, Failure::Uncertain] {
+        let base = base_image(true);
+        let (device, mut filesystem) = frozen(&base, true);
+        device.arm(0, failure);
+        create_file(&mut filesystem, AFTER, AFTER_BYTES).unwrap_err();
+        assert!(device.fired());
+        assert_eq!(filesystem.freeze().unwrap(), FreezeOutcome::Clean);
+        assert_clean(&device, &format!("a freeze after a {failure:?} thaw"));
+        assert!(filesystem.is_frozen());
+        filesystem.unmount().unwrap();
+        device.assert_no_early_journal_writes("after a failed thaw and a freeze");
     }
 }
 
