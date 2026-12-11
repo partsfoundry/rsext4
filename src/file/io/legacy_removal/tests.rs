@@ -12,6 +12,7 @@ use std::time::Duration;
 use super::*;
 use crate::{
     Clock, DeviceCapabilities, DeviceGeometry, Ext4Timestamp, MkfsOptions, SectorId,
+    jbd2::jbdstruct::{JBD2_BLOCKTYPE_SUPERBLOCK_V1, JournalSuperBlock},
     mkfs_with_options,
 };
 
@@ -95,12 +96,16 @@ fn blocks_in_group(
 }
 
 fn fixture() -> Fixture {
+    fixture_with_journal(true)
+}
+
+fn fixture_with_journal(journal_use: bool) -> Fixture {
     let mut journal = Jbd2Dev::initial_jbd2dev(
         0,
         MemoryDevice {
             bytes: alloc::vec![0; BLOCKS * BLOCK],
         },
-        true,
+        journal_use,
     );
     journal
         .set_filesystem_block_size(BLOCK)
@@ -172,6 +177,30 @@ impl Fixture {
         .expect("count")
         .allocated_blocks()
         .expect("allocated blocks")
+    }
+
+    /// Replaces the journal with one whose transactions hold `credits`, as the
+    /// resize tests do, so a removal must take several steps.
+    fn install_journal(&mut self, maxlen: u32, credits: usize) {
+        self.fs
+            .sync_filesystem(&mut self.journal)
+            .expect("sync before journal install");
+        self.journal.flush().expect("flush before journal install");
+        let start = self.fs.journal_sb_block_start.expect("journal");
+        let mut journal = JournalSuperBlock::default();
+        journal.s_header.h_blocktype = JBD2_BLOCKTYPE_SUPERBLOCK_V1;
+        journal.s_blocksize = BLOCK as u32;
+        journal.s_maxlen = maxlen;
+        journal.s_first = 1;
+        journal.s_sequence = 1;
+        self.journal
+            .set_journal_superblock(journal, start)
+            .expect("install journal");
+        assert_eq!(
+            self.journal.transaction_credit_limit().unwrap(),
+            Some(credits),
+            "journal capacity"
+        );
     }
 
     fn mapping_chunk(&mut self, start: u64, end: u64, limit: usize) -> Ext4Result<Option<Chunk>> {
@@ -278,11 +307,87 @@ fn a_mapping_chunk_frees_an_empty_pointer_block() {
 }
 
 #[test]
+fn a_direct_write_volume_takes_the_whole_plan() {
+    let mut f = fixture_with_journal(false);
+    assert!(
+        f.journal.transaction_credit_limit().unwrap().is_none(),
+        "the fixture writes without a journal"
+    );
+    let prepared =
+        prepare_legacy_removal(&mut f.journal, &mut f.fs, f.inode_num, &f.inode, 0..8).unwrap();
+    assert!(matches!(prepared, PreparedLegacyRemoval::Whole(_)));
+}
+
+#[test]
+fn an_extent_inode_is_not_given_a_legacy_removal() {
+    let mut f = fixture();
+    let mut inode = f.inode;
+    inode.i_flags |= Ext4Inode::EXT4_EXTENTS_FL;
+    let error = match prepare_legacy_removal(&mut f.journal, &mut f.fs, f.inode_num, &inode, 0..8) {
+        Ok(_) => panic!("an extent inode has no legacy removal"),
+        Err(error) => error,
+    };
+    assert_eq!(operation(error), "indirect:truncate_format");
+}
+
+#[test]
+fn an_empty_range_whose_inode_credit_does_not_fit_takes_the_whole_plan() {
+    let mut f = fixture();
+    f.install_journal(9, 1);
+    // Logical 4 is a hole, so the range holds no removal; the empty plan still
+    // needs the inode and superblock, which this journal cannot hold.
+    let prepared =
+        prepare_legacy_removal(&mut f.journal, &mut f.fs, f.inode_num, &f.inode, 4..5).unwrap();
+    assert!(matches!(prepared, PreparedLegacyRemoval::Whole(_)));
+}
+
+#[test]
 fn a_whole_removal_is_chosen_when_it_fits_the_journal() {
     let mut f = fixture();
     let prepared =
         prepare_legacy_removal(&mut f.journal, &mut f.fs, f.inode_num, &f.inode, 0..8).unwrap();
     assert!(matches!(prepared, PreparedLegacyRemoval::Whole(_)));
+}
+
+#[test]
+fn a_stepped_removal_is_chosen_when_the_whole_does_not_fit() {
+    let mut f = fixture();
+    f.install_journal(21, 5);
+    let prepared =
+        prepare_legacy_removal(&mut f.journal, &mut f.fs, f.inode_num, &f.inode, 0..8).unwrap();
+    match prepared {
+        PreparedLegacyRemoval::Stepped(limits) => assert_eq!(limits.credit_limit, 5),
+        PreparedLegacyRemoval::Whole(_) => panic!("the whole range does not fit five credits"),
+    }
+}
+
+#[test]
+fn an_undersized_journal_refuses_the_first_step() {
+    let mut f = fixture();
+    f.install_journal(15, 3);
+    let error = match prepare_legacy_removal(&mut f.journal, &mut f.fs, f.inode_num, &f.inode, 0..8)
+    {
+        Ok(_) => panic!("one group's removal does not fit three credits"),
+        Err(error) => error,
+    };
+    assert_eq!(operation(error), "indirect:restart_credits");
+}
+
+#[test]
+fn punching_restarts_when_the_whole_range_does_not_fit() {
+    let mut f = fixture();
+    f.install_journal(21, 5);
+    punch_legacy_blocks(
+        &mut f.journal,
+        &mut f.fs,
+        f.inode_num,
+        f.inode,
+        0,
+        8 * BLOCK as u64,
+    )
+    .expect("punch");
+    f.inode = f.fs.get_inode_by_num(&mut f.journal, f.inode_num).unwrap();
+    assert!(f.mapped().is_empty());
 }
 
 #[test]
