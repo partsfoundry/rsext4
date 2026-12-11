@@ -294,6 +294,19 @@ mod tests {
     }
 
     #[test]
+    fn a_contiguous_map_addresses_from_its_first_run() {
+        let map = JournalMap::contiguous(AbsoluteBN::new(40), 4);
+        assert_eq!(map.len(), 4);
+        assert_eq!(map.first_block(), Some(AbsoluteBN::new(40)));
+        assert_eq!(map.runs(), &[run(0, 40, 4)]);
+        assert_eq!(
+            map.physical(AbsoluteBN::new(999), 3).unwrap(),
+            AbsoluteBN::new(43)
+        );
+        assert!(map.physical(AbsoluteBN::new(999), 4).is_err());
+    }
+
+    #[test]
     fn an_empty_map_addresses_from_the_journal_start() {
         let map = JournalMap::empty();
         assert!(map.is_empty());
