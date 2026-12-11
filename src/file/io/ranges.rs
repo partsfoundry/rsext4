@@ -3,8 +3,8 @@
 use super::{
     legacy_removal::punch_legacy_blocks,
     removal::{
-        commit_extent_mapping_removal, extent_removal_restart_limit,
-        prepare_extent_mapping_removal, remove_extent_mapping_with_restarts,
+        ExtentRemoval, commit_extent_mapping_removal, prepare_extent_mapping_removal,
+        remove_extent_mapping_with_restarts,
     },
     transaction::{
         MetadataTransactionStart, MetadataTransactionStep, finalize_restarted_inode_update,
@@ -102,53 +102,44 @@ pub fn punch_hole_inode<B: BlockIo>(
     } else {
         None
     };
-    let restart_limit = match &removal {
-        Some(plan) => {
-            extent_removal_restart_limit(device, fs, inode_num, &inode, full_start, full_end, plan)?
-        }
-        None => None,
-    };
     zero_partial_mapped_blocks(device, fs, inode_num, &mut inode, offset, end)?;
-    match (removal, restart_limit) {
-        (None, _) => fs.finalize_inode_update(
+    match removal {
+        None => fs.finalize_inode_update(
             device,
             inode_num,
             &mut inode,
             Ext4InodeMetadataUpdate::write_access(),
         ),
-        (Some(plan), restart_limit) => {
-            if let Some(credit_limit) = restart_limit {
-                remove_extent_mapping_with_restarts(
-                    device,
-                    fs,
-                    inode_num,
-                    &mut inode,
-                    full_start,
-                    full_end,
-                    credit_limit,
-                )?;
-                finalize_restarted_inode_update(
-                    device,
-                    fs,
-                    inode_num,
-                    &mut inode,
-                    Ext4InodeMetadataUpdate::write_access(),
-                )
-            } else {
-                commit_extent_mapping_removal(
-                    device,
-                    fs,
-                    inode_num,
-                    &mut inode,
-                    Ext4InodeMetadataUpdate::write_access(),
-                    None,
-                    MetadataTransactionStep {
-                        start: MetadataTransactionStart::Join,
-                        payload: plan,
-                    },
-                )
-            }
+        Some(ExtentRemoval::InSteps { credit_limit }) => {
+            remove_extent_mapping_with_restarts(
+                device,
+                fs,
+                inode_num,
+                &mut inode,
+                full_start,
+                full_end,
+                credit_limit,
+            )?;
+            finalize_restarted_inode_update(
+                device,
+                fs,
+                inode_num,
+                &mut inode,
+                Ext4InodeMetadataUpdate::write_access(),
+            )
         }
+        Some(ExtentRemoval::AtOnce(plan)) => commit_extent_mapping_removal(
+            device,
+            fs,
+            inode_num,
+            &mut inode,
+            Ext4InodeMetadataUpdate::write_access(),
+            None,
+            MetadataTransactionStep {
+                start: MetadataTransactionStart::Join,
+                payload: plan,
+            },
+        ),
     }
 }
 
