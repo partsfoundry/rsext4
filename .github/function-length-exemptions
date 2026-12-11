@@ -10,7 +10,7 @@ src/ext4/alloc.rs Ext4FileSystem::alloc_inodes 107 upstream code, plus 2 lines o
 src/ext4/grow/resize_inode.rs validate 106 upstream code, unchanged
 src/ext4/grow/step.rs Ext4FileSystem::prepare_growth_step 200 upstream code, unchanged
 src/ext4/mkfs.rs compute_fs_layout 112 upstream code, unchanged
-src/ext4/mount.rs Ext4FileSystem::mount_inner 320 upstream code
+src/ext4/mount.rs Ext4FileSystem::mount_inner 319 upstream code, unchanged but for the journal map addressed as runs
 src/ext4/owned/directory.rs Ext4::read_directory_with_reader 129 upstream code, with its block map replaced by the on-demand walk of fix 50
 src/extents_tree/insert.rs ExtentTree::insert_recursive 152 upstream code, plus 2 lines of fix 40
 src/extents_tree/remove.rs ExtentTree::remove_extent 461 upstream code, plus 2 lines of fix 2a, which upstream pull request 2827 adds to the same function
