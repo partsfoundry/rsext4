@@ -7,14 +7,14 @@ impl<B: BlockIo> Jbd2Dev<B> {
         let system = self.system.as_ref().ok_or_else(|| {
             Ext4Error::journal_aborted().with_operation("jbd2:capacity_without_state")
         })?;
-        if self.journal_blocks.is_empty() {
+        if self.journal_map.is_empty() {
             let available = self
                 .total_blocks()
                 .checked_sub(system.start_block.raw())
                 .ok_or_else(|| Ext4Error::corrupted().with_operation("jbd2:mapping_capacity"))?;
             usize::try_from(available).map_err(|_| Ext4Error::overflow())
         } else {
-            Ok(self.journal_blocks.len())
+            Ok(self.journal_map.len())
         }
     }
 

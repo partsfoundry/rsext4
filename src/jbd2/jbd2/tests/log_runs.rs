@@ -97,7 +97,7 @@ fn committing(updates: usize, head: u32) -> JBD2DEVSYSTEM {
     system
 }
 
-fn commit(system: &mut JBD2DEVSYSTEM, io: &mut EventIo, mapping: &[AbsoluteBN]) {
+fn commit(system: &mut JBD2DEVSYSTEM, io: &mut EventIo, mapping: &JournalMap) {
     let time = Jbd2CommitTimestamp::try_from(Ext4Timestamp { sec: 9, nsec: 0 }).unwrap();
     system
         .write_committing_transaction(io, mapping, time)
@@ -155,7 +155,7 @@ fn assert_records(system: &JBD2DEVSYSTEM, io: &EventIo, updates: usize, blocks: 
 fn contiguous_log_blocks_go_out_in_one_write_before_the_flush() {
     let mut system = committing(5, 1);
     let mut io = EventIo::new();
-    commit(&mut system, &mut io, &[]);
+    commit(&mut system, &mut io, &JournalMap::empty());
     let blocks: Vec<u64> = (1..=8).map(|rel| JOURNAL_START + rel).collect();
     assert_records(&system, &io, 5, &blocks);
     assert_eq!(io.writes_before_flush().len(), 7);
@@ -170,7 +170,7 @@ fn a_ring_that_wraps_splits_the_run_and_keeps_the_record_order() {
     // after record 15.
     let mut system = committing(4, 13);
     let mut io = EventIo::new();
-    commit(&mut system, &mut io, &[]);
+    commit(&mut system, &mut io, &JournalMap::empty());
     let blocks: Vec<u64> = [13, 14, 15, 1, 2, 3, 4]
         .iter()
         .map(|rel| JOURNAL_START + rel)
@@ -182,7 +182,22 @@ fn a_ring_that_wraps_splits_the_run_and_keeps_the_record_order() {
 #[test]
 fn a_mapping_that_is_not_contiguous_splits_the_run_where_the_device_blocks_jump() {
     // Relative records 0 to 3 at device blocks 200 to 203, then 4 onward at 500.
-    let mapping: Vec<AbsoluteBN> = (200..204).chain(500..512).map(AbsoluteBN::new).collect();
+    let mut builder = crate::jbd2::JournalMapBuilder::new();
+    builder
+        .push_run(crate::extents_tree::ExtentRun {
+            logical_start: 0,
+            physical_start: AbsoluteBN::new(200),
+            len: 4,
+        })
+        .unwrap();
+    builder
+        .push_run(crate::extents_tree::ExtentRun {
+            logical_start: 4,
+            physical_start: AbsoluteBN::new(500),
+            len: 12,
+        })
+        .unwrap();
+    let mapping = builder.finish().unwrap();
     let mut system = committing(3, 1);
     let mut io = EventIo::new();
     commit(&mut system, &mut io, &mapping);
@@ -200,7 +215,7 @@ fn a_superblock_write_waits_for_the_blocks_queued_before_it() {
     run.push(&mut io, AbsoluteBN::new(300), &[7; BLOCK_SIZE])
         .unwrap();
     let block = system
-        .next_log_block_after_run(&mut io, &[], &mut run)
+        .next_log_block_after_run(&mut io, &JournalMap::empty(), &mut run)
         .unwrap();
     assert_eq!(block, AbsoluteBN::new(JOURNAL_START + 4));
     let written: Vec<u64> = io.writes_before_flush();

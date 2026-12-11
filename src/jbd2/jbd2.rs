@@ -20,7 +20,7 @@ use crate::{
     ext4::*,
     file::*,
     io::WriteFlags,
-    jbd2::{jbdstruct::*, log_run::LogRun},
+    jbd2::{JournalMap, jbdstruct::*, log_run::LogRun},
     metadata::Ext4InodeMetadataUpdate,
     runtime::JournalReplayPhase,
 };
@@ -278,17 +278,17 @@ enum ReplayScan {
 }
 
 struct ReplayRing<'a> {
-    blocks: &'a [AbsoluteBN],
+    map: &'a JournalMap,
     start_block: AbsoluteBN,
     first_rel: u32,
     last_rel: u32,
 }
 
 impl<'a> ReplayRing<'a> {
-    fn new(system: &JBD2DEVSYSTEM, blocks: &'a [AbsoluteBN]) -> Option<Self> {
-        let last_rel = system.last_logical_block(blocks)?;
+    fn new(system: &JBD2DEVSYSTEM, map: &'a JournalMap) -> Option<Self> {
+        let last_rel = system.last_logical_block(map)?;
         Some(Self {
-            blocks,
+            map,
             start_block: system.start_block,
             first_rel: system.jbd2_super_block.s_first,
             last_rel,
@@ -296,14 +296,7 @@ impl<'a> ReplayRing<'a> {
     }
 
     fn phys(&self, rel: u32) -> Ext4Result<AbsoluteBN> {
-        if self.blocks.is_empty() {
-            return self.start_block.checked_add(rel);
-        }
-
-        self.blocks
-            .get(rel as usize)
-            .copied()
-            .ok_or_else(Ext4Error::corrupted)
+        self.map.physical(self.start_block, rel)
     }
 
     fn advance(&self, rel: &mut u32) {
@@ -326,21 +319,14 @@ impl JBD2DEVSYSTEM {
 
     fn journal_phys_block(
         &self,
-        journal_blocks: &[AbsoluteBN],
+        journal_map: &JournalMap,
         logical_block: u32,
     ) -> Ext4Result<AbsoluteBN> {
-        if journal_blocks.is_empty() {
-            return self.start_block.checked_add(logical_block);
-        }
-
-        journal_blocks
-            .get(logical_block as usize)
-            .copied()
-            .ok_or_else(Ext4Error::corrupted)
+        journal_map.physical(self.start_block, logical_block)
     }
 
-    fn last_logical_block(&self, journal_blocks: &[AbsoluteBN]) -> Option<u32> {
-        let mapped_len = u32::try_from(journal_blocks.len()).ok();
+    fn last_logical_block(&self, journal_map: &JournalMap) -> Option<u32> {
+        let mapped_len = u32::try_from(journal_map.len()).ok();
         let total_blocks = match mapped_len {
             Some(0) | None => self.jbd2_super_block.s_maxlen,
             // When s_maxlen from the on-disk journal superblock is smaller than
@@ -569,11 +555,11 @@ impl JBD2DEVSYSTEM {
     fn write_journal_superblock_with_mapping<D: FilesystemBlockIo>(
         &mut self,
         block_dev: &mut D,
-        journal_blocks: &[AbsoluteBN],
+        journal_map: &JournalMap,
     ) -> Ext4Result<()> {
         self.write_journal_superblock_with_mapping_flags(
             block_dev,
-            journal_blocks,
+            journal_map,
             WriteFlags::METADATA,
         )
     }
@@ -581,10 +567,10 @@ impl JBD2DEVSYSTEM {
     fn write_journal_superblock_with_mapping_flags<D: FilesystemBlockIo>(
         &mut self,
         block_dev: &mut D,
-        journal_blocks: &[AbsoluteBN],
+        journal_map: &JournalMap,
         flags: WriteFlags,
     ) -> Ext4Result<()> {
-        let sb_block = self.journal_phys_block(journal_blocks, 0)?;
+        let sb_block = self.journal_phys_block(journal_map, 0)?;
         let block_size = block_dev.block_size();
         if block_size < 1024 {
             return Err(Ext4Error::corrupted().with_operation("jbd2:small_block"));
@@ -600,14 +586,14 @@ impl JBD2DEVSYSTEM {
     pub(crate) fn record_abort_with_mapping<D: FilesystemBlockIo>(
         &mut self,
         block_dev: &mut D,
-        journal_blocks: &[AbsoluteBN],
+        journal_map: &JournalMap,
     ) -> Ext4Result<()> {
         if self.jbd2_super_block.s_errno == 0 {
             self.jbd2_super_block.s_errno = JBD2_DISK_ERROR_IO;
         }
         self.write_journal_superblock_with_mapping_flags(
             block_dev,
-            journal_blocks,
+            journal_map,
             WriteFlags::METADATA | WriteFlags::FUA,
         )
     }
@@ -616,13 +602,13 @@ impl JBD2DEVSYSTEM {
     pub(crate) fn clear_recorded_error_with_mapping<D: FilesystemBlockIo>(
         &mut self,
         block_dev: &mut D,
-        journal_blocks: &[AbsoluteBN],
+        journal_map: &JournalMap,
     ) -> Ext4Result<()> {
         let previous_superblock = self.jbd2_super_block;
         self.jbd2_super_block.s_errno = 0;
         if let Err(error) = self.write_journal_superblock_with_mapping_flags(
             block_dev,
-            journal_blocks,
+            journal_map,
             WriteFlags::METADATA | WriteFlags::FUA,
         ) {
             self.jbd2_super_block = previous_superblock;
@@ -635,10 +621,10 @@ impl JBD2DEVSYSTEM {
     pub(crate) fn set_next_log_block_with_mapping<D: FilesystemBlockIo>(
         &mut self,
         block_dev: &mut D,
-        journal_blocks: &[AbsoluteBN],
+        journal_map: &JournalMap,
     ) -> Ext4Result<AbsoluteBN> {
         let last_rel = self
-            .last_logical_block(journal_blocks)
+            .last_logical_block(journal_map)
             .ok_or_else(Ext4Error::corrupted)?;
 
         // The first record of a clean journal initializes the durable tail at
@@ -648,15 +634,13 @@ impl JBD2DEVSYSTEM {
             let previous_superblock = self.jbd2_super_block;
             self.jbd2_super_block.s_start = self.head;
             self.jbd2_super_block.s_sequence = self.sequence;
-            if let Err(error) =
-                self.write_journal_superblock_with_mapping(block_dev, journal_blocks)
-            {
+            if let Err(error) = self.write_journal_superblock_with_mapping(block_dev, journal_map) {
                 self.jbd2_super_block = previous_superblock;
                 return Err(error);
             }
         }
         let rel = self.head;
-        let target_use = self.journal_phys_block(journal_blocks, rel)?;
+        let target_use = self.journal_phys_block(journal_map, rel)?;
         self.head = if rel >= last_rel {
             self.jbd2_super_block.s_first
         } else {
@@ -672,7 +656,7 @@ impl JBD2DEVSYSTEM {
     fn write_revoke_records<D: FilesystemBlockIo>(
         &mut self,
         block_dev: &mut D,
-        journal_blocks: &[AbsoluteBN],
+        journal_map: &JournalMap,
         tid: u32,
         block_size: usize,
         revoked_blocks: &[AbsoluteBN],
@@ -739,7 +723,7 @@ impl JBD2DEVSYSTEM {
                         })?;
                 revoke_buffer[record_end..].copy_from_slice(&checksum.to_be_bytes());
             }
-            let revoke_block = self.next_log_block_after_run(block_dev, journal_blocks, run)?;
+            let revoke_block = self.next_log_block_after_run(block_dev, journal_map, run)?;
             run.push(block_dev, revoke_block, &revoke_buffer)?;
         }
         Ok(())
@@ -813,20 +797,20 @@ impl JBD2DEVSYSTEM {
     pub(crate) fn commit_transaction_with_mapping<D: FilesystemBlockIo>(
         &mut self,
         block_dev: &mut D,
-        journal_blocks: &[AbsoluteBN],
+        journal_map: &JournalMap,
         commit_time: Jbd2CommitTimestamp,
     ) -> Ext4Result<bool> {
         if !self.start_committing_transaction()? {
             return Ok(false);
         }
-        self.write_committing_transaction(block_dev, journal_blocks, commit_time)
+        self.write_committing_transaction(block_dev, journal_map, commit_time)
     }
 
     /// Performs the sealed transaction's I/O using only its detached owner.
     pub(crate) fn write_committing_transaction<D: FilesystemBlockIo>(
         &mut self,
         block_dev: &mut D,
-        journal_blocks: &[AbsoluteBN],
+        journal_map: &JournalMap,
         commit_time: Jbd2CommitTimestamp,
     ) -> Ext4Result<bool> {
         let (tid, update_count, revoked_blocks) = {
@@ -869,7 +853,7 @@ impl JBD2DEVSYSTEM {
             .and_then(|records| records.checked_add(1))
             .ok_or_else(Ext4Error::overflow)?;
         let ring_records = self
-            .last_logical_block(journal_blocks)
+            .last_logical_block(journal_map)
             .and_then(|last| last.checked_sub(self.jbd2_super_block.s_first))
             .and_then(|records| records.checked_add(1))
             .ok_or_else(|| Ext4Error::corrupted().with_operation("jbd2:ring_capacity"))?;
@@ -888,7 +872,7 @@ impl JBD2DEVSYSTEM {
         let mut run = LogRun::new();
         self.write_revoke_records(
             block_dev,
-            journal_blocks,
+            journal_map,
             tid,
             block_size,
             &revoked_blocks,
@@ -1006,14 +990,14 @@ impl JBD2DEVSYSTEM {
             // Linux interleaves every descriptor with the payload blocks
             // described by that descriptor, then writes one final commit.
             let descriptor_block =
-                self.next_log_block_after_run(block_dev, journal_blocks, &mut run)?;
+                self.next_log_block_after_run(block_dev, journal_map, &mut run)?;
             if checksum_mode == Jbd2ChecksumMode::CompatChecksum {
                 compat_checksum = jbd2_compat_checksum_append(compat_checksum, &desc_buffer);
             }
             run.push(block_dev, descriptor_block, &desc_buffer)?;
             for update_index in payload_offset..payload_end {
                 let payload_block =
-                    self.next_log_block_after_run(block_dev, journal_blocks, &mut run)?;
+                    self.next_log_block_after_run(block_dev, journal_map, &mut run)?;
                 let transaction = self.committing_transaction.as_ref().ok_or_else(|| {
                     Ext4Error::corrupted().with_operation("jbd2:missing_committing_transaction")
                 })?;
@@ -1080,7 +1064,7 @@ impl JBD2DEVSYSTEM {
             }
             Jbd2ChecksumMode::None => {}
         }
-        let commit_block_id = self.set_next_log_block_with_mapping(block_dev, journal_blocks)?;
+        let commit_block_id = self.set_next_log_block_with_mapping(block_dev, journal_map)?;
 
         block_dev.write_with_flags(
             &commit_buffer,
@@ -1116,7 +1100,7 @@ impl JBD2DEVSYSTEM {
     pub(crate) fn checkpoint_transactions_with_mapping<D: FilesystemBlockIo>(
         &mut self,
         block_dev: &mut D,
-        journal_blocks: &[AbsoluteBN],
+        journal_map: &JournalMap,
         max_transactions: usize,
     ) -> Ext4Result<bool> {
         let completed_transactions = max_transactions.min(self.checkpoint_transactions.len());
@@ -1169,7 +1153,7 @@ impl JBD2DEVSYSTEM {
         self.jbd2_super_block.s_start = next_start;
         if let Err(error) = self.write_journal_superblock_with_mapping_flags(
             block_dev,
-            journal_blocks,
+            journal_map,
             WriteFlags::METADATA | WriteFlags::FUA,
         ) {
             self.jbd2_super_block = previous_superblock;
@@ -1675,9 +1659,9 @@ impl JBD2DEVSYSTEM {
     pub(crate) fn replay_with_mapping<D: FilesystemBlockIo>(
         &mut self,
         block_dev: &mut D,
-        journal_blocks: &[AbsoluteBN],
+        journal_map: &JournalMap,
     ) -> ReplayStatus {
-        self.replay_with_preview(block_dev, journal_blocks, None)
+        self.replay_with_preview(block_dev, journal_map, None)
     }
 
     /// Runs the same parser, payload checks and revoke ordering for both replay
@@ -1685,7 +1669,7 @@ impl JBD2DEVSYSTEM {
     pub(crate) fn replay_with_preview<D: FilesystemBlockIo>(
         &mut self,
         block_dev: &mut D,
-        journal_blocks: &[AbsoluteBN],
+        journal_map: &JournalMap,
         mut preview: Option<&mut ReplayIndex>,
     ) -> ReplayStatus {
         let initial_rel = self.jbd2_super_block.s_start;
@@ -1693,7 +1677,7 @@ impl JBD2DEVSYSTEM {
             return ReplayStatus::Complete;
         }
 
-        if !journal_blocks.is_empty() && initial_rel as usize >= journal_blocks.len() {
+        if !journal_map.is_empty() && initial_rel as usize >= journal_map.len() {
             return ReplayStatus::Incomplete(ReplayFailure::at(
                 JournalReplayPhase::Initialize,
                 Ext4Error::corrupted().with_operation("jbd2:replay_start_mapping"),
@@ -1709,7 +1693,7 @@ impl JBD2DEVSYSTEM {
                 initial_rel,
             ));
         }
-        let Some(ring) = ReplayRing::new(self, journal_blocks) else {
+        let Some(ring) = ReplayRing::new(self, journal_map) else {
             return ReplayStatus::Incomplete(ReplayFailure::at(
                 JournalReplayPhase::Initialize,
                 Ext4Error::corrupted().with_operation("jbd2:replay_ring"),
@@ -1793,7 +1777,7 @@ impl JBD2DEVSYSTEM {
         // Preserve the replay cause if recording progress also fails. The
         // persistence error is secondary and must not replace the first error.
         match self
-            .write_journal_superblock_with_mapping(block_dev, journal_blocks)
+            .write_journal_superblock_with_mapping(block_dev, journal_map)
             .and_then(|()| block_dev.flush())
         {
             Ok(()) => status,
@@ -2115,11 +2099,9 @@ mod tests {
         superblock: JournalSuperBlock,
     ) -> (ReplayStatus, ReplayDevice) {
         let mut journal = Jbd2Dev::initial_jbd2dev(0, device, true);
-        let journal_blocks = (JOURNAL_START..JOURNAL_START + u64::from(JOURNAL_LEN))
-            .map(AbsoluteBN::new)
-            .collect();
+        let journal_map = JournalMap::contiguous(AbsoluteBN::new(JOURNAL_START), JOURNAL_LEN);
         journal
-            .set_journal_superblock_with_mapping(superblock, journal_blocks)
+            .set_journal_superblock_with_mapping(superblock, journal_map)
             .expect("install replay journal");
         let status = journal.journal_replay_checked();
         (status, journal.into_inner())
@@ -2470,8 +2452,9 @@ mod tests {
             payloads,
             revoked_blocks: Vec::new(),
         };
+        let map = JournalMap::empty();
         let ring = ReplayRing {
-            blocks: &[],
+            map: &map,
             start_block: AbsoluteBN::new(JOURNAL_PAYLOAD_START),
             first_rel: 1,
             last_rel: REPLAY_PAYLOADS as u32 + 1,
@@ -2561,8 +2544,9 @@ mod tests {
         .to_disk_bytes(
             &mut io.blocks[SMALL_BLOCK_SIZE..SMALL_BLOCK_SIZE + JBD2_DESCRIPTOR_HEADER_SIZE],
         );
+        let map = JournalMap::empty();
         let ring = ReplayRing {
-            blocks: &[],
+            map: &map,
             start_block: AbsoluteBN::new(0),
             first_rel: 1,
             last_rel: 15,
@@ -2632,8 +2616,9 @@ mod tests {
             h_commit_nsec: 0,
         }
         .to_disk_bytes(commit);
+        let map = JournalMap::empty();
         let ring = ReplayRing {
-            blocks: &[],
+            map: &map,
             start_block: AbsoluteBN::new(JOURNAL_START),
             first_rel: 1,
             last_rel: JOURNAL_LEN - 1,

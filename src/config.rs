@@ -56,6 +56,19 @@ pub const DATABLOCK_CACHE_MAX: usize = 32;
 pub const BITMAP_CACHE_MAX: usize = 128;
 
 // ============================================================================
+// Journal geometry
+// ============================================================================
+
+/// Maximum number of physically discontiguous runs a journal inode may hold.
+///
+/// A mount keeps the journal's device blocks as runs rather than one entry per
+/// block, and translates a logical block by searching them. `mke2fs` lays the
+/// journal out as one run; a journal fragmented into more runs than this is
+/// refused as corrupt, so the map's memory stays bounded whatever the image
+/// claims.
+pub const MAX_JOURNAL_EXTENTS: usize = 256;
+
+// ============================================================================
 // Directory entry layout
 // ============================================================================
 /// Maximum ext4 directory entry name length.

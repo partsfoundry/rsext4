@@ -64,7 +64,7 @@ fn one_transaction_can_span_multiple_descriptor_blocks() {
     replay
         .set_journal_superblock_with_mapping(
             replay_superblock,
-            (512..1536).map(AbsoluteBN::new).collect(),
+            JournalMap::contiguous(AbsoluteBN::new(512), 1024),
         )
         .expect("install committed multi-descriptor journal");
     assert_eq!(replay.journal_replay_checked(), ReplayStatus::Complete);
@@ -141,7 +141,10 @@ fn journal_install_rejects_ring_without_payload_capacity() {
     };
 
     let error = dev
-        .set_journal_superblock_with_mapping(too_small, (128..131).map(AbsoluteBN::new).collect())
+        .set_journal_superblock_with_mapping(
+            too_small,
+            JournalMap::contiguous(AbsoluteBN::new(128), 3),
+        )
         .expect_err("descriptor and commit alone leave no payload capacity");
     assert_eq!(error.kind(), crate::Ext4ErrorKind::NoSpace);
     assert_eq!(dev.journal_sequence(), None);

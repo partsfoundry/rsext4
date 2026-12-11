@@ -191,7 +191,13 @@ fn a_revoke_block_shorter_than_its_header_is_refused() {
 
 #[test]
 fn the_last_logical_block_follows_the_superblock_and_the_mapping() {
-    let mapped = |count: usize| vec![AbsoluteBN::new(1); count];
+    let mapped = |count: usize| {
+        if count == 0 {
+            JournalMap::empty()
+        } else {
+            JournalMap::contiguous(AbsoluteBN::new(1), count as u32)
+        }
+    };
     let last = |maxlen: u32, first: u32, count: usize| {
         let mut system = system(0);
         system.jbd2_super_block.s_maxlen = maxlen;
@@ -335,7 +341,7 @@ fn a_committed_descriptor_names_its_block_type_and_the_transaction_sequence() {
     };
     let time = Jbd2CommitTimestamp::try_from(Ext4Timestamp { sec: 9, nsec: 0 }).unwrap();
     system
-        .write_committing_transaction(&mut io, &[], time)
+        .write_committing_transaction(&mut io, &JournalMap::empty(), time)
         .expect("commit");
     let descriptor = JOURNAL_START as usize * BLOCK_SIZE + BLOCK_SIZE;
     let header = JournalHeaderS::from_disk_bytes(&io.blocks[descriptor..descriptor + 12]);
@@ -390,7 +396,7 @@ fn commit_then_replay(features: u32, compat: u32, homes: [u64; 3]) {
     };
     let time = Jbd2CommitTimestamp::try_from(Ext4Timestamp { sec: 5, nsec: 6 }).unwrap();
     writer
-        .write_committing_transaction(&mut io, &[], time)
+        .write_committing_transaction(&mut io, &JournalMap::empty(), time)
         .expect("commit");
     // Descriptor, three payloads and the commit block.
     assert_eq!(writer.used_log_records, 5);
@@ -401,7 +407,7 @@ fn commit_then_replay(features: u32, compat: u32, homes: [u64; 3]) {
     replayer.jbd2_super_block.s_start = 1;
     replayer.jbd2_super_block.s_first = 1;
     replayer.jbd2_super_block.s_sequence = 1;
-    let status = replayer.replay_with_mapping(&mut io, &[]);
+    let status = replayer.replay_with_mapping(&mut io, &JournalMap::empty());
     assert!(status.failure().is_none(), "replay completes");
     for (home, image) in images {
         let start = home as usize * BLOCK_SIZE;
@@ -436,7 +442,7 @@ fn a_commit_that_fills_the_log_exactly_succeeds_and_one_more_record_is_refused()
             blocks: vec![0; 512 * BLOCK_SIZE],
             flags: Vec::new(),
         };
-        let result = writer.write_committing_transaction(&mut io, &[], time);
+        let result = writer.write_committing_transaction(&mut io, &JournalMap::empty(), time);
         if fits {
             result.expect("the commit fits");
         } else {
@@ -455,7 +461,7 @@ fn the_commit_block_is_written_as_forced_unit_access_metadata() {
     };
     let time = Jbd2CommitTimestamp::try_from(Ext4Timestamp { sec: 1, nsec: 0 }).unwrap();
     writer
-        .write_committing_transaction(&mut io, &[], time)
+        .write_committing_transaction(&mut io, &JournalMap::empty(), time)
         .expect("commit");
     assert_eq!(io.flags, vec![WriteFlags::METADATA | WriteFlags::FUA]);
 }
@@ -479,7 +485,7 @@ fn a_high_block_number_needs_the_sixty_four_bit_feature_and_is_kept_whole_with_i
             blocks: vec![0; 256 * BLOCK_SIZE],
             flags: Vec::new(),
         };
-        let result = writer.write_committing_transaction(&mut io, &[], time);
+        let result = writer.write_committing_transaction(&mut io, &JournalMap::empty(), time);
         if !accepted {
             assert_eq!(operation(result), "jbd2:64bit_block_number");
             continue;
@@ -521,7 +527,7 @@ fn a_transaction_larger_than_one_descriptor_continues_in_a_clean_second_descript
         };
         let time = Jbd2CommitTimestamp::try_from(Ext4Timestamp { sec: 1, nsec: 0 }).unwrap();
         writer
-            .write_committing_transaction(&mut io, &[], time)
+            .write_committing_transaction(&mut io, &JournalMap::empty(), time)
             .expect("commit");
         assert_eq!(writer.used_log_records, count + 2 + 1);
         let mut replayer = system(features);
@@ -529,7 +535,7 @@ fn a_transaction_larger_than_one_descriptor_continues_in_a_clean_second_descript
         replayer.jbd2_super_block.s_start = 1;
         replayer.jbd2_super_block.s_first = 1;
         replayer.jbd2_super_block.s_sequence = 1;
-        let status = replayer.replay_with_mapping(&mut io, &[]);
+        let status = replayer.replay_with_mapping(&mut io, &JournalMap::empty());
         assert!(status.failure().is_none(), "replay completes");
         for index in 0..count {
             let start = (2000 + index) * BLOCK_SIZE;
@@ -562,7 +568,7 @@ fn write_revokes(
     revoked: &[AbsoluteBN],
 ) -> Ext4Result<()> {
     let mut run = LogRun::new();
-    writer.write_revoke_records(io, &[], tid, block_size, revoked, &mut run)?;
+    writer.write_revoke_records(io, &JournalMap::empty(), tid, block_size, revoked, &mut run)?;
     run.write(io)
 }
 
@@ -643,14 +649,18 @@ fn a_checksummed_revoke_block_ends_with_its_own_checksum_and_a_block_too_small_i
 fn recording_an_abort_keeps_an_earlier_error_and_writes_with_forced_unit_access() {
     let mut writer = system(0);
     let mut io = capture();
-    writer.record_abort_with_mapping(&mut io, &[]).unwrap();
+    writer
+        .record_abort_with_mapping(&mut io, &JournalMap::empty())
+        .unwrap();
     assert_eq!(writer.jbd2_super_block.s_errno, JBD2_DISK_ERROR_IO);
     assert_eq!(io.flags, vec![WriteFlags::METADATA | WriteFlags::FUA]);
     writer.jbd2_super_block.s_errno = 5;
-    writer.record_abort_with_mapping(&mut io, &[]).unwrap();
+    writer
+        .record_abort_with_mapping(&mut io, &JournalMap::empty())
+        .unwrap();
     assert_eq!(writer.jbd2_super_block.s_errno, 5);
     writer
-        .clear_recorded_error_with_mapping(&mut io, &[])
+        .clear_recorded_error_with_mapping(&mut io, &JournalMap::empty())
         .unwrap();
     assert_eq!(writer.jbd2_super_block.s_errno, 0);
     assert_eq!(io.flags.len(), 3);
@@ -697,12 +707,16 @@ impl FilesystemBlockIo for SizedIo {
 fn the_journal_superblock_needs_a_block_of_at_least_1024_bytes() {
     let mut writer = system(0);
     writer
-        .write_journal_superblock_with_mapping_flags(&mut SizedIo(1024), &[], WriteFlags::METADATA)
+        .write_journal_superblock_with_mapping_flags(
+            &mut SizedIo(1024),
+            &JournalMap::empty(),
+            WriteFlags::METADATA,
+        )
         .expect("1024 is enough");
     assert_eq!(
         operation(writer.write_journal_superblock_with_mapping_flags(
             &mut SizedIo(1023),
-            &[],
+            &JournalMap::empty(),
             WriteFlags::METADATA
         )),
         "jbd2:small_block"
@@ -729,7 +743,7 @@ fn commit_one(
     assert!(writer.start_committing_transaction().unwrap());
     let time = Jbd2CommitTimestamp::try_from(Ext4Timestamp { sec: 1, nsec: 0 }).unwrap();
     writer
-        .write_committing_transaction(io, &[], time)
+        .write_committing_transaction(io, &JournalMap::empty(), time)
         .expect("commit");
 }
 
@@ -760,7 +774,7 @@ fn a_checkpoint_writes_each_image_home_unless_a_later_transaction_replaces_or_re
     // revokes stay unwritten.
     assert!(
         writer
-            .checkpoint_transactions_with_mapping(&mut io, &[], 1)
+            .checkpoint_transactions_with_mapping(&mut io, &JournalMap::empty(), 1)
             .unwrap()
     );
     assert_eq!(home(&io, 2000), 0);
@@ -776,7 +790,7 @@ fn a_checkpoint_writes_each_image_home_unless_a_later_transaction_replaces_or_re
     // the log is empty.
     assert!(
         writer
-            .checkpoint_transactions_with_mapping(&mut io, &[], 5)
+            .checkpoint_transactions_with_mapping(&mut io, &JournalMap::empty(), 5)
             .unwrap()
     );
     assert_eq!(home(&io, 2000), 2);
@@ -787,7 +801,7 @@ fn a_checkpoint_writes_each_image_home_unless_a_later_transaction_replaces_or_re
     assert_eq!(writer.used_log_records, 0);
     assert!(
         !writer
-            .checkpoint_transactions_with_mapping(&mut io, &[], 5)
+            .checkpoint_transactions_with_mapping(&mut io, &JournalMap::empty(), 5)
             .unwrap()
     );
 }
@@ -802,7 +816,7 @@ fn a_checkpoint_of_two_transactions_does_not_write_the_older_image_over_the_newe
     commit_one(&mut writer, &mut io, &[(2000, 2)], &[2005]);
     assert!(
         writer
-            .checkpoint_transactions_with_mapping(&mut io, &[], 2)
+            .checkpoint_transactions_with_mapping(&mut io, &JournalMap::empty(), 2)
             .unwrap()
     );
     assert_eq!(home(&io, 2000), 2);
@@ -828,7 +842,7 @@ fn compat_replay(edit: impl Fn(&mut CommitHeader)) -> (Option<&'static str>, u8)
     replayer.jbd2_super_block.s_maxlen = 1024;
     replayer.jbd2_super_block.s_start = 1;
     replayer.jbd2_super_block.s_sequence = 1;
-    let status = replayer.replay_with_mapping(&mut io, &[]);
+    let status = replayer.replay_with_mapping(&mut io, &JournalMap::empty());
     let op = status
         .failure()
         .map(|failure| match failure.cause().context() {
@@ -917,7 +931,7 @@ fn a_version_three_commit_block_may_carry_the_checksum_of_its_header_alone() {
     replayer.jbd2_super_block.s_sequence = 1;
     assert!(
         replayer
-            .replay_with_mapping(&mut io, &[])
+            .replay_with_mapping(&mut io, &JournalMap::empty())
             .failure()
             .is_none()
     );
@@ -937,7 +951,7 @@ fn replay_accepts_a_block_exactly_as_large_as_the_commit_header_and_refuses_a_sm
         replayer.jbd2_super_block.s_start = 1;
         replayer.jbd2_super_block.s_sequence = 1;
         let failure = replayer
-            .replay_with_mapping(&mut SizedIo(size), &[])
+            .replay_with_mapping(&mut SizedIo(size), &JournalMap::empty())
             .failure()
             .expect("a block this small cannot be replayed");
         assert_eq!(
@@ -955,14 +969,14 @@ fn committing_an_empty_transaction_does_nothing_and_a_full_one_commits() {
     let mut writer = system(0);
     assert!(
         writer
-            .commit_transaction_with_mapping(&mut io, &[], time)
+            .commit_transaction_with_mapping(&mut io, &JournalMap::empty(), time)
             .unwrap()
     );
     assert_eq!(writer.checkpoint_transactions.len(), 1);
     writer.running_transaction.updates.clear();
     assert!(
         !writer
-            .commit_transaction_with_mapping(&mut io, &[], time)
+            .commit_transaction_with_mapping(&mut io, &JournalMap::empty(), time)
             .unwrap()
     );
     assert_eq!(writer.checkpoint_transactions.len(), 1);

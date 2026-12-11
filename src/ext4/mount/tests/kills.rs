@@ -663,3 +663,76 @@ fn only_the_first_group_must_have_initialized_bitmaps() {
         assert!(layout(bytes).1.is_err());
     }
 }
+
+/// A journal whose blocks map in two physically discontiguous runs mounts and
+/// commits, so replay, commit and checkpoint translate both runs. `mke2fs`
+/// writes a one-run journal; this crafts the second run out of the image's
+/// free tail and moves the journal superblock there.
+#[test]
+fn a_journal_mapped_in_two_runs_mounts_and_commits() {
+    use crate::{
+        disknode::{Ext4Extent, Ext4ExtentHeader},
+        extents_tree::{ExtentNode, ExtentTree},
+        loopfile::resolve_inode_block,
+        mkfile,
+    };
+
+    let bytes = image();
+    let read = mount(bytes, read_only(), true);
+    let mut journal = read.journal;
+    let mut fs = read.result.expect("read-only mount");
+    let ino = InodeNumber::new(8).unwrap();
+    let mut inode = fs
+        .get_inode_by_num(&mut journal, ino)
+        .expect("journal inode");
+    let total = inode.size().div_ceil(BLOCK as u64);
+    assert!(total >= 2, "the journal must need two runs");
+    let first = resolve_inode_block(&fs, &mut journal, ino, &mut inode, 0)
+        .expect("resolve journal")
+        .expect("journal block");
+    journal.read_block(first).expect("journal superblock");
+    let journal_superblock = journal.buffer().to_vec();
+    let first_len = total / 2;
+    let second_len = total - first_len;
+    let second_start = AbsoluteBN::new(BLOCKS as u64 - second_len);
+    assert!(
+        second_start.raw() >= first.raw() + total,
+        "the crafted run must clear the journal"
+    );
+
+    let mut journal = wrap(journal.into_inner().bytes, true);
+    journal
+        .write_blocks_durable(&journal_superblock, second_start, 1)
+        .expect("copy journal superblock");
+    let mut fs = Ext4FileSystem::mount(&mut journal).expect("mount");
+    let mut inode = fs
+        .get_inode_by_num(&mut journal, ino)
+        .expect("journal inode");
+    let root = ExtentNode::Leaf {
+        header: Ext4ExtentHeader {
+            eh_magic: Ext4ExtentHeader::EXT4_EXT_MAGIC,
+            eh_entries: 2,
+            eh_max: 4,
+            eh_depth: 0,
+            eh_generation: 0,
+        },
+        entries: vec![
+            Ext4Extent::new(0, first.raw(), first_len as u16),
+            Ext4Extent::new(first_len as u32, second_start.raw(), second_len as u16),
+        ],
+    };
+    ExtentTree::with_filesystem(&mut inode, &fs, ino)
+        .store_root_to_inode(&root)
+        .expect("store journal extents");
+    fs.modify_inode(&mut journal, ino, |stored| *stored = inode)
+        .expect("write journal inode");
+    fs.umount(&mut journal).expect("unmount");
+
+    // A writable mount now commits and checkpoints through both runs.
+    let mut journal = wrap(journal.into_inner().bytes, true);
+    let mut fs = Ext4FileSystem::mount(&mut journal).expect("mount the two-run journal");
+    mkfile(&mut journal, &mut fs, "/x", None, None).expect("create a file");
+    fs.sync_filesystem(&mut journal)
+        .expect("commit through both runs");
+    fs.umount(&mut journal).expect("unmount");
+}
