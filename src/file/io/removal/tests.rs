@@ -68,12 +68,15 @@ struct Fixture {
     fs: Ext4FileSystem,
     number: InodeNumber,
     inode: Ext4Inode,
+    /// The physical block that the long extent's first logical block maps.
+    long_start: u64,
     /// Allocated blocks that no file holds.
     spare: [AbsoluteBN; 2],
 }
 
-/// A segment, whether its step splits, and where the next step looks.
-type Step = (u32, u16, bool, u64);
+/// The segments of a step, as their logical block, physical block and length,
+/// whether the step splits, and where the next step looks.
+type Step = (Vec<(u32, u64, u16)>, bool, u64);
 
 fn fixture() -> Fixture {
     fixture_with_extents(1)
@@ -144,6 +147,7 @@ fn fixture_with_extents(count: u16) -> Fixture {
         fs,
         number,
         inode,
+        long_start: boundary - u64::from(BEFORE_BOUNDARY),
         spare,
     }
 }
@@ -161,18 +165,25 @@ impl Fixture {
             &self.inode,
             start,
             end,
-            limit,
+            &mut StepBudget {
+                credit_limit: limit,
+                node_groups: NodeGroups::default(),
+            },
         )?;
         Ok(chunk.map(|chunk| {
-            let [segment] = chunk.plan.segments[..] else {
-                panic!("a step has one segment");
-            };
-            (
-                segment.logical_start,
-                segment.len,
-                chunk.plan.splits,
-                chunk.next_logical,
-            )
+            let segments = chunk
+                .plan
+                .segments
+                .iter()
+                .map(|segment| {
+                    (
+                        segment.logical_start,
+                        segment.physical_start.raw(),
+                        segment.len,
+                    )
+                })
+                .collect();
+            (segments, chunk.plan.splits, chunk.next_logical)
         }))
     }
 }
@@ -180,37 +191,74 @@ impl Fixture {
 #[test]
 fn a_removal_to_the_end_of_an_extent_takes_the_last_group_first() {
     let mut f = fixture();
+    let start = f.long_start;
     let end = u64::from(FIRST) + u64::from(LENGTH);
     for limit in [end, end + 5000] {
         assert_eq!(
             f.step(200, limit),
-            Ok(Some((BOUNDARY as u32, 615, false, 200)))
+            Ok(Some((
+                alloc::vec![(BOUNDARY as u32, start + 385, 615)],
+                false,
+                200
+            )))
         );
     }
     // A start past the boundary is one step.
-    assert_eq!(f.step(600, end), Ok(Some((600, 500, false, end))));
+    assert_eq!(
+        f.step(600, end),
+        Ok(Some((alloc::vec![(600, start + 500, 500)], false, end)))
+    );
     assert_eq!(
         f.step(BOUNDARY, end),
-        Ok(Some((BOUNDARY as u32, 615, false, end)))
+        Ok(Some((
+            alloc::vec![(BOUNDARY as u32, start + 385, 615)],
+            false,
+            end
+        )))
     );
 }
 
 #[test]
 fn a_removal_from_the_start_of_an_extent_takes_the_first_group_first() {
     let mut f = fixture();
-    for start in [0, u64::from(FIRST)] {
-        assert_eq!(f.step(start, 5000), Ok(Some((FIRST, 385, false, BOUNDARY))));
-        assert_eq!(f.step(start, 700), Ok(Some((FIRST, 385, false, BOUNDARY))));
+    let start = f.long_start;
+    for from in [0, u64::from(FIRST)] {
+        assert_eq!(
+            f.step(from, 5000),
+            Ok(Some((
+                alloc::vec![(FIRST, start, 385), (BOUNDARY as u32, start + 385, 615)],
+                false,
+                1100
+            )))
+        );
+        assert_eq!(
+            f.step(from, 700),
+            Ok(Some((
+                alloc::vec![(FIRST, start, 385), (BOUNDARY as u32, start + 385, 215)],
+                false,
+                700
+            )))
+        );
     }
 }
 
 #[test]
 fn only_the_step_inside_an_extent_splits_a_full_node() {
     let mut f = full_fixture();
-    assert_eq!(f.step(200, 700), Ok(Some((200, 285, true, BOUNDARY))));
+    let start = f.long_start;
+    assert_eq!(
+        f.step(200, 700),
+        Ok(Some((alloc::vec![(200, start + 100, 285)], true, BOUNDARY)))
+    );
     let end = u64::from(FIRST) + u64::from(LENGTH);
-    assert_eq!(f.step(200, end - 1), Ok(Some((200, 285, true, BOUNDARY))));
-    assert_eq!(f.step(200, 300), Ok(Some((200, 100, true, 300))));
+    assert_eq!(
+        f.step(200, end - 1),
+        Ok(Some((alloc::vec![(200, start + 100, 285)], true, BOUNDARY)))
+    );
+    assert_eq!(
+        f.step(200, 300),
+        Ok(Some((alloc::vec![(200, start + 100, 100)], true, 300)))
+    );
     assert_eq!(f.step(end, end + 1), Ok(None));
 }
 
@@ -233,7 +281,11 @@ fn a_splitting_step_is_charged_for_the_split() {
 #[test]
 fn a_step_inside_an_extent_with_room_is_charged_as_any_other() {
     let mut f = fixture();
-    assert_eq!(f.step(200, 300), Ok(Some((200, 100, false, 300))));
+    let start = f.long_start;
+    assert_eq!(
+        f.step(200, 300),
+        Ok(Some((alloc::vec![(200, start + 100, 100)], false, 300)))
+    );
     let credits = TransactionCredits::metadata(4);
     let cost = f.journal.transaction_credit_cost(credits).unwrap();
     assert!(f.step_within(200, 300, cost).unwrap().is_some());
@@ -266,10 +318,12 @@ fn a_full_bitmap_cache_adds_a_credit_for_each_group() {
         )
         .unwrap();
         assert_eq!(plan.credits, TransactionCredits::metadata(each + 2));
-        let mut inode = f.inode;
-        let tree = ExtentTree::with_filesystem(&mut inode, &f.fs, f.number);
+        let (group, _) =
+            f.fs.block_allocator
+                .global_to_group(AbsoluteBN::new(1000))
+                .unwrap();
         assert_eq!(
-            extent_removal_chunk_credits(&f.fs, &mut f.journal, &tree, 0, AbsoluteBN::new(1000), 1),
+            extent_removal_chunk_credits(&f.fs, 0, 1, &[group], 0),
             Ok(TransactionCredits::metadata(each + 2))
         );
     }
@@ -379,12 +433,87 @@ fn a_removal_that_splits_nothing_leaves_held_blocks_to_the_next_commit() {
     }
 }
 
-/// A tree whose two leaves lie in two block groups: the count stops at the
-/// limit, and below it counts each group the walk meets.
+/// A tree's nodes are charged at the groups counted for it, up to one group
+/// per node a step can release, so a step's credits do not depend on how many
+/// nodes the tree has and never charge more than the tree can hold.
 #[test]
-fn external_node_groups_are_counted_up_to_the_limit() {
+fn a_step_charges_the_tree_groups_up_to_what_it_can_release() {
+    let f = fixture();
+    let each = f.fs.bitmap_cache.change_credits(f.fs.group_count);
+    let (group, _) =
+        f.fs.block_allocator
+            .global_to_group(AbsoluteBN::new(1000))
+            .unwrap();
+    // One depth-1 segment may release two nodes, in at most two groups.
+    assert_eq!(
+        extent_removal_chunk_credits(&f.fs, 1, 1, &[group], 2),
+        Ok(TransactionCredits::metadata_with_revokes(
+            1 + 3 * each + 2,
+            2
+        ))
+    );
+    // A tree whose nodes lie in one group is charged for one.
+    assert_eq!(
+        extent_removal_chunk_credits(&f.fs, 1, 1, &[group], 1),
+        Ok(TransactionCredits::metadata_with_revokes(
+            1 + 2 * each + 2,
+            2
+        ))
+    );
+    // A depth-0 tree releases no node, however many groups it was counted in.
+    assert_eq!(
+        extent_removal_chunk_credits(&f.fs, 0, 1, &[group], 3),
+        Ok(TransactionCredits::metadata(each + 2))
+    );
+    // Two segments write a node per level for each, and may release two nodes
+    // each, in up to twice the groups a single one can.
+    assert_eq!(
+        extent_removal_chunk_credits(&f.fs, 1, 2, &[group], 4),
+        Ok(TransactionCredits::metadata_with_revokes(
+            2 + 5 * each + 2,
+            4
+        ))
+    );
+    // The bound cuts a tree that occupies more groups than two segments can
+    // release into.
+    assert_eq!(
+        extent_removal_chunk_credits(&f.fs, 1, 2, &[group], 9),
+        Ok(TransactionCredits::metadata_with_revokes(
+            2 + 5 * each + 2,
+            4
+        ))
+    );
+}
+
+/// A step holds every extent that fits its credits, so a fragmented file is
+/// reaped in far fewer transactions than it has extents.
+#[test]
+fn a_step_holds_as_many_extents_as_its_credits_allow() {
+    let mut f = full_fixture();
+    // Three one-block extents past the long one, in one step.
+    assert_eq!(
+        f.step(10002, 10008),
+        Ok(Some((
+            alloc::vec![(10002, 2, 1), (10004, 4, 1), (10006, 6, 1)],
+            false,
+            10007
+        )))
+    );
+    // One group's removal takes four credits, and the extents share it.
+    assert!(f.step_within(10002, 10008, 4).unwrap().is_some());
+    assert_eq!(
+        f.step_within(10002, 10008, 3),
+        Err(Ext4Error::no_space().with_operation("extent:restart_credits"))
+    );
+}
+
+/// A removal counts the groups that hold the tree's nodes once, at its first
+/// step, and keeps the count: the walk a reap of many extents pays is paid
+/// once rather than once per extent.
+#[test]
+fn a_removal_counts_the_tree_groups_once() {
     let mut f = fixture();
-    // Two blocks of the long extent, one on each side of the group boundary.
+    // Two leaves in two block groups: one on each side of the boundary.
     let boundary = u64::from(f.fs.superblock.s_first_data_block)
         + 2 * u64::from(f.fs.superblock.s_blocks_per_group);
     let leaves = [boundary - 1, boundary].map(AbsoluteBN::new);
@@ -405,7 +534,7 @@ fn external_node_groups_are_counted_up_to_the_limit() {
                     eh_depth: 0,
                     eh_generation: 0,
                 },
-                entries: alloc::vec![Ext4Extent::new(logical, 2 + 2 * index as u64, 1)],
+                entries: alloc::vec![Ext4Extent::new(logical, 20_000 + 2 * index as u64, 1)],
             },
         )
         .unwrap();
@@ -430,11 +559,74 @@ fn external_node_groups_are_counted_up_to_the_limit() {
             .collect(),
     })
     .unwrap();
-    for (limit, counted) in [(0, 0), (1, 1), (2, 2), (3, 2)] {
-        assert_eq!(
-            external_node_groups_up_to(&f.fs, &mut f.journal, &tree, limit),
-            Ok(counted),
-            "limit {limit}"
-        );
+
+    // A limit of zero releases no node, so nothing is counted; below the two
+    // groups the tree occupies, the walk stops at the limit.
+    let mut none = NodeGroups::default();
+    assert_eq!(none.count(&f.fs, &mut f.journal, &tree, 0), Ok(0));
+    let mut one = NodeGroups::default();
+    assert_eq!(one.count(&f.fs, &mut f.journal, &tree, 1), Ok(1));
+    let mut both = NodeGroups::default();
+    assert_eq!(both.count(&f.fs, &mut f.journal, &tree, 64), Ok(2));
+    // A second step would fail to read either leaf, so the count it answers
+    // with is the one it kept.
+    for leaf in leaves {
+        f.journal.read_block(leaf).unwrap();
+        f.journal.buffer_mut().fill(0);
+        f.journal.write_block(leaf, false).unwrap();
     }
+    assert_eq!(both.count(&f.fs, &mut f.journal, &tree, 64), Ok(2));
+}
+
+/// A step plans no more segments than its count limit, however cheap they are,
+/// so the memory it holds does not grow with the file.
+#[test]
+fn a_step_plans_no_more_segments_than_its_count_limit() {
+    let mut f = fixture();
+    let leaf = f.spare[0];
+    // More one-block extents than one step plans, in one leaf, all in the
+    // first block group.
+    let count = u16::try_from(STEP_SEGMENT_LIMIT + 1).unwrap();
+    let entries = (0..count)
+        .map(|index| Ext4Extent::new(1000 + 2 * u32::from(index), 20000 + 2 * u64::from(index), 1))
+        .collect();
+    let node = ExtentNode::Leaf {
+        header: Ext4ExtentHeader {
+            eh_magic: Ext4ExtentHeader::EXT4_EXT_MAGIC,
+            eh_entries: count,
+            eh_max: count,
+            eh_depth: 0,
+            eh_generation: 0,
+        },
+        entries,
+    };
+    {
+        let mut inode = f.inode;
+        let mut tree = ExtentTree::with_filesystem(&mut inode, &f.fs, f.number);
+        tree.write_node_to_block(&mut f.journal, leaf, &node)
+            .unwrap();
+        tree.store_root_to_inode(&ExtentNode::Index {
+            header: Ext4ExtentHeader {
+                eh_magic: Ext4ExtentHeader::EXT4_EXT_MAGIC,
+                eh_entries: 1,
+                eh_max: 4,
+                eh_depth: 1,
+                eh_generation: 0,
+            },
+            entries: alloc::vec![Ext4ExtentIdx {
+                ei_block: 1000,
+                ei_leaf_lo: leaf.raw() as u32,
+                ei_leaf_hi: (leaf.raw() >> 32) as u16,
+                ei_unused: 0,
+            }],
+        })
+        .unwrap();
+        f.inode = inode;
+    }
+    let end = 1000 + 2 * u64::from(count);
+    let Ok(Some((segments, false, next))) = f.step_within(1000, end, 1000) else {
+        panic!("a step that does not split");
+    };
+    assert_eq!(segments.len(), STEP_SEGMENT_LIMIT);
+    assert_eq!(next, 1000 + 2 * (STEP_SEGMENT_LIMIT as u64 - 1) + 1);
 }

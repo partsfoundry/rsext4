@@ -198,6 +198,33 @@ fn a_file_with_more_extents_than_one_plan_holds_is_reaped_in_steps() {
     assert_eq!(free_counts(&power_loss(&mut mount)), before);
 }
 
+/// A step removes many extents, so the transactions a reap takes do not grow
+/// with the extents of the file.
+#[test]
+fn a_reap_commits_once_for_many_extents() {
+    let mut mount = mounted_filesystem();
+    let before = free_counts(&mount);
+    let number = create_file(&mut mount);
+    // Every other block, so that each preallocation is its own extent.
+    for block in 0..1100 {
+        mount
+            .preallocate_inode(
+                number,
+                2 * block * BLOCK,
+                BLOCK,
+                PreallocationOptions::KEEP_SIZE,
+            )
+            .unwrap();
+    }
+    unlink(&mut mount);
+    commit(&mut mount);
+    let sequence = mount.device.journal_sequence().unwrap();
+    mount.reap_unlinked_inode(number).unwrap();
+    let commits = mount.device.journal_sequence().unwrap() - sequence;
+    assert!(commits <= 18, "{commits} commits for 1100 extents");
+    assert_eq!(free_counts(&mount), before);
+}
+
 /// A write that fails in the middle of a reap in steps leaves the steps
 /// committed before it, and orphan recovery at the next mount finishes the
 /// reap from there.
