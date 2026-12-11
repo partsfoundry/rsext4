@@ -185,9 +185,9 @@ match filesystem.freeze()? {
   often than log blocks, but a checkpoint of many transactions still makes one device request per
   block before its flush.
 - A mount keeps a journal's device blocks as the runs they occupy, not one entry per block, and
-  translates a logical block by searching them; `mke2fs` lays a journal out as one run. A journal
-  fragmented into more than 256 physically discontiguous runs is refused as corrupt
-  (`journal:extents`).
+  translates a logical block by searching them; `mke2fs` lays a journal out as one run. A mount
+  refuses as corrupt (`journal:extents`) a journal fragmented into more than 256 physically
+  discontiguous runs.
 - The crate's names, comments and documentation follow upstream's conventions, not those of the
   other crates that share these workflows, because a change written to upstream's conventions can go
   upstream unchanged.
