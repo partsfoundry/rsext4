@@ -257,6 +257,52 @@ fn inode_owned_blocks<B: BlockIo>(
     Ok(Some(InodeOwnedBlocks { data, metadata }))
 }
 
+/// Whether `run` shares a block with a run of `sorted`, which are in order and
+/// do not overlap each other.
+fn overlaps_a_sorted_node(run: BlockRun, sorted: &[BlockRun]) -> bool {
+    let index = sorted.partition_point(|node| node.end() <= run.start);
+    sorted.get(index).is_some_and(|node| node.start < run.end())
+}
+
+/// Refuses a stepped reap whose extent maps a block that is also one of its
+/// extent-tree nodes.
+///
+/// The planned path runs this check over the runs it gathers. A file too large
+/// to plan loses its mappings in steps instead, so this walk holds one run per
+/// tree node and checks every extent against them before any step frees a
+/// block: it never holds a run per extent. A full leaf holds hundreds of
+/// extents, so the nodes are few beside the extents that sent the file here.
+pub(crate) fn refuse_extent_own_tree_overlap<B: BlockIo>(
+    fs: &Ext4FileSystem,
+    block_dev: &mut Jbd2Dev<B>,
+    inode_num: InodeNumber,
+    inode: &Ext4Inode,
+    node_blocks: &[AbsoluteBN],
+) -> Ext4Result<()> {
+    if node_blocks.is_empty() {
+        return Ok(());
+    }
+    let mut nodes = single_block_runs(node_blocks.to_vec())?;
+    nodes.sort_unstable();
+    nodes.dedup();
+    let mut inode_copy = *inode;
+    let walk =
+        ExtentTree::with_filesystem(&mut inode_copy, fs, inode_num).walk(block_dev, |item| {
+            if let ExtentTreeItem::Extent(extent) = item
+                && let Some(run) =
+                    BlockRun::new(AbsoluteBN::new(extent.start_block()), extent.len())?
+                && overlaps_a_sorted_node(run, &nodes)
+            {
+                return Ok(ControlFlow::Break(()));
+            }
+            Ok(ControlFlow::Continue(()))
+        })?;
+    if walk.is_break() {
+        return Err(Ext4Error::corrupted().with_operation("inode:owned_block_kind_overlap"));
+    }
+    Ok(())
+}
+
 fn release_inode_owned_blocks<B: BlockIo>(
     fs: &mut Ext4FileSystem,
     block_dev: &mut Jbd2Dev<B>,

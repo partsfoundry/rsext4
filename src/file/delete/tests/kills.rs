@@ -230,6 +230,20 @@ fn runs_overlap_when_they_share_a_block() {
 }
 
 #[test]
+fn a_single_run_overlaps_only_the_sorted_run_that_holds_it() {
+    let nodes = [run(10, 1), run(15, 1), run(20, 1)];
+    assert!(overlaps_a_sorted_node(run(9, 2), &nodes));
+    assert!(overlaps_a_sorted_node(run(10, 1), &nodes));
+    assert!(overlaps_a_sorted_node(run(0, 22), &nodes));
+    assert!(overlaps_a_sorted_node(run(19, 2), &nodes));
+    assert!(!overlaps_a_sorted_node(run(11, 4), &nodes));
+    assert!(!overlaps_a_sorted_node(run(16, 4), &nodes));
+    assert!(!overlaps_a_sorted_node(run(21, 1), &nodes));
+    assert!(!overlaps_a_sorted_node(run(0, 1), &nodes));
+    assert!(!overlaps_a_sorted_node(run(10, 1), &[]));
+}
+
+#[test]
 fn a_run_is_empty_or_ends_at_a_block_number() {
     assert_eq!(BlockRun::new(AbsoluteBN::new(7), 0).unwrap(), None);
     assert_eq!(

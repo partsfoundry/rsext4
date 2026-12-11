@@ -379,6 +379,95 @@ fn a_removal_that_splits_nothing_leaves_held_blocks_to_the_next_commit() {
     }
 }
 
+/// A file whose inline root indexes one external leaf, and whose leaf maps
+/// `data` as its first block. The leaf itself lies in `spare[0]`.
+fn install_external_tree(f: &mut Fixture, data: AbsoluteBN) {
+    let Fixture {
+        journal,
+        fs,
+        number,
+        inode,
+        spare,
+    } = f;
+    let leaf = spare[0];
+    let mut root = *inode;
+    let mut tree = ExtentTree::with_filesystem(&mut root, fs, *number);
+    tree.write_node_to_block(
+        journal,
+        leaf,
+        &ExtentNode::Leaf {
+            header: Ext4ExtentHeader {
+                eh_magic: Ext4ExtentHeader::EXT4_EXT_MAGIC,
+                eh_entries: 1,
+                eh_max: 4,
+                eh_depth: 0,
+                eh_generation: 0,
+            },
+            entries: alloc::vec![Ext4Extent::new(0, data.raw(), 1)],
+        },
+    )
+    .unwrap();
+    tree.store_root_to_inode(&ExtentNode::Index {
+        header: Ext4ExtentHeader {
+            eh_magic: Ext4ExtentHeader::EXT4_EXT_MAGIC,
+            eh_entries: 1,
+            eh_max: 4,
+            eh_depth: 1,
+            eh_generation: 0,
+        },
+        entries: alloc::vec![Ext4ExtentIdx {
+            ei_block: 0,
+            ei_leaf_lo: leaf.raw() as u32,
+            ei_leaf_hi: (leaf.raw() >> 32) as u16,
+            ei_unused: 0,
+        }],
+    })
+    .unwrap();
+    *inode = root;
+}
+
+#[test]
+fn a_stepped_reap_refuses_an_extent_that_maps_its_own_tree_block() {
+    let mut f = fixture();
+    let leaf = f.spare[0];
+    install_external_tree(&mut f, leaf);
+    assert_eq!(
+        remove_every_extent_mapping_for_reap(&mut f.journal, &mut f.fs, f.number, &mut f.inode, 4),
+        Err(Ext4Error::corrupted().with_operation("inode:owned_block_kind_overlap"))
+    );
+    // A second read still finds the leaf, so the refused reap freed nothing.
+    assert_eq!(
+        crate::file::delete::refuse_extent_own_tree_overlap(
+            &f.fs,
+            &mut f.journal,
+            f.number,
+            &f.inode,
+            &[leaf],
+        ),
+        Err(Ext4Error::corrupted().with_operation("inode:owned_block_kind_overlap"))
+    );
+}
+
+#[test]
+fn a_stepped_reap_accepts_an_extent_beside_its_tree_block() {
+    let mut f = fixture();
+    let leaf = f.spare[0];
+    let data = f.spare[1];
+    install_external_tree(&mut f, data);
+    assert_eq!(
+        crate::file::delete::refuse_extent_own_tree_overlap(
+            &f.fs,
+            &mut f.journal,
+            f.number,
+            &f.inode,
+            &[leaf],
+        ),
+        Ok(())
+    );
+    remove_every_extent_mapping_for_reap(&mut f.journal, &mut f.fs, f.number, &mut f.inode, 4)
+        .unwrap();
+}
+
 /// A tree whose two leaves lie in two block groups: the count stops at the
 /// limit, and below it counts each group the walk meets.
 #[test]
