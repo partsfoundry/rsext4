@@ -16,7 +16,7 @@ src/extents_tree/insert.rs ExtentTree::insert_recursive 152 upstream code, plus 
 src/extents_tree/remove.rs ExtentTree::remove_extent 461 upstream code, plus 2 lines of fix 2a, which upstream pull request 2827 adds to the same function
 src/extents_tree/remove.rs remove_extent::leaf_step 116 upstream code, less its insert of a split that fix 38 moves
 src/file/create.rs create_inode_at_inner 225 upstream code, plus 8 lines of fix 36
-src/file/io/resize.rs truncate_inode_mapping 176 upstream code, as fix 2c changes it, which upstream pull request 2845 makes to the same function, and with the size check of fix 43
+src/file/io/resize.rs truncate_inode_mapping 171 upstream code, as fix 2c changes it, which upstream pull request 2845 makes to the same function, with the size check of fix 43, and with the bounded legacy step choice of fix 51
 src/file/write/unwritten/prepare.rs prepare_unwritten_write 109 upstream code, plus a line of fix 28; the fork moved the split of one run into its own function
 src/file/xattr.rs persist_xattrs 143 upstream code, plus 3 lines of fix 28
 src/file/xattr.rs parse_xattrs 103 upstream code, unchanged

@@ -4,8 +4,8 @@ use alloc::vec::Vec;
 use core::mem::size_of;
 
 use super::{
-    DIRECT_BLOCKS, DOUBLE_INDIRECT_SLOT, LegacyBlockReader, LegacyInodeOwnership,
-    SINGLE_INDIRECT_SLOT, TRIPLE_INDIRECT_SLOT, collect_legacy_inode_ownership, is_fast_symlink,
+    DIRECT_BLOCKS, DOUBLE_INDIRECT_SLOT, LegacyBlockReader, SINGLE_INDIRECT_SLOT,
+    TRIPLE_INDIRECT_SLOT, is_fast_symlink,
 };
 use crate::{
     BlockIo, Ext4FileSystem, Jbd2Dev,
@@ -41,11 +41,47 @@ pub(crate) struct LegacyTransactionFootprint {
     pub(crate) credits: TransactionCredits,
 }
 
+/// The most removals one step plans before its credits are checked.
+///
+/// A step that fits the journal may plan more; this cap is what bounds what a
+/// step holds when the journal is large or the file has more blocks than one
+/// transaction can hold, so memory does not grow with the file.
+pub(crate) const LEGACY_STEP_EDIT_LIMIT: usize = 64;
+
+/// One step of a legacy removal: a suffix of the requested range.
+pub(crate) struct LegacyStepPlan {
+    pub(crate) plan: LegacyTruncatePlan,
+    /// The first logical block this step did not remove; the next step ends
+    /// here. Equal to the range start when the step removed everything.
+    pub(crate) next_logical: u64,
+    /// Whether this step reached the start of the requested range.
+    pub(crate) complete: bool,
+}
+
 impl LegacyTruncatePlan {
+    fn empty(inode: &Ext4Inode, allocated_blocks: u64) -> Self {
+        Self {
+            updated_inode_pointers: inode.i_block,
+            pointer_edits: Vec::new(),
+            data_blocks_to_free: Vec::new(),
+            metadata_blocks_to_free: Vec::new(),
+            remaining_allocated_blocks: allocated_blocks,
+        }
+    }
+
     pub(crate) fn has_removals(&self) -> bool {
         !self.pointer_edits.is_empty()
             || !self.data_blocks_to_free.is_empty()
             || !self.metadata_blocks_to_free.is_empty()
+    }
+
+    pub(crate) fn remaining_allocated_blocks(&self) -> u64 {
+        self.remaining_allocated_blocks
+    }
+
+    #[cfg(test)]
+    pub(crate) fn freed_blocks(&self) -> usize {
+        self.data_blocks_to_free.len() + self.metadata_blocks_to_free.len()
     }
 
     pub(crate) fn apply_pointer_edits<B: BlockIo>(
@@ -155,6 +191,7 @@ impl LegacyTruncatePlan {
 
 /// Validates the complete legacy tree and plans removal of every mapping at or
 /// beyond `first_free_logical`, including mappings hidden beyond `i_size`.
+#[cfg(test)]
 pub(crate) fn plan_legacy_inode_truncate<B: BlockIo>(
     filesystem: &Ext4FileSystem,
     device: &mut Jbd2Dev<B>,
@@ -174,6 +211,7 @@ pub(crate) fn plan_legacy_inode_truncate<B: BlockIo>(
 
 /// Validates the complete legacy tree and plans removal of mappings inside
 /// the finite half-open logical range `start..end`.
+#[cfg(test)]
 pub(crate) fn plan_legacy_inode_range_removal<B: BlockIo>(
     filesystem: &Ext4FileSystem,
     device: &mut Jbd2Dev<B>,
@@ -185,18 +223,92 @@ pub(crate) fn plan_legacy_inode_range_removal<B: BlockIo>(
     if inode.uses_extents() || is_fast_symlink(filesystem, inode) {
         return Err(Ext4Error::unsupported().with_operation("indirect:truncate_format"));
     }
-    let removal = LogicalRemovalRange::new(start, end)?;
+    let count = super::count_legacy_inode_blocks(filesystem, device, inode_number, inode)?;
+    let allocated = count.allocated_blocks()?;
+    plan_legacy_inode_range_removal_with_count(
+        filesystem,
+        device,
+        inode_number,
+        inode,
+        start..end,
+        allocated,
+    )
+}
 
-    // This full ownership pass is intentionally separate from range planning:
-    // corruption in hidden siblings, cycles, or duplicate physical ownership
-    // must abort before any pointer or bitmap is changed.
-    let ownership = collect_legacy_inode_ownership(filesystem, device, inode_number, inode)?;
-    let allocated_blocks = allocated_blocks(&ownership)?;
-    let mut plan = plan_range(filesystem, device, inode_number, inode, removal)?;
+/// Plans a removal inside `start..end`, given the inode's block count.
+///
+/// The caller has already walked and counted the tree; this keeps a multi-step
+/// removal from walking the whole inode at every step.
+pub(crate) fn plan_legacy_inode_range_removal_with_count<B: BlockIo>(
+    filesystem: &Ext4FileSystem,
+    device: &mut Jbd2Dev<B>,
+    inode_number: InodeNumber,
+    inode: &Ext4Inode,
+    range: core::ops::Range<u64>,
+    allocated_blocks: u64,
+) -> Ext4Result<LegacyTruncatePlan> {
+    let step = plan_legacy_inode_range_removal_step(
+        filesystem,
+        device,
+        inode_number,
+        inode,
+        range,
+        usize::MAX,
+        allocated_blocks,
+    )?;
+    Ok(step.plan)
+}
+
+/// Plans one step of a legacy removal: the highest mappings of `range` that
+/// fit `edit_limit` removals, or the whole range when it does.
+///
+/// The walk descends only into the branches that hold a block of the range, so
+/// a step neither lists the file's mappings nor re-reads the tree above the
+/// cursor. `edit_limit` bounds what the step holds; a step that does not fit
+/// the journal is retried with a smaller limit by its caller.
+pub(crate) fn plan_legacy_inode_range_removal_step<B: BlockIo>(
+    filesystem: &Ext4FileSystem,
+    device: &mut Jbd2Dev<B>,
+    inode_number: InodeNumber,
+    inode: &Ext4Inode,
+    range: core::ops::Range<u64>,
+    edit_limit: usize,
+    allocated_blocks: u64,
+) -> Ext4Result<LegacyStepPlan> {
+    if inode.uses_extents() || is_fast_symlink(filesystem, inode) {
+        return Err(Ext4Error::unsupported().with_operation("indirect:truncate_format"));
+    }
+    let removal = LogicalRemovalRange::new(range.start, range.end)?;
+    if range.start == range.end {
+        return Ok(LegacyStepPlan {
+            plan: LegacyTruncatePlan::empty(inode, allocated_blocks),
+            next_logical: range.start,
+            complete: true,
+        });
+    }
+
+    let mut plan = LegacyTruncatePlan::empty(inode, 0);
+    let (stopped, next_logical) = {
+        let mut planner = LegacyTruncatePlanner::new(
+            filesystem,
+            device,
+            inode_number,
+            removal,
+            &mut plan,
+            edit_limit,
+        )?;
+        planner.plan_suffix()?;
+        (planner.budget.stopped, planner.budget.next_logical)
+    };
+    let freed = blocks_to_free(&plan)?;
     plan.remaining_allocated_blocks = allocated_blocks
-        .checked_sub(blocks_to_free(&plan)?)
+        .checked_sub(freed)
         .ok_or_else(|| Ext4Error::corrupted().with_operation("indirect:truncate_accounting"))?;
-    Ok(plan)
+    Ok(LegacyStepPlan {
+        plan,
+        next_logical,
+        complete: !stopped && next_logical <= range.start,
+    })
 }
 
 /// Whether the inode maps a block, or keeps an empty pointer block, at or
@@ -212,38 +324,8 @@ pub(crate) fn legacy_inode_maps_past<B: BlockIo>(
     if inode.uses_extents() {
         return Err(Ext4Error::unsupported().with_operation("indirect:truncate_format"));
     }
-    let removal = LogicalRemovalRange::new(first_logical, u64::MAX)?;
-    let plan = plan_range(filesystem, device, inode_number, inode, removal)?;
-    Ok(plan.has_removals())
-}
-
-/// Plans a removal without the ownership pass and its block count.
-fn plan_range<B: BlockIo>(
-    filesystem: &Ext4FileSystem,
-    device: &mut Jbd2Dev<B>,
-    inode_number: InodeNumber,
-    inode: &Ext4Inode,
-    removal: LogicalRemovalRange,
-) -> Ext4Result<LegacyTruncatePlan> {
-    let mut plan = LegacyTruncatePlan {
-        updated_inode_pointers: inode.i_block,
-        pointer_edits: Vec::new(),
-        data_blocks_to_free: Vec::new(),
-        metadata_blocks_to_free: Vec::new(),
-        remaining_allocated_blocks: 0,
-    };
-
-    plan_direct_blocks(inode, removal, &mut plan);
-    LegacyTruncatePlanner::new(filesystem, device, inode_number, removal, &mut plan)?
-        .plan_indirect_roots()?;
-    Ok(plan)
-}
-
-fn allocated_blocks(ownership: &LegacyInodeOwnership) -> Ext4Result<u64> {
-    let data = u64::try_from(ownership.data_blocks.len()).map_err(|_| Ext4Error::overflow())?;
-    let metadata =
-        u64::try_from(ownership.metadata_blocks.len()).map_err(|_| Ext4Error::overflow())?;
-    data.checked_add(metadata).ok_or_else(Ext4Error::overflow)
+    let mut reader = LegacyBlockReader::new(filesystem, device, inode_number)?;
+    reader.has_pointer_in_range(inode, first_logical, u64::MAX)
 }
 
 fn blocks_to_free(plan: &LegacyTruncatePlan) -> Ext4Result<u64> {
@@ -251,20 +333,6 @@ fn blocks_to_free(plan: &LegacyTruncatePlan) -> Ext4Result<u64> {
     let metadata =
         u64::try_from(plan.metadata_blocks_to_free.len()).map_err(|_| Ext4Error::overflow())?;
     data.checked_add(metadata).ok_or_else(Ext4Error::overflow)
-}
-
-fn plan_direct_blocks(
-    inode: &Ext4Inode,
-    removal: LogicalRemovalRange,
-    plan: &mut LegacyTruncatePlan,
-) {
-    for slot in (0..DIRECT_BLOCKS).rev() {
-        let pointer = inode.i_block[slot];
-        if pointer != 0 && removal.contains(slot as u64) {
-            plan.data_blocks_to_free.push(AbsoluteBN::from(pointer));
-            plan.updated_inode_pointers[slot] = 0;
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -281,10 +349,6 @@ impl LogicalRemovalRange {
         Ok(Self { start, end })
     }
 
-    const fn contains(self, logical: u64) -> bool {
-        self.start <= logical && logical < self.end
-    }
-
     const fn intersects(self, start: u64, end: u64) -> bool {
         self.start < end && start < self.end
     }
@@ -298,10 +362,48 @@ struct LegacyIndirectRoot {
     stride: u64,
 }
 
+/// What one step may plan: its removals, and where it stopped.
+struct LegacyStepBudget {
+    edit_limit: usize,
+    edits: usize,
+    stopped: bool,
+    next_logical: u64,
+}
+
+impl LegacyStepBudget {
+    fn new(edit_limit: usize, start: u64) -> Self {
+        Self {
+            edit_limit,
+            edits: 0,
+            stopped: false,
+            next_logical: start,
+        }
+    }
+
+    fn full(&self) -> bool {
+        self.edits >= self.edit_limit
+    }
+
+    /// Records that the block at `logical` was not planned, unless a lower
+    /// block already stopped the step.
+    fn stop_at(&mut self, logical: u64) {
+        if !self.stopped {
+            self.stopped = true;
+            self.next_logical = logical;
+        }
+    }
+
+    fn spend(&mut self) -> Ext4Result<()> {
+        self.edits = self.edits.checked_add(1).ok_or_else(Ext4Error::overflow)?;
+        Ok(())
+    }
+}
+
 struct LegacyTruncatePlanner<'fs, 'dev, 'plan, B: BlockIo> {
     reader: LegacyBlockReader<'fs, 'dev, Jbd2Dev<B>>,
     removal: LogicalRemovalRange,
     plan: &'plan mut LegacyTruncatePlan,
+    budget: LegacyStepBudget,
 }
 
 impl<'fs, 'dev, 'plan, B: BlockIo> LegacyTruncatePlanner<'fs, 'dev, 'plan, B> {
@@ -311,25 +413,29 @@ impl<'fs, 'dev, 'plan, B: BlockIo> LegacyTruncatePlanner<'fs, 'dev, 'plan, B> {
         inode_number: InodeNumber,
         removal: LogicalRemovalRange,
         plan: &'plan mut LegacyTruncatePlan,
+        edit_limit: usize,
     ) -> Ext4Result<Self> {
         Ok(Self {
             reader: LegacyBlockReader::new(filesystem, device, inode_number)?,
             removal,
             plan,
+            budget: LegacyStepBudget::new(edit_limit, removal.start),
         })
     }
 
-    fn plan_indirect_roots(&mut self) -> Ext4Result<()> {
+    /// Plans the highest mappings of the range first, down to the start or
+    /// until the step's edit limit stops it.
+    fn plan_suffix(&mut self) -> Ext4Result<()> {
         let pointers = self.reader.pointers_per_block;
         let double_capacity = pointers
             .checked_mul(pointers)
             .ok_or_else(Ext4Error::overflow)?;
         for root in [
             LegacyIndirectRoot {
-                slot: SINGLE_INDIRECT_SLOT,
-                depth: 1,
-                logical_base: DIRECT_BLOCKS as u64,
-                stride: 1,
+                slot: TRIPLE_INDIRECT_SLOT,
+                depth: 3,
+                logical_base: DIRECT_BLOCKS as u64 + pointers + double_capacity,
+                stride: double_capacity,
             },
             LegacyIndirectRoot {
                 slot: DOUBLE_INDIRECT_SLOT,
@@ -338,13 +444,19 @@ impl<'fs, 'dev, 'plan, B: BlockIo> LegacyTruncatePlanner<'fs, 'dev, 'plan, B> {
                 stride: pointers,
             },
             LegacyIndirectRoot {
-                slot: TRIPLE_INDIRECT_SLOT,
-                depth: 3,
-                logical_base: DIRECT_BLOCKS as u64 + pointers + double_capacity,
-                stride: double_capacity,
+                slot: SINGLE_INDIRECT_SLOT,
+                depth: 1,
+                logical_base: DIRECT_BLOCKS as u64,
+                stride: 1,
             },
         ] {
+            if self.budget.stopped {
+                break;
+            }
             self.plan_indirect_root(root)?;
+        }
+        if !self.budget.stopped {
+            self.plan_direct_blocks()?;
         }
         Ok(())
     }
@@ -368,8 +480,37 @@ impl<'fs, 'dev, 'plan, B: BlockIo> LegacyTruncatePlanner<'fs, 'dev, 'plan, B> {
 
         let root_block = AbsoluteBN::from(pointer);
         if self.plan_truncate_subtree(root_block, root.depth, root.logical_base, root.stride)? {
+            // An empty block is always freed in the step that emptied it, so
+            // no later step finds a pointer to a block this one released.
+            self.budget.spend()?;
             self.plan.metadata_blocks_to_free.push(root_block);
             self.plan.updated_inode_pointers[root.slot] = 0;
+        }
+        Ok(())
+    }
+
+    fn plan_direct_blocks(&mut self) -> Ext4Result<()> {
+        for slot in (0..DIRECT_BLOCKS).rev() {
+            let logical = slot as u64;
+            if logical >= self.removal.end {
+                continue;
+            }
+            if logical < self.removal.start {
+                break;
+            }
+            let pointer = self.plan.updated_inode_pointers[slot];
+            if pointer == 0 {
+                continue;
+            }
+            if self.budget.full() && logical + 1 < self.removal.end {
+                self.budget.stop_at(logical + 1);
+                return Ok(());
+            }
+            self.budget.spend()?;
+            self.plan
+                .data_blocks_to_free
+                .push(AbsoluteBN::from(pointer));
+            self.plan.updated_inode_pointers[slot] = 0;
         }
         Ok(())
     }
@@ -395,10 +536,6 @@ impl<'fs, 'dev, 'plan, B: BlockIo> LegacyTruncatePlanner<'fs, 'dev, 'plan, B> {
         };
 
         for index in (0..updated.len()).rev() {
-            let pointer = updated[index];
-            if pointer == 0 {
-                continue;
-            }
             let logical = logical_base
                 .checked_add(
                     u64::try_from(index)
@@ -407,44 +544,72 @@ impl<'fs, 'dev, 'plan, B: BlockIo> LegacyTruncatePlanner<'fs, 'dev, 'plan, B> {
                         .ok_or_else(Ext4Error::overflow)?,
                 )
                 .ok_or_else(Ext4Error::overflow)?;
-            let physical = AbsoluteBN::from(pointer);
-            if depth == 1 {
-                if self.removal.contains(logical) {
-                    self.plan.data_blocks_to_free.push(physical);
-                    updated[index] = 0;
-                }
+            if logical >= self.removal.end {
                 continue;
             }
-
             let child_end = logical
                 .checked_add(stride)
                 .ok_or_else(Ext4Error::overflow)?;
-            if !self.removal.intersects(logical, child_end) {
+            if child_end <= self.removal.start {
+                break;
+            }
+            let pointer = updated[index];
+            if pointer == 0 {
                 continue;
+            }
+            if depth == 1 {
+                if self.budget.full() && logical + 1 < self.removal.end {
+                    self.budget.stop_at(logical + 1);
+                    break;
+                }
+                self.budget.spend()?;
+                self.plan
+                    .data_blocks_to_free
+                    .push(AbsoluteBN::from(pointer));
+                updated[index] = 0;
+                continue;
+            }
+            if self.budget.full() && logical + 1 < self.removal.end {
+                self.budget.stop_at(logical + 1);
+                break;
             }
 
             let child_empty = self.plan_truncate_subtree(
-                physical,
+                AbsoluteBN::from(pointer),
                 depth - 1,
                 logical,
                 next_stride.ok_or_else(Ext4Error::overflow)?,
             )?;
             if child_empty {
-                self.plan.metadata_blocks_to_free.push(physical);
+                self.budget.spend()?;
+                self.plan
+                    .metadata_blocks_to_free
+                    .push(AbsoluteBN::from(pointer));
                 updated[index] = 0;
+            }
+            if self.budget.stopped {
+                break;
             }
         }
         self.reader.metadata_path.pop();
 
         let empty = updated.iter().all(|&pointer| pointer == 0);
-        if !empty && updated != previous {
+        if empty {
+            // An empty block is freed even when the step is over its limit:
+            // leaving it would keep an allocated block with no mapping, and
+            // the parent has to drop the pointer in the same step.
+            self.budget.spend()?;
+            return Ok(true);
+        }
+        if updated != previous {
             self.plan.pointer_edits.push(LegacyPointerBlockEdit {
                 block: metadata,
                 previous,
                 updated,
             });
+            self.budget.spend()?;
         }
-        Ok(empty)
+        Ok(false)
     }
 }
 

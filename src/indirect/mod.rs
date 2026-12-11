@@ -25,9 +25,12 @@ const TRIPLE_INDIRECT_SLOT: usize = 14;
 mod truncate;
 
 pub(crate) use truncate::{
-    LegacyTransactionFootprint, LegacyTruncatePlan, legacy_inode_maps_past,
-    plan_legacy_inode_range_removal, plan_legacy_inode_truncate,
+    LEGACY_STEP_EDIT_LIMIT, LegacyTransactionFootprint, LegacyTruncatePlan, legacy_inode_maps_past,
+    plan_legacy_inode_range_removal_step, plan_legacy_inode_range_removal_with_count,
 };
+
+#[cfg(test)]
+pub(crate) use truncate::{plan_legacy_inode_range_removal, plan_legacy_inode_truncate};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct IndirectPath {
@@ -114,6 +117,7 @@ pub(crate) fn resolve_legacy_inode_blocks_with_reader<R: MetadataBlockRead>(
 
 /// Materializes every data mapping owned by a legacy inode, including blocks
 /// beyond its published file size.
+#[cfg(test)]
 pub(crate) fn resolve_all_legacy_inode_blocks<B: BlockIo>(
     filesystem: &Ext4FileSystem,
     device: &mut Jbd2Dev<B>,
@@ -184,6 +188,71 @@ pub(crate) fn collect_legacy_inode_ownership<B: BlockIo>(
         }
     }
     Ok(ownership)
+}
+
+/// The number of blocks a legacy inode owns, by kind.
+///
+/// A removal needs this count to keep `i_blocks` right, but it must not keep
+/// the blocks themselves: a legacy file maps one block per entry, so a list of
+/// them grows with the file. This count is what the ownership walk returns in
+/// their place.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct LegacyInodeBlockCount {
+    pub(crate) data_blocks: u64,
+    pub(crate) metadata_blocks: u64,
+}
+
+impl LegacyInodeBlockCount {
+    pub(crate) fn allocated_blocks(self) -> Ext4Result<u64> {
+        self.data_blocks
+            .checked_add(self.metadata_blocks)
+            .ok_or_else(Ext4Error::overflow)
+    }
+}
+
+/// Validates every block a legacy inode owns and counts them, keeping no list.
+///
+/// The walk still reads every direct pointer, every pointer block and every
+/// data pointer, including the ones beyond `i_size`, so a bad physical block,
+/// a cycle or a hidden sibling is refused before anything changes. A physical
+/// block mapped twice cannot be seen without holding every block, so this pass
+/// does not prove it; `collect_legacy_inode_ownership`, which delete still
+/// uses, does.
+pub(crate) fn count_legacy_inode_blocks<B: BlockIo>(
+    filesystem: &Ext4FileSystem,
+    device: &mut Jbd2Dev<B>,
+    inode_number: InodeNumber,
+    inode: &Ext4Inode,
+) -> Ext4Result<LegacyInodeBlockCount> {
+    if inode.uses_extents() {
+        return Err(Ext4Error::unsupported().with_operation("indirect:count_extent_inode"));
+    }
+    let mut count = LegacyInodeBlockCount::default();
+    if has_inline_legacy_payload(filesystem, inode) {
+        return Ok(count);
+    }
+
+    let mut reader = LegacyBlockReader::new(filesystem, device, inode_number)?;
+    for &pointer in &inode.i_block[..DIRECT_BLOCKS] {
+        if pointer != 0 {
+            reader.validate_data_block(AbsoluteBN::from(pointer))?;
+            count.data_blocks = count
+                .data_blocks
+                .checked_add(1)
+                .ok_or_else(Ext4Error::overflow)?;
+        }
+    }
+    for (slot, depth) in [
+        (SINGLE_INDIRECT_SLOT, 1),
+        (DOUBLE_INDIRECT_SLOT, 2),
+        (TRIPLE_INDIRECT_SLOT, 3),
+    ] {
+        let pointer = inode.i_block[slot];
+        if pointer != 0 {
+            reader.count_owned_subtree(AbsoluteBN::from(pointer), depth, &mut count)?;
+        }
+    }
+    Ok(count)
 }
 
 /// Returns whether a legacy inode owns indirect metadata blocks.
@@ -565,6 +634,178 @@ impl<R: MetadataBlockRead> LegacyBlockReader<'_, '_, R> {
         }
         self.metadata_path.pop();
         Ok(())
+    }
+
+    fn count_owned_subtree(
+        &mut self,
+        metadata: AbsoluteBN,
+        depth: usize,
+        count: &mut LegacyInodeBlockCount,
+    ) -> Ext4Result<()> {
+        self.enter_metadata_block(metadata)?;
+        let pointers = self.read_pointer_block(metadata)?;
+        for pointer in pointers {
+            if pointer == 0 {
+                continue;
+            }
+            let physical = AbsoluteBN::from(pointer);
+            if depth == 1 {
+                self.validate_data_block(physical)?;
+                count.data_blocks = count
+                    .data_blocks
+                    .checked_add(1)
+                    .ok_or_else(Ext4Error::overflow)?;
+            } else {
+                self.count_owned_subtree(physical, depth - 1, count)?;
+            }
+        }
+        self.metadata_path.pop();
+        count.metadata_blocks = count
+            .metadata_blocks
+            .checked_add(1)
+            .ok_or_else(Ext4Error::overflow)?;
+        Ok(())
+    }
+
+    /// Whether the inode keeps a data or pointer block whose logical block is
+    /// in `start..end`.
+    ///
+    /// The walk descends only into the branches that reach the range, so it
+    /// answers without listing the mappings of the file. A pointer block whose
+    /// own first block is in the range counts even when it is empty: a removal
+    /// that covers it frees it.
+    fn has_pointer_in_range(
+        &mut self,
+        inode: &Ext4Inode,
+        start: u64,
+        end: u64,
+    ) -> Ext4Result<bool> {
+        let direct_limit = end.min(DIRECT_BLOCKS as u64) as usize;
+        for (slot, &pointer) in inode.i_block.iter().enumerate().take(direct_limit) {
+            if (slot as u64) < start {
+                continue;
+            }
+            if pointer != 0 {
+                self.validate_data_block(AbsoluteBN::from(pointer))?;
+                return Ok(true);
+            }
+        }
+
+        let double_capacity = self
+            .pointers_per_block
+            .checked_mul(self.pointers_per_block)
+            .ok_or_else(Ext4Error::overflow)?;
+        let double_base = (DIRECT_BLOCKS as u64)
+            .checked_add(self.pointers_per_block)
+            .ok_or_else(Ext4Error::overflow)?;
+        let triple_base = double_base
+            .checked_add(double_capacity)
+            .ok_or_else(Ext4Error::overflow)?;
+        let roots = [
+            (TRIPLE_INDIRECT_SLOT, 3usize, triple_base, double_capacity),
+            (
+                DOUBLE_INDIRECT_SLOT,
+                2,
+                double_base,
+                self.pointers_per_block,
+            ),
+            (SINGLE_INDIRECT_SLOT, 1, DIRECT_BLOCKS as u64, 1),
+        ];
+        for (slot, depth, logical_base, stride) in roots {
+            if logical_base >= end {
+                continue;
+            }
+            let logical_end = logical_base
+                .checked_add(
+                    stride
+                        .checked_mul(self.pointers_per_block)
+                        .ok_or_else(Ext4Error::overflow)?,
+                )
+                .ok_or_else(Ext4Error::overflow)?;
+            if logical_end <= start {
+                continue;
+            }
+            let pointer = inode.i_block[slot];
+            if pointer == 0 {
+                continue;
+            }
+            if logical_base >= start {
+                return Ok(true);
+            }
+            if self.subtree_has_pointer_in_range(
+                AbsoluteBN::from(pointer),
+                depth,
+                logical_base,
+                stride,
+                start,
+                end,
+            )? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn subtree_has_pointer_in_range(
+        &mut self,
+        metadata: AbsoluteBN,
+        depth: usize,
+        logical_base: u64,
+        stride: u64,
+        start: u64,
+        end: u64,
+    ) -> Ext4Result<bool> {
+        self.enter_metadata_block(metadata)?;
+        let pointers = self.read_pointer_block(metadata)?;
+        let mut found = false;
+        for index in (0..pointers.len()).rev() {
+            let logical = logical_base
+                .checked_add(
+                    u64::try_from(index)
+                        .map_err(|_| Ext4Error::overflow())?
+                        .checked_mul(stride)
+                        .ok_or_else(Ext4Error::overflow)?,
+                )
+                .ok_or_else(Ext4Error::overflow)?;
+            if logical >= end {
+                continue;
+            }
+            let child_end = logical
+                .checked_add(stride)
+                .ok_or_else(Ext4Error::overflow)?;
+            if child_end <= start {
+                break;
+            }
+            let pointer = pointers[index];
+            if pointer == 0 {
+                continue;
+            }
+            if depth == 1 {
+                self.validate_data_block(AbsoluteBN::from(pointer))?;
+                found = true;
+                break;
+            }
+            if logical >= start {
+                found = true;
+                break;
+            }
+            let next_stride = stride
+                .checked_div(self.pointers_per_block)
+                .ok_or_else(Ext4Error::overflow)?;
+            if self.subtree_has_pointer_in_range(
+                AbsoluteBN::from(pointer),
+                depth - 1,
+                logical,
+                next_stride,
+                start,
+                end,
+            )? {
+                found = true;
+                break;
+            }
+        }
+        self.metadata_path.pop();
+        Ok(found)
     }
 
     fn collect_owned_subtree(

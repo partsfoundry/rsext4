@@ -18,6 +18,21 @@ struct LegacyMappingChunk {
     next_end: u64,
 }
 
+/// The journal credits and the inode's remaining block count one removal step
+/// may spend.
+#[derive(Clone, Copy)]
+pub(super) struct LegacyStepLimits {
+    pub(super) credit_limit: usize,
+    pub(super) allocated_blocks: u64,
+}
+
+/// What a legacy removal will take: one transaction, or steps of a size the
+/// journal allows.
+pub(super) enum PreparedLegacyRemoval {
+    Whole(LegacyMappingTransaction),
+    Stepped(LegacyStepLimits),
+}
+
 pub(super) fn build_legacy_mapping_transaction(
     fs: &Ext4FileSystem,
     plan: crate::indirect::LegacyTruncatePlan,
@@ -26,31 +41,81 @@ pub(super) fn build_legacy_mapping_transaction(
     Ok(LegacyMappingTransaction { plan, footprint })
 }
 
-pub(super) fn legacy_mapping_restart_limit<B: BlockIo>(
+/// Validates the whole tree and decides whether the removal fits one
+/// transaction.
+///
+/// The count pass reads every pointer of the inode, including hidden siblings,
+/// and holds only a count. When the range fits one transaction the plan is
+/// built whole; otherwise the caller removes it in steps, each of which is
+/// planned and checked against the journal on its own.
+pub(super) fn prepare_legacy_removal<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     fs: &mut Ext4FileSystem,
     inode_num: InodeNumber,
     inode: &Ext4Inode,
-    full_start: u64,
-    full_end: u64,
-    transaction: &LegacyMappingTransaction,
-) -> Ext4Result<Option<usize>> {
-    let Some(limit) = device.transaction_credit_limit()? else {
-        return Ok(None);
+    range: core::ops::Range<u64>,
+) -> Ext4Result<PreparedLegacyRemoval> {
+    if inode.uses_extents() {
+        return Err(Ext4Error::unsupported().with_operation("indirect:truncate_format"));
+    }
+    let count = crate::indirect::count_legacy_inode_blocks(fs, device, inode_num, inode)?;
+    let allocated_blocks = count.allocated_blocks()?;
+
+    // Direct-write mode has no journal boundary to split at, so it keeps the
+    // whole-operation transaction, as the extent path does.
+    let Some(credit_limit) = device.transaction_credit_limit()? else {
+        let plan = crate::indirect::plan_legacy_inode_range_removal_with_count(
+            fs,
+            device,
+            inode_num,
+            inode,
+            range,
+            allocated_blocks,
+        )?;
+        return Ok(PreparedLegacyRemoval::Whole(
+            build_legacy_mapping_transaction(fs, plan)?,
+        ));
     };
-    if device.transaction_credit_cost(transaction.footprint.credits)? <= limit {
-        return Ok(None);
-    }
-    let chunk = prepare_legacy_mapping_removal_chunk(
-        device, fs, inode_num, inode, full_start, full_end, limit,
+
+    let step = crate::indirect::plan_legacy_inode_range_removal_step(
+        fs,
+        device,
+        inode_num,
+        inode,
+        range.clone(),
+        crate::indirect::LEGACY_STEP_EDIT_LIMIT,
+        allocated_blocks,
     )?;
-    if chunk.is_none() {
-        let _ = prepare_legacy_metadata_cleanup_chunk(
-            device, fs, inode_num, inode, full_start, full_end, limit,
-        )?
-        .ok_or_else(|| Ext4Error::corrupted().with_operation("indirect:restart_empty_plan"))?;
+    if step.complete {
+        let transaction = build_legacy_mapping_transaction(fs, step.plan)?;
+        if device.transaction_credit_cost(transaction.footprint.credits)? <= credit_limit {
+            return Ok(PreparedLegacyRemoval::Whole(transaction));
+        }
     }
-    Ok(Some(limit))
+
+    // Nothing may be published or zeroed before the first step is shown to
+    // fit: an undersized journal refuses the removal while the file is still
+    // untouched.
+    let limits = LegacyStepLimits {
+        credit_limit,
+        allocated_blocks,
+    };
+    if prepare_legacy_mapping_removal_chunk(device, fs, inode_num, inode, range.clone(), limits)?
+        .is_none()
+    {
+        let plan = crate::indirect::plan_legacy_inode_range_removal_with_count(
+            fs,
+            device,
+            inode_num,
+            inode,
+            range,
+            allocated_blocks,
+        )?;
+        return Ok(PreparedLegacyRemoval::Whole(
+            build_legacy_mapping_transaction(fs, plan)?,
+        ));
+    }
+    Ok(PreparedLegacyRemoval::Stepped(limits))
 }
 
 fn prepare_legacy_mapping_removal_chunk<B: BlockIo>(
@@ -58,115 +123,40 @@ fn prepare_legacy_mapping_removal_chunk<B: BlockIo>(
     fs: &mut Ext4FileSystem,
     inode_num: InodeNumber,
     inode: &Ext4Inode,
-    full_start: u64,
-    cursor_end: u64,
-    credit_limit: usize,
+    range: core::ops::Range<u64>,
+    limits: LegacyStepLimits,
 ) -> Ext4Result<Option<LegacyMappingChunk>> {
-    let mappings = crate::indirect::resolve_all_legacy_inode_blocks(fs, device, inode_num, inode)?;
-    let Some((&last_logical, &last_physical)) = mappings.iter().rev().find(|(logical, _)| {
-        full_start <= u64::from(**logical) && u64::from(**logical) < cursor_end
-    }) else {
-        return Ok(None);
-    };
-    let (last_group, _) = fs.block_allocator.global_to_group(last_physical)?;
-    let mut first_logical = last_logical;
-    for (&logical, &physical) in mappings.range(..last_logical).rev() {
-        if logical.checked_add(1) != Some(first_logical) || u64::from(logical) < full_start {
-            break;
-        }
-        let (group, _) = fs.block_allocator.global_to_group(physical)?;
-        if group != last_group {
-            break;
-        }
-        first_logical = logical;
-    }
-
-    // Prefer consuming the whole scanned gap so empty indirect branches leave
-    // with the neighboring data run. If that footprint is too large, remove
-    // one data mapping without advancing the cursor across the unprocessed gap.
-    let mut chunk_end = cursor_end;
-    let mut plan = crate::indirect::plan_legacy_inode_range_removal(
-        fs,
-        device,
-        inode_num,
-        inode,
-        u64::from(first_logical),
-        chunk_end,
-    )?;
-    let mut transaction = build_legacy_mapping_transaction(fs, plan)?;
-    let next_end = if device.transaction_credit_cost(transaction.footprint.credits)? > credit_limit
-    {
-        first_logical = last_logical;
-        chunk_end = u64::from(last_logical)
-            .checked_add(1)
-            .ok_or_else(Ext4Error::file_too_large)?;
-        plan = crate::indirect::plan_legacy_inode_range_removal(
+    let mut edit_limit = crate::indirect::LEGACY_STEP_EDIT_LIMIT.min(limits.credit_limit.max(1));
+    loop {
+        let step = crate::indirect::plan_legacy_inode_range_removal_step(
             fs,
             device,
             inode_num,
             inode,
-            u64::from(first_logical),
-            chunk_end,
+            range.clone(),
+            edit_limit,
+            limits.allocated_blocks,
         )?;
-        transaction = build_legacy_mapping_transaction(fs, plan)?;
-        cursor_end
-    } else {
-        u64::from(first_logical)
-    };
-    if device.transaction_credit_cost(transaction.footprint.credits)? > credit_limit {
-        return Err(Ext4Error::no_space().with_operation("indirect:restart_credits"));
-    }
-    Ok(Some(LegacyMappingChunk {
-        transaction,
-        next_end,
-    }))
-}
-
-fn prepare_legacy_metadata_cleanup_chunk<B: BlockIo>(
-    device: &mut Jbd2Dev<B>,
-    fs: &mut Ext4FileSystem,
-    inode_num: InodeNumber,
-    inode: &Ext4Inode,
-    full_start: u64,
-    cursor_end: u64,
-    credit_limit: usize,
-) -> Ext4Result<Option<LegacyMappingChunk>> {
-    let mut range_start = full_start;
-    let mut range_end = cursor_end;
-    while range_start < range_end {
-        let plan = crate::indirect::plan_legacy_inode_range_removal(
-            fs,
-            device,
-            inode_num,
-            inode,
-            range_start,
-            range_end,
-        )?;
-        if !plan.has_removals() {
+        if !step.plan.has_removals() {
             return Ok(None);
         }
-        let transaction = build_legacy_mapping_transaction(fs, plan)?;
-        if device.transaction_credit_cost(transaction.footprint.credits)? <= credit_limit {
+        let transaction = build_legacy_mapping_transaction(fs, step.plan)?;
+        if device.transaction_credit_cost(transaction.footprint.credits)? <= limits.credit_limit {
+            if step.next_logical >= range.end {
+                return Err(
+                    Ext4Error::corrupted().with_operation("indirect:restart_without_progress")
+                );
+            }
             return Ok(Some(LegacyMappingChunk {
                 transaction,
-                next_end: range_start,
+                next_end: step.next_logical,
             }));
         }
-        if range_end - range_start == 1 {
+        if edit_limit == 1 {
             return Err(Ext4Error::no_space().with_operation("indirect:restart_credits"));
         }
-
-        let midpoint = range_start + (range_end - range_start) / 2;
-        let upper = crate::indirect::plan_legacy_inode_range_removal(
-            fs, device, inode_num, inode, midpoint, range_end,
-        )?;
-        if upper.has_removals() {
-            range_start = midpoint;
-        } else {
-            range_end = midpoint;
-        }
+        edit_limit = (edit_limit / 2).max(1);
     }
-    Ok(None)
 }
 
 pub(super) fn remove_legacy_mapping_with_restarts<B: BlockIo>(
@@ -174,39 +164,28 @@ pub(super) fn remove_legacy_mapping_with_restarts<B: BlockIo>(
     fs: &mut Ext4FileSystem,
     inode_num: InodeNumber,
     inode: &mut Ext4Inode,
-    full_start: u64,
-    full_end: u64,
-    credit_limit: usize,
+    range: core::ops::Range<u64>,
+    limits: LegacyStepLimits,
 ) -> Ext4Result<()> {
-    let mut cursor_end = full_end;
+    let mut cursor_end = range.end;
+    let mut allocated_blocks = limits.allocated_blocks;
     let mut transaction_start = MetadataTransactionStart::Join;
-    loop {
-        let chunk = match prepare_legacy_mapping_removal_chunk(
+    while cursor_end > range.start {
+        let Some(chunk) = prepare_legacy_mapping_removal_chunk(
             device,
             fs,
             inode_num,
             inode,
-            full_start,
-            cursor_end,
-            credit_limit,
-        )? {
-            Some(chunk) => chunk,
-            None => {
-                let Some(chunk) = prepare_legacy_metadata_cleanup_chunk(
-                    device,
-                    fs,
-                    inode_num,
-                    inode,
-                    full_start,
-                    cursor_end,
-                    credit_limit,
-                )?
-                else {
-                    return Ok(());
-                };
-                chunk
-            }
+            range.start..cursor_end,
+            LegacyStepLimits {
+                credit_limit: limits.credit_limit,
+                allocated_blocks,
+            },
+        )?
+        else {
+            return Ok(());
         };
+        allocated_blocks = chunk.transaction.plan.remaining_allocated_blocks();
         commit_legacy_mapping_removal(
             device,
             fs,
@@ -222,6 +201,7 @@ pub(super) fn remove_legacy_mapping_with_restarts<B: BlockIo>(
         transaction_start = MetadataTransactionStart::Restart;
         cursor_end = chunk.next_end;
     }
+    Ok(())
 }
 
 pub(super) fn commit_legacy_mapping_removal<B: BlockIo>(
@@ -281,29 +261,20 @@ pub(super) fn punch_legacy_blocks<B: BlockIo>(
     let block_bytes = fs.block_size() as u64;
     let full_start = offset.div_ceil(block_bytes);
     let full_end = end / block_bytes;
-    let removal = crate::indirect::plan_legacy_inode_range_removal(
-        fs, device, inode_num, &inode, full_start, full_end,
-    )?;
-    let transaction = build_legacy_mapping_transaction(fs, removal)?;
-    let restart_limit = legacy_mapping_restart_limit(
-        device,
-        fs,
-        inode_num,
-        &inode,
-        full_start,
-        full_end,
-        &transaction,
-    )?;
+    let prepared = prepare_legacy_removal(device, fs, inode_num, &inode, full_start..full_end)?;
+    let stepped = match &prepared {
+        PreparedLegacyRemoval::Stepped(limits) => Some(*limits),
+        PreparedLegacyRemoval::Whole(_) => None,
+    };
     zero_partial_mapped_blocks(device, fs, inode_num, &mut inode, offset, end)?;
-    if let Some(credit_limit) = restart_limit {
+    if let Some(limits) = stepped {
         remove_legacy_mapping_with_restarts(
             device,
             fs,
             inode_num,
             &mut inode,
-            full_start,
-            full_end,
-            credit_limit,
+            full_start..full_end,
+            limits,
         )?;
         finalize_restarted_inode_update(
             device,
@@ -313,6 +284,9 @@ pub(super) fn punch_legacy_blocks<B: BlockIo>(
             Ext4InodeMetadataUpdate::write_access(),
         )
     } else {
+        let PreparedLegacyRemoval::Whole(transaction) = prepared else {
+            return Err(Ext4Error::corrupted().with_operation("indirect:removal_mode"));
+        };
         commit_legacy_mapping_removal(
             device,
             fs,

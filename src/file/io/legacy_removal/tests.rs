@@ -5,7 +5,6 @@
 //! The fixture maps logical blocks 0-1 in group 1, 2-3 and 5-6 in group 2, and
 //! 7 in group 3; logical block 4 is a hole.
 
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -72,8 +71,6 @@ struct Fixture {
     fs: Ext4FileSystem,
     inode_num: InodeNumber,
     inode: Ext4Inode,
-    /// The group of each mapped logical block.
-    groups: BTreeMap<u32, u32>,
 }
 
 /// Allocates `count` blocks, all from `group`, after filling the groups before it.
@@ -124,15 +121,14 @@ fn fixture() -> Fixture {
 
     let layout: [(u32, &[u32]); 3] = [(1, &[0, 1]), (2, &[2, 3, 5, 6]), (3, &[7])];
     let mut pointers = [0u32; 15];
-    let mut groups = BTreeMap::new();
+    let mut mapped = 0u32;
     for (group, logicals) in layout {
         let blocks = blocks_in_group(&mut fs, &mut journal, group, logicals.len() as u32);
         for (&logical, block) in logicals.iter().zip(blocks) {
             pointers[logical as usize] = block.to_u32().unwrap();
-            groups.insert(logical, group);
+            mapped += 1;
         }
     }
-    let mapped = groups.len() as u32;
     fs.modify_inode(&mut journal, inode_num, |inode| {
         inode.i_flags &= !Ext4Inode::EXT4_EXTENTS_FL;
         inode.i_block = pointers;
@@ -148,7 +144,6 @@ fn fixture() -> Fixture {
         fs,
         inode_num,
         inode,
-        groups,
     };
     assert_eq!(fixture.mapped(), [0, 1, 2, 3, 5, 6, 7]);
     fixture
@@ -167,36 +162,32 @@ impl Fixture {
         .collect()
     }
 
+    fn allocated(&mut self) -> u64 {
+        crate::indirect::count_legacy_inode_blocks(
+            &self.fs,
+            &mut self.journal,
+            self.inode_num,
+            &self.inode,
+        )
+        .expect("count")
+        .allocated_blocks()
+        .expect("allocated blocks")
+    }
+
     fn mapping_chunk(&mut self, start: u64, end: u64, limit: usize) -> Ext4Result<Option<Chunk>> {
+        let allocated = self.allocated();
         prepare_legacy_mapping_removal_chunk(
             &mut self.journal,
             &mut self.fs,
             self.inode_num,
             &self.inode,
-            start,
-            end,
-            limit,
+            start..end,
+            LegacyStepLimits {
+                credit_limit: limit,
+                allocated_blocks: allocated,
+            },
         )
         .map(|chunk| chunk.map(Chunk::from))
-    }
-
-    fn cleanup_chunk(&mut self, start: u64, end: u64, limit: usize) -> Ext4Result<Option<Chunk>> {
-        prepare_legacy_metadata_cleanup_chunk(
-            &mut self.journal,
-            &mut self.fs,
-            self.inode_num,
-            &self.inode,
-            start,
-            end,
-            limit,
-        )
-        .map(|chunk| chunk.map(Chunk::from))
-    }
-
-    fn group_of(&self, logicals: &[u32]) -> Vec<u32> {
-        let mut groups: Vec<u32> = logicals.iter().map(|l| self.groups[l]).collect();
-        groups.dedup();
-        groups
     }
 }
 
@@ -249,17 +240,12 @@ fn bounded<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
 }
 
 #[test]
-fn a_mapping_chunk_takes_the_last_run_in_one_group_below_the_cursor() {
+fn a_mapping_chunk_plans_the_whole_range_when_it_fits() {
     let mut f = fixture();
     let free = usize::MAX;
-    // Logical 7 is alone in group 3.
-    assert_eq!(f.mapping_chunk(0, 8, free).unwrap(), chunk(7, &[3]));
-    // The cursor excludes 7; 5-6 run back to the hole at 4.
-    assert_eq!(f.mapping_chunk(0, 7, free).unwrap(), chunk(5, &[2]));
-    // The hole at 4 is skipped; 2-3 stop where group 1 begins.
-    assert_eq!(f.mapping_chunk(0, 5, free).unwrap(), chunk(2, &[2]));
-    assert_eq!(f.group_of(&[1, 2]), [1, 2]);
-    // The run stops at the start of the range, and includes a mapping on it.
+    assert_eq!(f.mapping_chunk(0, 8, free).unwrap(), chunk(0, &[1, 2, 3]));
+    // The hole at 4 costs nothing; the range reaches group 1.
+    assert_eq!(f.mapping_chunk(0, 5, free).unwrap(), chunk(0, &[1, 2]));
     assert_eq!(f.mapping_chunk(6, 7, free).unwrap(), chunk(6, &[2]));
     assert_eq!(f.mapping_chunk(5, 7, free).unwrap(), chunk(5, &[2]));
     // Nothing is mapped in the hole or past the end.
@@ -268,98 +254,35 @@ fn a_mapping_chunk_takes_the_last_run_in_one_group_below_the_cursor() {
 }
 
 #[test]
-fn a_mapping_chunk_falls_back_to_one_mapping_only_when_the_run_is_too_costly() {
+fn a_mapping_chunk_shrinks_until_one_group_fits() {
     let mut f = fixture();
-    // The run 5-6 costs exactly one group's credits.
-    assert_eq!(f.mapping_chunk(0, 7, ONE_GROUP).unwrap(), chunk(5, &[2]));
-    assert_eq!(
-        f.mapping_chunk(0, 7, ONE_GROUP + 1).unwrap(),
-        chunk(5, &[2])
-    );
+    let chunk = f.mapping_chunk(0, 7, ONE_GROUP).unwrap().unwrap();
+    assert!(chunk.next_end < 7, "a step must make progress");
+    assert_eq!(chunk.groups, [2], "one group's removal fits");
+
     let error = f.mapping_chunk(0, 7, ONE_GROUP - 1).unwrap_err();
     assert_eq!(operation(error), "indirect:restart_credits");
 }
 
 #[test]
-fn cleanup_takes_the_whole_range_when_it_fits() {
+fn a_mapping_chunk_frees_an_empty_pointer_block() {
     let mut f = fixture();
-    assert_eq!(
-        f.cleanup_chunk(0, 8, usize::MAX).unwrap(),
-        chunk(0, &[1, 2, 3])
-    );
-    assert_eq!(
-        f.cleanup_chunk(2, 7, 2 * 2 + 2 - 1).unwrap(),
-        chunk(2, &[2]),
-        "one group fits below the limit"
-    );
-    assert!(f.cleanup_chunk(4, 5, usize::MAX).unwrap().is_none());
-    assert!(f.cleanup_chunk(5, 5, usize::MAX).unwrap().is_none());
+    let root = f.fs.alloc_block(&mut f.journal).unwrap();
+    f.journal.read_block(root).unwrap();
+    f.journal.buffer_mut().fill(0);
+    f.journal.write_block(root, true).unwrap();
+    f.inode.i_block[12] = root.to_u32().unwrap();
+    let chunk = f.mapping_chunk(12, 13, usize::MAX).unwrap().unwrap();
+    assert_eq!(chunk.next_end, 12);
+    assert!(!chunk.groups.is_empty(), "the empty root is freed");
 }
 
 #[test]
-fn an_empty_cleanup_range_reads_no_mapping() {
+fn a_whole_removal_is_chosen_when_it_fits_the_journal() {
     let mut f = fixture();
-    // A single-indirect pointer past the end of the device fails any plan.
-    f.inode.i_block[12] = u32::MAX - 1;
-    assert!(f.cleanup_chunk(0, 8, usize::MAX).is_err());
-    assert!(f.cleanup_chunk(5, 5, usize::MAX).unwrap().is_none());
-}
-
-#[test]
-fn cleanup_bisects_toward_the_upper_mappings_until_a_chunk_fits() {
-    let mut f = fixture();
-    let (start, end) = (0, 8);
-    let result = bounded(move || f.cleanup_chunk(start, end, ONE_GROUP));
-    assert_eq!(result.unwrap(), chunk(7, &[3]));
-
-    let mut f = fixture();
-    let result = bounded(move || f.cleanup_chunk(2, 8, ONE_GROUP));
-    assert_eq!(result.unwrap(), chunk(7, &[3]));
-
-    // The upper half of 0..4 is 2..4, still mapped in group 2.
-    let mut f = fixture();
-    let result = bounded(move || f.cleanup_chunk(0, 4, ONE_GROUP));
-    assert_eq!(result.unwrap(), chunk(2, &[2]));
-
-    // The upper half of 0..2 is 1..2, so the range narrows to 0..1 and stays in group 1.
-    let mut f = fixture();
-    let result = bounded(move || f.cleanup_chunk(0, 2, ONE_GROUP));
-    assert_eq!(result.unwrap(), chunk(0, &[1]));
-}
-
-#[test]
-fn cleanup_refuses_a_single_block_that_does_not_fit() {
-    for (start, end) in [(0, 8), (3, 7), (7, 8)] {
-        let mut f = fixture();
-        let result = bounded(move || f.cleanup_chunk(start, end, ONE_GROUP - 1));
-        assert_eq!(operation(result.unwrap_err()), "indirect:restart_credits");
-    }
-}
-
-#[test]
-fn a_restart_limit_is_chosen_only_when_the_plan_exceeds_the_journal() {
-    let mut f = fixture();
-    let plan = crate::indirect::plan_legacy_inode_range_removal(
-        &f.fs,
-        &mut f.journal,
-        f.inode_num,
-        &f.inode,
-        0,
-        8,
-    )
-    .unwrap();
-    let transaction = build_legacy_mapping_transaction(&f.fs, plan).unwrap();
-    let limit = legacy_mapping_restart_limit(
-        &mut f.journal,
-        &mut f.fs,
-        f.inode_num,
-        &f.inode,
-        0,
-        8,
-        &transaction,
-    )
-    .unwrap();
-    assert_eq!(limit, None);
+    let prepared =
+        prepare_legacy_removal(&mut f.journal, &mut f.fs, f.inode_num, &f.inode, 0..8).unwrap();
+    assert!(matches!(prepared, PreparedLegacyRemoval::Whole(_)));
 }
 
 #[test]
@@ -367,14 +290,17 @@ fn removal_with_restarts_clears_the_range_in_chunks() {
     let mut f = bounded(|| {
         let mut f = fixture();
         let mut inode = f.inode;
+        let allocated = f.allocated();
         remove_legacy_mapping_with_restarts(
             &mut f.journal,
             &mut f.fs,
             f.inode_num,
             &mut inode,
-            1,
-            7,
-            ONE_GROUP,
+            1..7,
+            LegacyStepLimits {
+                credit_limit: ONE_GROUP,
+                allocated_blocks: allocated,
+            },
         )
         .expect("remove");
         f.inode = inode;
@@ -456,4 +382,68 @@ fn a_removal_can_write_a_dirty_bitmap_out_of_a_full_cache() {
     .expect("punch");
     f.inode = f.fs.get_inode_by_num(&mut f.journal, f.inode_num).unwrap();
     assert_eq!(f.mapped(), [0, 1, 2, 3, 5, 6]);
+}
+
+#[test]
+fn a_large_indirect_removal_plans_a_bounded_step() {
+    let mut f = fixture();
+    let mut inode = f.inode;
+    // A full single-indirect leaf: 256 data blocks on top of the fixture's
+    // direct ones, enough that one step cannot hold the whole removal.
+    for logical in 0..256u32 {
+        crate::indirect::allocate_legacy_inode_block(
+            &mut f.fs,
+            &mut f.journal,
+            f.inode_num,
+            &mut inode,
+            logical,
+        )
+        .expect("allocate");
+    }
+    f.fs.modify_inode(&mut f.journal, f.inode_num, |stored| *stored = inode)
+        .expect("publish inode");
+    f.inode = inode;
+
+    let mut remaining = f.allocated();
+    let mut cursor_end = 256u64;
+    let mut steps = 0;
+    while cursor_end > 0 {
+        let chunk = prepare_legacy_mapping_removal_chunk(
+            &mut f.journal,
+            &mut f.fs,
+            f.inode_num,
+            &f.inode,
+            0..cursor_end,
+            LegacyStepLimits {
+                credit_limit: 64,
+                allocated_blocks: remaining,
+            },
+        )
+        .expect("plan a step")
+        .expect("a step must fit");
+        assert!(
+            chunk.transaction.plan.freed_blocks() <= crate::indirect::LEGACY_STEP_EDIT_LIMIT + 3,
+            "one step holds a bounded number of blocks"
+        );
+        remaining = chunk.transaction.plan.remaining_allocated_blocks();
+        let next_end = chunk.next_end;
+        commit_legacy_mapping_removal(
+            &mut f.journal,
+            &mut f.fs,
+            f.inode_num,
+            &mut f.inode,
+            Ext4InodeMetadataUpdate::default(),
+            None,
+            MetadataTransactionStep {
+                start: MetadataTransactionStart::Restart,
+                payload: chunk.transaction,
+            },
+        )
+        .expect("commit a step");
+        cursor_end = next_end;
+        steps += 1;
+    }
+    assert!(steps > 1, "the removal takes several steps");
+    assert_eq!(remaining, 0);
+    assert!(f.mapped().is_empty());
 }

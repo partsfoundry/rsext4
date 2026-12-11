@@ -188,6 +188,10 @@ match filesystem.freeze()? {
   since the journal addresses its blocks through that list. The list takes 2 MiB for a 1 GiB journal
   of 4 KiB blocks, and up to one entry per block of the device for a crafted image. Every other
   reader looks blocks up when it reaches them (#204).
+- A legacy (indirect-block) truncate or punch validates the inode's tree without keeping a set of
+  its physical blocks, so a tree that maps one physical block twice is no longer refused before its
+  first step. Delete still keeps the set and refuses such a tree. The count-only walk is what keeps
+  the removal's memory bounded (#211).
 - The crate's names, comments and documentation follow upstream's conventions, not those of the
   other crates that share these workflows, because a change written to upstream's conventions can go
   upstream unchanged.
