@@ -85,17 +85,17 @@ src/hashtree/hash.rs:87 # the pad fills only the words past the end of a name sh
 src/file/xattr_extent.rs:102 # with `-` the header and terminator count as zero bytes, and has_valid_inline_store repeats the full bounds check, so a store that does not fit is still reported as absent; the `*` mutant on this line is killed by file::xattr_extent::tests::an_inline_store_that_ends_exactly_at_the_record_end_is_reported
 src/hashtree/mutation.rs:248 # both blocks are appended to a one-block directory, which always map to logical blocks 1 and 2, so the check cannot fail and `||` and `&&` give the same result
 src/jbd2/jbd2.rs:227 # the amount reserved only sets spare capacity of the vector, which no result reads, so `-` and `+` change no observable value
-src/jbd2/jbd2.rs:409 # the high half is shifted past bit 32 and the low half has no bits there, so `|` and `^` give the same block number
-src/jbd2/jbd2.rs:459 # the high half is shifted past bit 32 and the low half has no bits there, so `|` and `^` give the same block number
-src/jbd2/jbd2.rs:911 # the replay stops at the last tag flag, so tags left over from an earlier descriptor are never read and clearing the buffer cannot change a result
-src/jbd2/jbd2.rs:994 # the tag capacity computed from the block size keeps the offset within the descriptor, so this check cannot fail
-src/jbd2/jbd2.rs:1089 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
-src/jbd2/jbd2.rs:1095 # the committing transaction always ends in the journal flush phase with the current sequence, so neither half can be true on its own
-src/jbd2/jbd2.rs:611 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
-src/jbd2/jbd2.rs:626 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
-src/jbd2/jbd2.rs:1145 # the set is only extended to filter transactions that are still to be scanned, and after the oldest selected transaction there are none, so extending it once more, after the oldest selected transaction, changes no write
-src/jbd2/jbd2.rs:1173 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
-src/jbd2/jbd2.rs:1874 # the file type bits and the permission bits share no bits, so `|` and `^` are the same value
+src/jbd2/jbd2.rs:395 # the high half is shifted past bit 32 and the low half has no bits there, so `|` and `^` give the same block number
+src/jbd2/jbd2.rs:445 # the high half is shifted past bit 32 and the low half has no bits there, so `|` and `^` give the same block number
+src/jbd2/jbd2.rs:895 # the replay stops at the last tag flag, so tags left over from an earlier descriptor are never read and clearing the buffer cannot change a result
+src/jbd2/jbd2.rs:978 # the tag capacity computed from the block size keeps the offset within the descriptor, so this check cannot fail
+src/jbd2/jbd2.rs:1073 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
+src/jbd2/jbd2.rs:1079 # the committing transaction always ends in the journal flush phase with the current sequence, so neither half can be true on its own
+src/jbd2/jbd2.rs:597 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
+src/jbd2/jbd2.rs:612 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
+src/jbd2/jbd2.rs:1129 # the set is only extended to filter transactions that are still to be scanned, and after the oldest selected transaction there are none, so extending it once more, after the oldest selected transaction, changes no write
+src/jbd2/jbd2.rs:1157 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
+src/jbd2/jbd2.rs:1858 # the file type bits and the permission bits share no bits, so `|` and `^` are the same value
 src/disknode/inode.rs:75 # the header bytes that these indices reach are all zero
 src/disknode/inode.rs:76 # the header bytes that these indices reach are all zero
 src/disknode/inode.rs:114 # the two halves of the value do not share bits, so | and ^ agree
@@ -154,10 +154,10 @@ src/ext4/mkfs.rs:118 # the default read-only feature set is a constant that hold
 src/ext4/mkfs.rs:121 # the reserved descriptor block count is the constant zero, so subtracting it is the same as adding it; the other mutants here fail ext4::mkfs::tests::kills::a_lone_group_must_hold_its_superblock_descriptor_table_and_bitmaps
 src/ext4/mkfs.rs:345 # the mask clears the version nibble before 0x40 is applied, so `|` and `^` set the same bits for every input byte
 src/ext4/mkfs.rs:346 # the mask clears the variant bits before 0x80 is applied, so `|` and `^` set the same bits for every input byte
-src/ext4/mount.rs:77 # the signed and unsigned hash flags are the distinct single bits 0x1 and 0x2, so `^` of the two constants is the same mask as `|`
+src/ext4/mount.rs:78 # the signed and unsigned hash flags are the distinct single bits 0x1 and 0x2, so `^` of the two constants is the same mask as `|`
 src/ext4/sync.rs:5 # the state is first masked to the error bit 0x2, which never overlaps the clean bit 0x1, so `^` with the clean bit sets it exactly as `|` does
 src/ext4/sync.rs:126 # the scan starts at the first dirty group itself, whose record always lies in its own block, so starting at `first_dirty * 1` only adds one pass that moves the end to `first_dirty + 1`, where `+ 1` starts it
-src/ext4/system_zone.rs:365 # is_power_of divides only while the value is a multiple of a base of at least three, so the value never reaches zero, and at one neither `>` nor `>=` lets the loop go on, since one is no multiple of the base, so the `>=` mutant is equivalent; the `||` mutant on this line is not exempt, since a lib test fails first on it under nextest
+src/ext4/system_zone.rs:373 # is_power_of divides only while the value is a multiple of a base of at least three, so the value never reaches zero, and at one neither `>` nor `>=` lets the loop go on, since one is no multiple of the base, so the `>=` mutant is equivalent; the `||` mutant on this line is not exempt, since a lib test fails first on it under nextest
 src/ext4/alloc.rs:89 # with a nonzero count, alloc_contiguous_blocks fails only with NoSpace: it allocates only a range its search found free and in bounds, so marking it cannot fail, and the block number conversion cannot fail, so treating every error as NoSpace leaves the same outcome
 src/ext4/owned/inode.rs:270 # the kept flags have every user modifiable bit cleared and the new flags hold only user modifiable bits, so the two never share a bit and exclusive or joins them exactly as or does
 src/ext4/owned/inode.rs:284 # nothing reads the reason of a metadata update, so the default reason in its place changes no inode byte and no result
@@ -182,10 +182,10 @@ src/file/io/shift.rs:375 # with `>=`, an extent that ends at the range end pushe
 src/file/write/unwritten/completion.rs:66 # the guard only chooses whether a failed conversion restores the leaves and inode captured before it; when admission fails for journal progress the conversion never ran and the restore writes back the same bytes, which the pause still accepts (ext4::owned::tests::write::checkpoint_progress_on_an_external_leaf_still_asks_for_progress), and when the conversion fails inside its transaction the transaction already discards its cached edits, so restoring or not leaves the same mapping either way
 src/file/write/unwritten/completion.rs:112 # a write that ends exactly at the old size stores that same size again, so `>=` changes no stored byte
 src/file/write/detached/mod.rs:120 # `>=` also stores the size when the write ends exactly at it, and storing the size the inode already holds changes nothing
-src/blockdev/journal/mod.rs:212 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
+src/blockdev/journal/mod.rs:213 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
 src/blockdev/journal/mod.rs:213 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
 src/blockdev/journal/mod.rs:214 # `|` to `^` is the same value: the supported incompatible features are the distinct single bits 0x1, 0x2, 0x8 and 0x10, so no bit is set in both operands
-src/blockdev/journal/mod.rs:361 # `|` to `^` is the same value: WriteFlags::METADATA is 1 << 1 and WriteFlags::FUA is 1 << 0, so no bit is set in both operands
+src/blockdev/journal/mod.rs:362 # `|` to `^` is the same value: WriteFlags::METADATA is 1 << 1 and WriteFlags::FUA is 1 << 0, so no bit is set in both operands
 src/extents_tree/parse.rs:67 # unreachable: line 42 bounds entries by eh_max and eh_max by the buffer capacity, so offset + size never passes the length, and offset - size never does either
 src/extents_tree/parse.rs:84 # unreachable: line 42 bounds entries by eh_max and eh_max by the buffer capacity, so offset + size never passes the length, and offset - size never does either
 src/extents_tree/parse.rs:390 # | to ^ is the same value: ei_leaf_hi is shifted past the 32 bits that ei_leaf_lo occupies, so no bit is set in both
@@ -221,11 +221,11 @@ src/metadata/apply.rs:59 # the reason field is never read, so an update that fal
 src/metadata/apply.rs:88 # the reason field is never read, so an update that falls back to the default reason applies the same fields and leaves the same inode
 src/metadata/apply.rs:108 # the reason field is never read, so an update that falls back to the default reason applies the same fields and leaves the same inode
 src/metadata/apply.rs:53 # the preserved flags lie outside the user-modifiable mask and the new flags lie inside it, so the two share no set bit and `|` and `^` are the same value
-src/config.rs:88 # each feature flag is a distinct bit, so `^` composes the default mask as `|` does
-src/config.rs:91 # each feature flag is a distinct bit, so `^` composes the default mask as `|` does
-src/config.rs:92 # each feature flag is a distinct bit, so `^` composes the default mask as `|` does
-src/config.rs:96 # each feature flag is a distinct bit, so `^` composes the default mask as `|` does
-src/config.rs:97 # each feature flag is a distinct bit, so `^` composes the default mask as `|` does
+src/config.rs:101 # each feature flag is a distinct bit, so `^` composes the default mask as `|` does
+src/config.rs:104 # each feature flag is a distinct bit, so `^` composes the default mask as `|` does
+src/config.rs:105 # each feature flag is a distinct bit, so `^` composes the default mask as `|` does
+src/config.rs:109 # each feature flag is a distinct bit, so `^` composes the default mask as `|` does
+src/config.rs:110 # each feature flag is a distinct bit, so `^` composes the default mask as `|` does
 src/tool.rs:13 # the first step of the loop mixes word 0 with itself and clears it, so the seed folded into word 0 here never reaches the result, whichever operator folds it
 src/tool.rs:14 # with four words, the six steps that `len + 2` runs leave the same words as the eight that `len * 2` runs, since the last two steps each mix in a word that is zero by then; `/` here fails tool::tests::the_word_identifier_is_the_same_on_every_call
 src/tool.rs:30 # the first step of the loop mixes byte 0 with itself and clears it, so the seed folded into byte 0 here never reaches the result, whichever operator folds it
