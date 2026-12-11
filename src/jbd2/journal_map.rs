@@ -266,6 +266,22 @@ mod tests {
     }
 
     #[test]
+    fn a_zero_length_run_is_refused() {
+        let error = map(&[run(0, 40, 0)]).unwrap_err();
+        assert_eq!(
+            operation(&error),
+            Some("journal:empty_run"),
+            "unexpected error: {error:?}"
+        );
+    }
+
+    #[test]
+    fn a_physical_end_that_overflows_is_refused() {
+        let error = map(&[run(0, u64::MAX, 2)]).unwrap_err();
+        assert_eq!(error.kind(), crate::Ext4ErrorKind::Overflow);
+    }
+
+    #[test]
     fn a_hole_is_refused() {
         let error = map(&[run(0, 40, 4), run(5, 100, 1)]).unwrap_err();
         assert_eq!(
