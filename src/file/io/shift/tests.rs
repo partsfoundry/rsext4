@@ -362,12 +362,17 @@ fn a_shift_can_write_a_dirty_bitmap_out_of_a_full_cache() {
 #[test]
 fn a_shift_has_a_write_out_credit_only_when_the_cache_can_be_full() {
     let (_, mut fs, _) = numbered_file(1);
-    let plan = ShiftedExtentPlan {
-        mappings: Vec::new(),
-        released_data: vec![(AbsoluteBN::new(1), 1)],
-        old_external_blocks: Vec::new(),
+    let (group, _) = fs
+        .block_allocator
+        .global_to_group(AbsoluteBN::new(1))
+        .unwrap();
+    let footprint = ShiftedExtentFootprint {
+        mappings: 0,
+        released_data_blocks: 1,
+        released_groups: vec![group],
+        old_nodes: 0,
     };
-    let credits = |fs: &Ext4FileSystem| shifted_extent_transaction_credits(fs, &plan).unwrap();
+    let credits = |fs: &Ext4FileSystem| shifted_extent_transaction_credits(fs, &footprint).unwrap();
     assert_eq!(credits(&fs), TransactionCredits::metadata(4));
     fs.bitmap_cache = crate::cache::bitmap::BitmapCache::new(1);
     assert_eq!(credits(&fs), TransactionCredits::metadata(5));

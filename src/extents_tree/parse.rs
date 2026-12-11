@@ -226,6 +226,10 @@ impl<'a> ExtentTree<'a> {
     }
 
     /// Returns every initialized or unwritten extent in logical order.
+    ///
+    /// The whole tree lands in one list, so a caller that must not grow with
+    /// the file walks with [`Self::walk`] instead.
+    #[cfg(test)]
     pub(crate) fn all_extents<R: MetadataBlockRead>(
         &mut self,
         dev: &mut R,

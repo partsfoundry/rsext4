@@ -1,11 +1,14 @@
 //! Atomic replacement trees for collapse and insert range operations.
 
 use super::{
-    allocation::{extent_allocation_groups, subtract_inode_data_blocks},
+    allocation::{
+        add_allocation_group, add_allocation_groups_for_range, subtract_inode_data_blocks,
+    },
     ranges::checked_range_end,
     *,
 };
-use crate::endian::DiskFormat;
+use crate::{bmalloc::BGIndex, endian::DiskFormat, extents_tree::ExtentTreeItem};
+use core::ops::ControlFlow;
 
 /// Removes a byte range and shifts all later extent mappings to the left.
 pub fn collapse_range_inode<B: BlockIo>(
@@ -109,15 +112,27 @@ enum ExtentRangeTransform {
     Insert { start: u64, len: u64 },
 }
 
+/// The mappings an old extent turns into, and the part of it a collapse
+/// releases.
+///
+/// Kept for the unit tests of the transform, which pin the shape of each
+/// slice. The shift itself streams one extent at a time.
+#[cfg(test)]
 struct TransformedExtents {
     mappings: Vec<Ext4Extent>,
     released_data: Vec<(AbsoluteBN, u32)>,
 }
 
-struct ShiftedExtentPlan {
-    mappings: Vec<Ext4Extent>,
-    released_data: Vec<(AbsoluteBN, u32)>,
-    old_external_blocks: Vec<AbsoluteBN>,
+/// What rebuilding the tree of an inode costs, counted without holding it.
+struct ShiftedExtentFootprint {
+    /// The mappings the rebuilt tree holds.
+    mappings: usize,
+    /// The data blocks the shift releases.
+    released_data_blocks: u64,
+    /// The groups that hold a released data block or an old tree node.
+    released_groups: Vec<BGIndex>,
+    /// The tree nodes the old tree holds.
+    old_nodes: usize,
 }
 
 fn rebuild_shifted_extent_mapping<B: BlockIo>(
@@ -128,20 +143,8 @@ fn rebuild_shifted_extent_mapping<B: BlockIo>(
     transform: ExtentRangeTransform,
     new_size: u64,
 ) -> Ext4Result<()> {
-    let mut old_tree = ExtentTree::with_filesystem(inode, fs, inode_num);
-    let old_external_blocks = old_tree.external_node_blocks(device)?;
-    let old_extents = old_tree.all_extents(device)?;
-    let TransformedExtents {
-        mappings: new_extents,
-        released_data: removed_data,
-    } = transform_extents(&old_extents, transform)?;
-
-    let plan = ShiftedExtentPlan {
-        mappings: new_extents,
-        released_data: removed_data,
-        old_external_blocks,
-    };
-    let credits = shifted_extent_transaction_credits(fs, &plan)?;
+    let footprint = shifted_extent_footprint(device, fs, inode, inode_num, transform)?;
+    let credits = shifted_extent_transaction_credits(fs, &footprint)?;
     let original_inode = *inode;
     let rebuilt = fs.with_allocating_transaction(device, credits, 0, |fs, device| {
         rebuild_shifted_extent_mapping_transaction(
@@ -149,7 +152,8 @@ fn rebuild_shifted_extent_mapping<B: BlockIo>(
             fs,
             inode_num,
             original_inode,
-            plan,
+            transform,
+            footprint,
             new_size,
         )
     })?;
@@ -157,26 +161,71 @@ fn rebuild_shifted_extent_mapping<B: BlockIo>(
     Ok(())
 }
 
+/// Counts what the rebuilt tree holds, one node and one extent at a time, so
+/// the credit budget is known without holding the whole tree.
+fn shifted_extent_footprint<B: BlockIo>(
+    device: &mut Jbd2Dev<B>,
+    fs: &Ext4FileSystem,
+    inode: &Ext4Inode,
+    inode_num: InodeNumber,
+    transform: ExtentRangeTransform,
+) -> Ext4Result<ShiftedExtentFootprint> {
+    let mut inode_copy = *inode;
+    let tree = ExtentTree::with_filesystem(&mut inode_copy, fs, inode_num);
+    let mut footprint = ShiftedExtentFootprint {
+        mappings: 0,
+        released_data_blocks: 0,
+        released_groups: Vec::new(),
+        old_nodes: 0,
+    };
+    let mut slices = Vec::new();
+    let _ = tree.walk(device, |item| {
+        match item {
+            ExtentTreeItem::Node(block) => {
+                footprint.old_nodes = footprint
+                    .old_nodes
+                    .checked_add(1)
+                    .ok_or_else(Ext4Error::overflow)?;
+                add_allocation_group(fs, &mut footprint.released_groups, block)?;
+            }
+            ExtentTreeItem::Extent(extent) => {
+                slices.clear();
+                let removed = transform_extent(&mut slices, &extent, transform)?;
+                footprint.mappings = footprint
+                    .mappings
+                    .checked_add(slices.len())
+                    .ok_or_else(Ext4Error::overflow)?;
+                if let Some((physical_start, count)) = removed {
+                    footprint.released_data_blocks = footprint
+                        .released_data_blocks
+                        .checked_add(u64::from(count))
+                        .ok_or_else(Ext4Error::overflow)?;
+                    add_allocation_groups_for_range(
+                        fs,
+                        &mut footprint.released_groups,
+                        physical_start,
+                        count,
+                    )?;
+                }
+            }
+        }
+        Ok(ControlFlow::Continue(()))
+    })?;
+    Ok(footprint)
+}
+
 fn rebuild_shifted_extent_mapping_transaction<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     fs: &mut Ext4FileSystem,
     inode_num: InodeNumber,
     original_inode: Ext4Inode,
-    plan: ShiftedExtentPlan,
+    transform: ExtentRangeTransform,
+    footprint: ShiftedExtentFootprint,
     new_size: u64,
 ) -> Ext4Result<Ext4Inode> {
-    let ShiftedExtentPlan {
-        mappings,
-        released_data,
-        old_external_blocks,
-    } = plan;
-    let released_data_blocks = released_data.iter().try_fold(0u64, |total, (_, count)| {
-        total
-            .checked_add(u64::from(*count))
-            .ok_or_else(Ext4Error::overflow)
-    })?;
-    let released_blocks = released_data_blocks
-        .checked_add(u64::try_from(old_external_blocks.len()).map_err(|_| Ext4Error::overflow())?)
+    let released_blocks = footprint
+        .released_data_blocks
+        .checked_add(u64::try_from(footprint.old_nodes).map_err(|_| Ext4Error::overflow())?)
         .ok_or_else(Ext4Error::overflow)?;
 
     // Build the replacement while the old tree remains allocated. The outer
@@ -184,10 +233,15 @@ fn rebuild_shifted_extent_mapping_transaction<B: BlockIo>(
     // allocation bitmaps, descriptors, and superblock are published together.
     let mut rebuilt = original_inode;
     rebuilt.write_extend_header();
-    for extent in mappings {
-        ExtentTree::with_filesystem(&mut rebuilt, fs, inode_num)
-            .insert_extent(fs, extent, device)?;
-    }
+    let mut old_inode = original_inode;
+    stream_shifted_extent_mappings(
+        device,
+        fs,
+        inode_num,
+        &mut old_inode,
+        &mut rebuilt,
+        transform,
+    )?;
     rebuilt.i_size_lo = new_size as u32;
     rebuilt.i_size_high = (new_size >> 32) as u32;
     let block_size = fs.block_size() as u32;
@@ -196,14 +250,9 @@ fn rebuild_shifted_extent_mapping_transaction<B: BlockIo>(
         .has_feature_ro_compat(Ext4Superblock::EXT4_FEATURE_RO_COMPAT_HUGE_FILE);
     subtract_inode_data_blocks(&mut rebuilt, released_blocks, block_size, huge_file_feature)?;
 
-    let new_external_blocks =
-        ExtentTree::with_filesystem(&mut rebuilt, fs, inode_num).external_node_blocks(device)?;
-    let allocation_groups = extent_allocation_groups(
-        fs,
-        &released_data,
-        &old_external_blocks,
-        &new_external_blocks,
-    )?;
+    // The new nodes may lie in groups the old tree did not touch.
+    let mut allocation_groups = footprint.released_groups;
+    add_tree_node_groups(device, fs, inode_num, &mut rebuilt, &mut allocation_groups)?;
 
     // Publish the replacement root before returning any old physical block to
     // the allocator. Any later error still rolls the complete transaction back
@@ -215,34 +264,100 @@ fn rebuild_shifted_extent_mapping_transaction<B: BlockIo>(
         Ext4InodeMetadataUpdate::write_access(),
     )?;
 
-    for (physical_start, count) in released_data {
-        for offset in 0..count {
-            let block = physical_start.checked_add(offset)?;
-            fs.datablock_cache.invalidate(block);
-            fs.free_block(device, block)?;
-        }
-    }
-    for block in old_external_blocks {
-        device.forget_detached_metadata(block)?;
-        fs.datablock_cache.invalidate(block);
-        fs.free_block(device, block)?;
-    }
-
+    release_shifted_extent_mapping(device, fs, inode_num, &mut old_inode, transform)?;
     fs.inodetable_cache.flush(device, inode_num)?;
     fs.flush_block_allocation_groups(device, &allocation_groups)?;
     fs.sync_superblock(device)?;
     Ok(rebuilt)
 }
 
+/// Inserts every transformed mapping into `rebuilt`, one extent at a time.
+///
+/// Each lookup holds one node per level, so neither tree is ever held whole.
+fn stream_shifted_extent_mappings<B: BlockIo>(
+    device: &mut Jbd2Dev<B>,
+    fs: &mut Ext4FileSystem,
+    inode_num: InodeNumber,
+    old_inode: &mut Ext4Inode,
+    rebuilt: &mut Ext4Inode,
+    transform: ExtentRangeTransform,
+) -> Ext4Result<()> {
+    let mut cursor = 0u32;
+    let mut slices = Vec::new();
+    let mut old_tree = ExtentTree::with_filesystem(old_inode, fs, inode_num);
+    while let Some(extent) = old_tree.find_extent_at_or_after(device, cursor)? {
+        slices.clear();
+        let _ = transform_extent(&mut slices, &extent, transform)?;
+        for slice in slices.iter().copied() {
+            ExtentTree::with_filesystem(rebuilt, fs, inode_num).insert_extent(fs, slice, device)?;
+        }
+        let Some(next) = extent.ee_block.checked_add(extent.len()) else {
+            break;
+        };
+        cursor = next;
+    }
+    Ok(())
+}
+
+/// Adds the groups that hold the rebuilt tree's external nodes to `groups`.
+fn add_tree_node_groups<B: BlockIo>(
+    device: &mut Jbd2Dev<B>,
+    fs: &Ext4FileSystem,
+    inode_num: InodeNumber,
+    inode: &mut Ext4Inode,
+    groups: &mut Vec<BGIndex>,
+) -> Ext4Result<()> {
+    let tree = ExtentTree::with_filesystem(inode, fs, inode_num);
+    let _ = tree.walk(device, |item| {
+        if let ExtentTreeItem::Node(block) = item {
+            add_allocation_group(fs, groups, block)?;
+        }
+        Ok(ControlFlow::Continue(()))
+    })?;
+    Ok(())
+}
+
+/// Returns every block the shift releases to the allocator, after the new root
+/// is published: the data inside a collapsed range, then the old tree's nodes.
+///
+/// The old inode still names the old tree, whose blocks stay allocated until
+/// this runs, so each pass reads what it frees next, holding one node per
+/// level.
+fn release_shifted_extent_mapping<B: BlockIo>(
+    device: &mut Jbd2Dev<B>,
+    fs: &mut Ext4FileSystem,
+    inode_num: InodeNumber,
+    old_inode: &mut Ext4Inode,
+    transform: ExtentRangeTransform,
+) -> Ext4Result<()> {
+    let mut cursor = 0u32;
+    let mut old_tree = ExtentTree::with_filesystem(old_inode, fs, inode_num);
+    while let Some(extent) = old_tree.find_extent_at_or_after(device, cursor)? {
+        if let Some((physical_start, count)) = removed_extent_part(&extent, transform)? {
+            for offset in 0..count {
+                let block = physical_start.checked_add(offset)?;
+                fs.datablock_cache.invalidate(block);
+                fs.free_block(device, block)?;
+            }
+        }
+        let Some(next) = extent.ee_block.checked_add(extent.len()) else {
+            break;
+        };
+        cursor = next;
+    }
+    drop(old_tree);
+    ExtentTree::with_filesystem(old_inode, fs, inode_num).free_external_nodes(fs, device)
+}
+
 fn shifted_extent_transaction_credits(
     fs: &Ext4FileSystem,
-    plan: &ShiftedExtentPlan,
+    footprint: &ShiftedExtentFootprint,
 ) -> Ext4Result<TransactionCredits> {
-    let replacement_nodes = replacement_extent_metadata_blocks(fs, plan.mappings.len())?;
-    let released_groups =
-        extent_allocation_groups(fs, &plan.released_data, &plan.old_external_blocks, &[])?.len();
+    let replacement_nodes = replacement_extent_metadata_blocks(fs, footprint.mappings)?;
     let group_count = usize::try_from(fs.group_count).map_err(|_| Ext4Error::overflow())?;
-    let changed_groups = released_groups
+    let changed_groups = footprint
+        .released_groups
+        .len()
         .checked_add(replacement_nodes)
         .ok_or_else(Ext4Error::overflow)?
         .min(group_count);
@@ -261,7 +376,7 @@ fn shifted_extent_transaction_credits(
         .ok_or_else(Ext4Error::overflow)?;
     Ok(TransactionCredits::metadata_with_revokes(
         metadata_credits,
-        plan.old_external_blocks.len(),
+        footprint.old_nodes,
     ))
 }
 
@@ -325,103 +440,128 @@ fn external_nodes_for_sorted_entries(
         .ok_or_else(Ext4Error::overflow)
 }
 
-fn transform_extents(
-    old_extents: &[Ext4Extent],
+/// Appends the mappings `extent` turns into under `transform`, and returns
+/// the part of it a collapse releases.
+fn transform_extent(
+    output: &mut Vec<Ext4Extent>,
+    extent: &Ext4Extent,
     transform: ExtentRangeTransform,
-) -> Ext4Result<TransformedExtents> {
-    let mut new_extents = Vec::new();
-    let mut removed_data = Vec::new();
-    for extent in old_extents {
-        let extent_start = u64::from(extent.ee_block);
-        let extent_end = extent_start
-            .checked_add(u64::from(extent.len()))
-            .ok_or_else(|| Ext4Error::corrupted().with_operation("extent:logical_overflow"))?;
-        match transform {
-            ExtentRangeTransform::Collapse { start, end } => {
-                let shift = end
-                    .checked_sub(start)
-                    .ok_or_else(|| Ext4Error::invalid_input().with_operation("extent:collapse"))?;
-                if extent_end <= start {
-                    push_extent_slice(&mut new_extents, extent, extent_start, 0, extent.len())?;
-                } else if extent_start >= end {
-                    push_extent_slice(
-                        &mut new_extents,
-                        extent,
-                        extent_start
-                            .checked_sub(shift)
-                            .ok_or_else(Ext4Error::overflow)?,
-                        0,
-                        extent.len(),
-                    )?;
-                } else {
-                    if extent_start < start {
-                        let left_len = u32::try_from(start - extent_start)
-                            .map_err(|_| Ext4Error::overflow())?;
-                        push_extent_slice(&mut new_extents, extent, extent_start, 0, left_len)?;
-                    }
-
-                    let removed_start = core::cmp::max(extent_start, start);
-                    let removed_end = core::cmp::min(extent_end, end);
-                    if removed_start < removed_end {
-                        let physical_offset = u32::try_from(removed_start - extent_start)
-                            .map_err(|_| Ext4Error::overflow())?;
-                        let physical_start =
-                            AbsoluteBN::new(extent.start_block()).checked_add(physical_offset)?;
-                        let count = u32::try_from(removed_end - removed_start)
-                            .map_err(|_| Ext4Error::overflow())?;
-                        removed_data.push((physical_start, count));
-                    }
-
-                    if extent_end > end {
-                        let physical_offset =
-                            u32::try_from(end - extent_start).map_err(|_| Ext4Error::overflow())?;
-                        let right_len =
-                            u32::try_from(extent_end - end).map_err(|_| Ext4Error::overflow())?;
-                        push_extent_slice(
-                            &mut new_extents,
-                            extent,
-                            end.checked_sub(shift).ok_or_else(Ext4Error::overflow)?,
-                            physical_offset,
-                            right_len,
-                        )?;
-                    }
-                }
-            }
-            ExtentRangeTransform::Insert { start, len } => {
-                if extent_end <= start {
-                    push_extent_slice(&mut new_extents, extent, extent_start, 0, extent.len())?;
-                } else if extent_start >= start {
-                    push_extent_slice(
-                        &mut new_extents,
-                        extent,
-                        extent_start
-                            .checked_add(len)
-                            .ok_or_else(Ext4Error::file_too_large)?,
-                        0,
-                        extent.len(),
-                    )?;
-                } else {
+) -> Ext4Result<Option<(AbsoluteBN, u32)>> {
+    let mut removed = None;
+    let extent_start = u64::from(extent.ee_block);
+    let extent_end = extent_start
+        .checked_add(u64::from(extent.len()))
+        .ok_or_else(|| Ext4Error::corrupted().with_operation("extent:logical_overflow"))?;
+    match transform {
+        ExtentRangeTransform::Collapse { start, end } => {
+            let shift = end
+                .checked_sub(start)
+                .ok_or_else(|| Ext4Error::invalid_input().with_operation("extent:collapse"))?;
+            if extent_end <= start {
+                push_extent_slice(output, extent, extent_start, 0, extent.len())?;
+            } else if extent_start >= end {
+                push_extent_slice(
+                    output,
+                    extent,
+                    extent_start
+                        .checked_sub(shift)
+                        .ok_or_else(Ext4Error::overflow)?,
+                    0,
+                    extent.len(),
+                )?;
+            } else {
+                if extent_start < start {
                     let left_len =
                         u32::try_from(start - extent_start).map_err(|_| Ext4Error::overflow())?;
-                    push_extent_slice(&mut new_extents, extent, extent_start, 0, left_len)?;
+                    push_extent_slice(output, extent, extent_start, 0, left_len)?;
+                }
+
+                let removed_start = core::cmp::max(extent_start, start);
+                let removed_end = core::cmp::min(extent_end, end);
+                if removed_start < removed_end {
+                    let physical_offset = u32::try_from(removed_start - extent_start)
+                        .map_err(|_| Ext4Error::overflow())?;
+                    let physical_start =
+                        AbsoluteBN::new(extent.start_block()).checked_add(physical_offset)?;
+                    let count = u32::try_from(removed_end - removed_start)
+                        .map_err(|_| Ext4Error::overflow())?;
+                    removed = Some((physical_start, count));
+                }
+
+                if extent_end > end {
+                    let physical_offset =
+                        u32::try_from(end - extent_start).map_err(|_| Ext4Error::overflow())?;
                     let right_len =
-                        u32::try_from(extent_end - start).map_err(|_| Ext4Error::overflow())?;
+                        u32::try_from(extent_end - end).map_err(|_| Ext4Error::overflow())?;
                     push_extent_slice(
-                        &mut new_extents,
+                        output,
                         extent,
-                        start
-                            .checked_add(len)
-                            .ok_or_else(Ext4Error::file_too_large)?,
-                        left_len,
+                        end.checked_sub(shift).ok_or_else(Ext4Error::overflow)?,
+                        physical_offset,
                         right_len,
                     )?;
                 }
             }
         }
+        ExtentRangeTransform::Insert { start, len } => {
+            if extent_end <= start {
+                push_extent_slice(output, extent, extent_start, 0, extent.len())?;
+            } else if extent_start >= start {
+                push_extent_slice(
+                    output,
+                    extent,
+                    extent_start
+                        .checked_add(len)
+                        .ok_or_else(Ext4Error::file_too_large)?,
+                    0,
+                    extent.len(),
+                )?;
+            } else {
+                let left_len =
+                    u32::try_from(start - extent_start).map_err(|_| Ext4Error::overflow())?;
+                push_extent_slice(output, extent, extent_start, 0, left_len)?;
+                let right_len =
+                    u32::try_from(extent_end - start).map_err(|_| Ext4Error::overflow())?;
+                push_extent_slice(
+                    output,
+                    extent,
+                    start
+                        .checked_add(len)
+                        .ok_or_else(Ext4Error::file_too_large)?,
+                    left_len,
+                    right_len,
+                )?;
+            }
+        }
+    }
+    Ok(removed)
+}
+
+/// The part of `extent` a collapse releases, if any.
+fn removed_extent_part(
+    extent: &Ext4Extent,
+    transform: ExtentRangeTransform,
+) -> Ext4Result<Option<(AbsoluteBN, u32)>> {
+    let mut slices = Vec::new();
+    transform_extent(&mut slices, extent, transform)
+}
+
+/// Transforms every extent at once, for the unit tests that pin each slice.
+#[cfg(test)]
+fn transform_extents(
+    old_extents: &[Ext4Extent],
+    transform: ExtentRangeTransform,
+) -> Ext4Result<TransformedExtents> {
+    let mut mappings = Vec::new();
+    let mut released_data = Vec::new();
+    for extent in old_extents {
+        if let Some(removed) = transform_extent(&mut mappings, extent, transform)? {
+            released_data.push(removed);
+        }
     }
     Ok(TransformedExtents {
-        mappings: new_extents,
-        released_data: removed_data,
+        mappings,
+        released_data,
     })
 }
 
