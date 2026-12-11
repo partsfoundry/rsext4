@@ -220,6 +220,7 @@ mod tests {
     #[test]
     fn translation_crosses_run_boundaries() {
         let map = map(&[run(0, 40, 4), run(4, 100, 2), run(6, 7, 3)]).unwrap();
+        assert!(!map.is_empty());
         assert_eq!(map.len(), 9);
         assert_eq!(map.runs(), &[run(0, 40, 4), run(4, 100, 2), run(6, 7, 3)]);
         let start = AbsoluteBN::new(999);
@@ -252,6 +253,16 @@ mod tests {
         let map = map(&runs).unwrap();
         assert_eq!(map.runs(), &[run(0, 1000, 500)]);
         assert_eq!(map.len(), 500);
+    }
+
+    #[test]
+    fn physically_adjacent_runs_are_not_a_duplicate() {
+        let map = map(&[run(0, 60, 4), run(4, 56, 4)]).unwrap();
+        assert_eq!(map.runs(), &[run(0, 60, 4), run(4, 56, 4)]);
+        assert_eq!(
+            map.physical(AbsoluteBN::new(0), 7).unwrap(),
+            AbsoluteBN::new(59)
+        );
     }
 
     #[test]
