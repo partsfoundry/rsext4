@@ -188,6 +188,10 @@ match filesystem.freeze()? {
   since the journal addresses its blocks through that list. The list takes 2 MiB for a 1 GiB journal
   of 4 KiB blocks, and up to one entry per block of the device for a crafted image. Every other
   reader looks blocks up when it reaches them (#204).
+- The legacy indirect-block truncate and punch paths still gather every block of the file before
+  they remove any, one entry per block. The format holds such a file to about 4 TiB of 4 KiB
+  blocks, which bounds the list too, but a file of many blocks holds more than a file of the same
+  size in runs. The extent tree's removals no longer gather the file (#211).
 - The crate's names, comments and documentation follow upstream's conventions, not those of the
   other crates that share these workflows, because a change written to upstream's conventions can go
   upstream unchanged.
