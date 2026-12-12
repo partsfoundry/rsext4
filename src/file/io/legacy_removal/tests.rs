@@ -743,3 +743,37 @@ fn a_step_stopped_at_a_pointer_block_child_resumes_at_its_end() {
     assert!(!step.complete);
     assert_eq!(step.next_logical, u64::from(leaf_one));
 }
+
+/// A removal of more than `LEGACY_STEP_EDIT_LIMIT` edits is stepped even when
+/// its credits fit one transaction: data blocks in one group cost no credits
+/// of their own, so only the edit limit bounds the plan.
+#[test]
+fn a_removal_past_the_edit_limit_is_stepped_though_its_credits_fit() {
+    let mut f = fixture();
+    f.map_legacy(12..112);
+    let credit_limit = f.journal.transaction_credit_limit().unwrap().unwrap();
+    let whole = crate::indirect::plan_legacy_inode_range_removal(
+        &f.fs,
+        &mut f.journal,
+        f.inode_num,
+        &f.inode,
+        12,
+        268,
+    )
+    .unwrap();
+    assert!(whole.freed_blocks() > crate::indirect::LEGACY_STEP_EDIT_LIMIT);
+    let whole = build_legacy_mapping_transaction(&f.fs, whole).unwrap();
+    assert!(
+        f.journal
+            .transaction_credit_cost(whole.footprint.credits)
+            .unwrap()
+            <= credit_limit,
+        "the whole removal fits one transaction"
+    );
+
+    let prepared =
+        prepare_legacy_removal(&mut f.journal, &mut f.fs, f.inode_num, &f.inode, 12..268).unwrap();
+    assert!(matches!(prepared, PreparedLegacyRemoval::Stepped(_)));
+    assert!(f.remove_in_steps(12..268, crate::indirect::LEGACY_STEP_EDIT_LIMIT) > 1);
+    assert_eq!(f.mapped(), [0, 1, 2, 3, 5, 6, 7]);
+}

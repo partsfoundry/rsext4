@@ -45,9 +45,14 @@ pub(super) fn build_legacy_mapping_transaction(
 /// transaction.
 ///
 /// The count pass reads every pointer of the inode, including hidden siblings,
-/// and holds only a count. When the range fits one transaction the plan is
-/// built whole; otherwise the caller removes it in steps, each of which is
-/// planned and checked against the journal on its own.
+/// and holds only a count. The plan is built whole only when the range needs
+/// at most [`LEGACY_STEP_EDIT_LIMIT`](crate::indirect::LEGACY_STEP_EDIT_LIMIT)
+/// edits and those fit the journal's credits; otherwise the caller removes it
+/// in steps, each planned and checked against the journal on its own. A
+/// removal of more edits than that is stepped even when its credits would fit
+/// one transaction, because the edit limit is what bounds the plan's memory,
+/// so a punch that large is not atomic: a crash between steps leaves part of
+/// the hole punched. Linux restarts its handle in an indirect truncate too.
 pub(super) fn prepare_legacy_removal<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     fs: &mut Ext4FileSystem,
