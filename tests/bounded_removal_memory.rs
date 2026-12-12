@@ -90,7 +90,7 @@ impl BlockIo for Disk {
     fn write(&mut self, bytes: &[u8], sector: SectorId, _count: u32) -> Ext4Result<()> {
         let start = sector.raw() as usize * SECTOR;
         self.0.borrow_mut()[start..start + bytes.len()].copy_from_slice(bytes);
-        if start % BLOCK as usize == 0 {
+        if start.is_multiple_of(BLOCK as usize) {
             let commits = bytes
                 .chunks(BLOCK as usize)
                 .filter(|block| block.starts_with(&COMMIT_BLOCK_HEADER))
