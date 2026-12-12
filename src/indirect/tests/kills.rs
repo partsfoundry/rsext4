@@ -259,7 +259,7 @@ fn a_run_lookup_from_a_later_block_stops_at_its_end() {
     let first = filesystem.alloc_block(&mut device).unwrap();
     let mut inode = file_inode();
     set_inode_size(&mut inode, 4);
-    for index in 0..4 {
+    for (index, slot) in inode.i_block[..4].iter_mut().enumerate() {
         let block = if index == 0 {
             first
         } else {
@@ -270,7 +270,7 @@ fn a_run_lookup_from_a_later_block_stops_at_its_end() {
             first.raw() + index as u64,
             "four adjacent blocks"
         );
-        inode.i_block[index] = block.to_u32().unwrap();
+        *slot = block.to_u32().unwrap();
     }
     let run = crate::indirect::resolve_legacy_run_with_reader(
         BlockMapContext::from_filesystem(&filesystem),
