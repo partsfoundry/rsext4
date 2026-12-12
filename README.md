@@ -202,6 +202,11 @@ match filesystem.freeze()? {
   fails, unless an allocation in between took the block: then its bit reads set, and the stale free
   releases the new owner's block. Only a map of which inode owns each block would catch that, and
   Linux and FreeBSD keep none either. Delete keeps the set and refuses such a tree.
+- Delete refuses an extent file whose extents map one block twice, before the reap frees
+  anything. A file of more than 1,024 extents and tree nodes loses its mappings in steps, and that
+  path checks its extents against the tree's nodes but not against each other. A block two of
+  its extents share meets the `free_block` refusal at its second free, after earlier steps have
+  committed, and the inode stays orphaned with part of its blocks freed.
 - `ExtentTree::remove_extent` frees blocks without a metadata transaction of its own. If it fails
   part way, including at a refused free, the blocks it freed before the failure stay freed. The
   crate's own truncate, punch and collapse call it inside a transaction; a caller that uses it

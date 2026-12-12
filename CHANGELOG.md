@@ -22,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through one mapping, allocated again and then freed through a stale mapping still goes back to
   the free pool.
 
+- Deleting a file whose extents map one block more than once fails with
+  `Ext4ErrorKind::Corrupted` and the operation `inode:owned_block_overlap`, and the reap frees
+  nothing. Through 0.9.2 the reap dropped a run that repeated another exactly and freed the rest,
+  so two extents that partly overlapped freed their shared blocks twice. The unlink still
+  commits, and the inode stays on the orphan list for `e2fsck`.
+
 ## [0.9.2](https://github.com/rcore-os/tgoskits/compare/rsext4-v0.9.1...rsext4-v0.9.2) - 2026-09-21
 
 ### Other
