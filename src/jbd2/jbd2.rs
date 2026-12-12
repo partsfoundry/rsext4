@@ -295,8 +295,8 @@ impl<'a> ReplayRing<'a> {
         })
     }
 
-    fn phys(&self, rel: u32) -> Ext4Result<AbsoluteBN> {
-        self.map.physical(self.start_block, rel)
+    fn phys<D: FilesystemBlockIo>(&self, block_dev: &mut D, rel: u32) -> Ext4Result<AbsoluteBN> {
+        self.map.physical(block_dev, self.start_block, rel)
     }
 
     fn advance(&self, rel: &mut u32) {
@@ -317,12 +317,13 @@ impl JBD2DEVSYSTEM {
         self.jbd2_super_block.checksum_mode()
     }
 
-    fn journal_phys_block(
+    fn journal_phys_block<D: FilesystemBlockIo>(
         &self,
+        block_dev: &mut D,
         journal_map: &JournalMap,
         logical_block: u32,
     ) -> Ext4Result<AbsoluteBN> {
-        journal_map.physical(self.start_block, logical_block)
+        journal_map.physical(block_dev, self.start_block, logical_block)
     }
 
     fn last_logical_block(&self, journal_map: &JournalMap) -> Option<u32> {
@@ -570,7 +571,7 @@ impl JBD2DEVSYSTEM {
         journal_map: &JournalMap,
         flags: WriteFlags,
     ) -> Ext4Result<()> {
-        let sb_block = self.journal_phys_block(journal_map, 0)?;
+        let sb_block = self.journal_phys_block(block_dev, journal_map, 0)?;
         let block_size = block_dev.block_size();
         if block_size < 1024 {
             return Err(Ext4Error::corrupted().with_operation("jbd2:small_block"));
@@ -640,7 +641,7 @@ impl JBD2DEVSYSTEM {
             }
         }
         let rel = self.head;
-        let target_use = self.journal_phys_block(journal_map, rel)?;
+        let target_use = self.journal_phys_block(block_dev, journal_map, rel)?;
         self.head = if rel >= last_rel {
             self.jbd2_super_block.s_first
         } else {
@@ -1222,7 +1223,7 @@ impl JBD2DEVSYSTEM {
         let mut deferred_checksum_failure = None;
 
         for _ in 0..max_records {
-            let record_phys = match ring.phys(record_rel) {
+            let record_phys = match ring.phys(block_dev, record_rel) {
                 Ok(block) => block,
                 Err(error) => {
                     return ReplayScan::Incomplete(ReplayFailure::at(
@@ -1279,7 +1280,7 @@ impl JBD2DEVSYSTEM {
 
                     for tag in tags {
                         ring.advance(&mut record_rel);
-                        let payload_phys = match ring.phys(record_rel) {
+                        let payload_phys = match ring.phys(block_dev, record_rel) {
                             Ok(block) => block,
                             Err(error) => {
                                 return ReplayScan::Incomplete(ReplayFailure::at(
@@ -1465,7 +1466,7 @@ impl JBD2DEVSYSTEM {
         payload: ReplayPayload,
         data: &mut [u8],
     ) -> Result<(), ReplayFailure> {
-        let meta_phys = ring.phys(payload.journal_rel).map_err(|error| {
+        let meta_phys = ring.phys(block_dev, payload.journal_rel).map_err(|error| {
             ReplayFailure::at(JournalReplayPhase::Replay, error, transaction.start_rel)
         })?;
         block_dev.read(data, meta_phys, 1).map_err(|error| {
@@ -1563,7 +1564,7 @@ impl JBD2DEVSYSTEM {
                 index
                     .push(
                         payload.tag.block,
-                        ring.phys(payload.journal_rel).map_err(|error| {
+                        ring.phys(block_dev, payload.journal_rel).map_err(|error| {
                             ReplayFailure::at(
                                 JournalReplayPhase::Replay,
                                 error,

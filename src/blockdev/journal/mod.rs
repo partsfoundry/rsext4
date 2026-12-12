@@ -519,6 +519,17 @@ impl<B: BlockIo> Jbd2Dev<B> {
         Ok(())
     }
 
+    /// Whether `journal_map` puts `run` where it says, reading the journal
+    /// inode's blocks from the device under any replay preview, as replay
+    /// and commit read them.
+    pub(crate) fn journal_map_agrees_with(
+        &mut self,
+        journal_map: &JournalMap,
+        run: crate::extents_tree::ExtentRun,
+    ) -> Ext4Result<bool> {
+        journal_map.agrees_with(&mut self.inner, run)
+    }
+
     /// Returns whether this journal records an error from a previous mount.
     pub(crate) fn has_recorded_journal_error(&self) -> bool {
         self.system

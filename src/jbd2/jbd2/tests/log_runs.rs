@@ -182,22 +182,18 @@ fn a_ring_that_wraps_splits_the_run_and_keeps_the_record_order() {
 #[test]
 fn a_mapping_that_is_not_contiguous_splits_the_run_where_the_device_blocks_jump() {
     // Relative records 0 to 3 at device blocks 200 to 203, then 4 onward at 500.
-    let mut builder = crate::jbd2::JournalMapBuilder::new();
-    builder
-        .push_run(crate::extents_tree::ExtentRun {
+    let mapping = crate::jbd2::JournalMap::from_runs(&[
+        crate::extents_tree::ExtentRun {
             logical_start: 0,
             physical_start: AbsoluteBN::new(200),
             len: 4,
-        })
-        .unwrap();
-    builder
-        .push_run(crate::extents_tree::ExtentRun {
+        },
+        crate::extents_tree::ExtentRun {
             logical_start: 4,
             physical_start: AbsoluteBN::new(500),
             len: 12,
-        })
-        .unwrap();
-    let mapping = builder.finish().unwrap();
+        },
+    ]);
     let mut system = committing(3, 1);
     let mut io = EventIo::new();
     commit(&mut system, &mut io, &mapping);

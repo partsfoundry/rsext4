@@ -283,7 +283,7 @@ impl<B: ForkBlockIo> Jbd2Dev<B> {
         let ticket = self.commits.next_ticket()?;
         let mut device = BlockDev::new(self.inner._device().fork_io()?);
         device.set_filesystem_block_size(self.inner.block_size() as usize)?;
-        let mapping = self.journal_map.try_clone()?;
+        let mapping = self.journal_map.clone();
         let system = self
             .system
             .as_ref()
@@ -361,7 +361,7 @@ impl<B: ForkBlockIo> Jbd2Dev<B> {
             .system
             .as_ref()
             .ok_or_else(Ext4Error::journal_aborted)?;
-        let mapping = self.journal_map.try_clone()?;
+        let mapping = self.journal_map.clone();
         let mut checkpoints = Vec::new();
         checkpoints
             .try_reserve_exact(system.checkpoint_transactions.len())
@@ -426,7 +426,7 @@ impl<B: ForkBlockIo> Jbd2Dev<B> {
         let timestamp = Jbd2CommitTimestamp::try_from((self.clock)(self.inner._device())?)?;
         let mut device = BlockDev::new(self.inner._device().fork_io()?);
         device.set_filesystem_block_size(self.inner.block_size() as usize)?;
-        let mapping = self.journal_map.try_clone()?;
+        let mapping = self.journal_map.clone();
         let maximum_records = self.journal_maximum_transaction_records()?;
         if self.has_running_updates() && self.journal_available_log_records()? < maximum_records {
             return Err(Ext4Error::no_space().with_operation("jbd2:prepare_log_space"));

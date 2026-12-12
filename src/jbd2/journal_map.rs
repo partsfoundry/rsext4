@@ -1,42 +1,104 @@
-//! The journal inode's device blocks, kept as the runs they occupy.
+//! The journal inode's device blocks, looked up on demand.
 //!
 //! JBD2 addresses a log block by its logical position: replay, commit and
 //! checkpoint translate that position to a device block on every read and
 //! write. Holding one entry per journal block costs memory in proportion to
-//! the journal's size, which the image chooses, so this map holds the runs
-//! instead. A journal formatted by `mke2fs` is one contiguous run; a journal
-//! fragmented into more than [`MAX_JOURNAL_EXTENTS`] runs is refused as
-//! corrupt rather than mapped.
+//! the journal's size, which the image chooses, and holding one entry per run
+//! does too, since a block-mapped journal, as `mke2fs -t ext3` formats it, has
+//! an indirect block among its data blocks after every `block_size / 4` of
+//! them. So this map keeps the journal inode itself and translates a logical
+//! block through the inode's extent tree or indirect blocks when it is asked,
+//! as Linux's `jbd2_journal_bmap` does through `bmap`. It remembers the last
+//! run it found, and the journal is written and replayed in order, so a
+//! lookup reads the tree about once per run.
 
-use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{
-    bmalloc::AbsoluteBN,
-    config::MAX_JOURNAL_EXTENTS,
+    blockdev::{FilesystemBlockIo, MetadataBlockRead},
+    bmalloc::{AbsoluteBN, InodeNumber},
+    disknode::Ext4Inode,
     error::{Ext4Error, Ext4Result},
+    ext4::{BlockMapContext, SystemZoneMap},
     extents_tree::ExtentRun,
+    indirect::resolve_legacy_run_with_reader,
+    loopfile::MappedBlockWalk,
+    superblock::Ext4Superblock,
 };
 
-/// The device blocks of a journal inode, ordered by logical block.
+/// The device blocks of a journal inode, by logical block.
 ///
-/// The runs are contiguous in logical order and together cover logical blocks
-/// `0..len()`. A map holding no runs means the journal has no explicit
-/// mapping: its logical block `n` is the device block `n` blocks past the
-/// journal's start, as [`Jbd2Dev::set_journal_superblock`] installs it.
+/// A map from [`Self::empty`] has no explicit mapping: the journal's logical
+/// block `n` is the device block `n` blocks past the journal's start, as
+/// [`Jbd2Dev::set_journal_superblock`] installs it. A map from
+/// [`Self::from_inode`] covers logical blocks `0..len()` of the journal inode,
+/// which the mount has walked once and found without a hole.
 ///
 /// [`Jbd2Dev::set_journal_superblock`]: crate::blockdev::Jbd2Dev::set_journal_superblock
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub(crate) struct JournalMap {
-    runs: Vec<ExtentRun>,
+    layout: Layout,
     blocks: usize,
+    cache: RunCache,
+}
+
+#[derive(Clone, Debug)]
+enum Layout {
+    /// Addressed from the journal's start.
+    Implicit,
+    /// The journal inode, looked up through its block map.
+    Inode(JournalInode),
+    /// Runs given whole, for tests that install a journal without an inode.
+    #[cfg(test)]
+    Runs(alloc::vec::Vec<ExtentRun>),
+}
+
+/// What a lookup needs of the mounted filesystem: its superblock for the
+/// block size, the checksum seed and the device bounds, and the inode.
+#[derive(Clone, Debug)]
+struct JournalInode {
+    superblock: Ext4Superblock,
+    /// Empty: the mount checked the journal's blocks against the system zones
+    /// when it walked them, and a lookup only repeats the walk.
+    zones: SystemZoneMap,
+    number: InodeNumber,
+    inode: Ext4Inode,
+    first: AbsoluteBN,
 }
 
 impl JournalMap {
     /// A journal with no explicit block mapping, addressed from its start.
     pub(crate) fn empty() -> Self {
+        Self::with_layout(Layout::Implicit, 0)
+    }
+
+    /// The journal inode `inode`, numbered `number`, whose first `blocks`
+    /// logical blocks the caller has walked and found mapped without a hole,
+    /// the first at `first`.
+    pub(crate) fn from_inode(
+        superblock: &Ext4Superblock,
+        number: InodeNumber,
+        inode: &Ext4Inode,
+        blocks: usize,
+        first: AbsoluteBN,
+    ) -> Self {
+        Self::with_layout(
+            Layout::Inode(JournalInode {
+                superblock: *superblock,
+                zones: SystemZoneMap::default(),
+                number,
+                inode: *inode,
+                first,
+            }),
+            blocks,
+        )
+    }
+
+    fn with_layout(layout: Layout, blocks: usize) -> Self {
         Self {
-            runs: Vec::new(),
-            blocks: 0,
+            layout,
+            blocks,
+            cache: RunCache::default(),
         }
     }
 
@@ -52,296 +114,253 @@ impl JournalMap {
 
     /// The device block of the journal's first logical block.
     pub(crate) fn first_block(&self) -> Option<AbsoluteBN> {
-        self.runs.first().map(|run| run.physical_start)
-    }
-
-    /// The runs of the mapping, in logical order.
-    pub(crate) fn runs(&self) -> &[ExtentRun] {
-        &self.runs
-    }
-
-    /// Returns the device block of `logical`, or [`Self::empty`]'s implicit
-    /// mapping from `start_block` when the journal has no explicit runs.
-    pub(crate) fn physical(&self, start_block: AbsoluteBN, logical: u32) -> Ext4Result<AbsoluteBN> {
-        if self.runs.is_empty() {
-            return start_block.checked_add(logical);
-        }
-        let after = self
-            .runs
-            .partition_point(|run| run.logical_start <= logical);
-        let run = after
-            .checked_sub(1)
-            .and_then(|index| self.runs.get(index))
-            .ok_or_else(Ext4Error::corrupted)?;
-        let offset = logical
-            .checked_sub(run.logical_start)
-            .ok_or_else(Ext4Error::corrupted)?;
-        if offset >= run.len {
-            return Err(Ext4Error::corrupted().with_operation("journal:logical_range"));
-        }
-        run.physical_start.checked_add(offset)
-    }
-
-    /// Copies the mapping, failing instead of aborting when memory runs out.
-    pub(crate) fn try_clone(&self) -> Ext4Result<Self> {
-        let mut runs = Vec::new();
-        runs.try_reserve_exact(self.runs.len())
-            .map_err(|_| Ext4Error::no_memory().with_operation("journal:map"))?;
-        runs.extend_from_slice(&self.runs);
-        Ok(Self {
-            runs,
-            blocks: self.blocks,
-        })
-    }
-
-    /// A contiguous mapping, for tests that install a journal without a
-    /// mounted extent tree.
-    #[cfg(test)]
-    pub(crate) fn contiguous(start: AbsoluteBN, blocks: u32) -> Self {
-        Self {
-            runs: alloc::vec![ExtentRun {
-                logical_start: 0,
-                physical_start: start,
-                len: blocks,
-            }],
-            blocks: blocks as usize,
-        }
-    }
-}
-
-/// Builds a [`JournalMap`] from an inode walk, refusing a hole, a device block
-/// named twice, and more runs than [`MAX_JOURNAL_EXTENTS`].
-pub(crate) struct JournalMapBuilder {
-    runs: Vec<ExtentRun>,
-    blocks: u64,
-}
-
-impl JournalMapBuilder {
-    pub(crate) fn new() -> Self {
-        Self {
-            runs: Vec::new(),
-            blocks: 0,
+        match &self.layout {
+            Layout::Implicit => None,
+            Layout::Inode(journal) => Some(journal.first),
+            #[cfg(test)]
+            Layout::Runs(runs) => runs.first().map(|run| run.physical_start),
         }
     }
 
-    /// Adds the next run of the journal's blocks.
-    ///
-    /// A run that continues the previous one on the device is folded into it,
-    /// so a block-mapped journal's one-block runs cost one entry per physically
-    /// contiguous sequence. The check against every earlier run keeps a block
-    /// from being named twice, as replay must never alias two logical blocks
-    /// onto one device block.
-    pub(crate) fn push_run(&mut self, run: ExtentRun) -> Ext4Result<()> {
-        if run.len == 0 {
-            return Err(Ext4Error::corrupted().with_operation("journal:empty_run"));
-        }
-        if u64::from(run.logical_start) != self.blocks {
-            return Err(Ext4Error::corrupted().with_operation("journal:hole"));
-        }
-        let start = run.physical_start.raw();
-        let end = start
-            .checked_add(u64::from(run.len))
-            .ok_or_else(Ext4Error::overflow)?;
-        for existing in &self.runs {
-            let existing_end = existing
-                .physical_start
-                .raw()
-                .checked_add(u64::from(existing.len))
-                .ok_or_else(Ext4Error::overflow)?;
-            if start < existing_end && existing.physical_start.raw() < end {
-                return Err(Ext4Error::corrupted().with_operation("journal:duplicate_block"));
-            }
-        }
-        self.blocks = self
-            .blocks
-            .checked_add(u64::from(run.len))
-            .ok_or_else(Ext4Error::overflow)?;
-        if let Some(last) = self.runs.last_mut() {
-            let last_end = last
-                .physical_start
-                .raw()
-                .checked_add(u64::from(last.len))
-                .ok_or_else(Ext4Error::overflow)?;
-            if let Some(merged) = last.len.checked_add(run.len)
-                && last_end == start
-            {
-                last.len = merged;
-                return Ok(());
-            }
-        }
-        if self.runs.len() >= MAX_JOURNAL_EXTENTS {
-            return Err(Ext4Error::corrupted().with_operation("journal:extents"));
-        }
-        self.runs
-            .try_reserve(1)
-            .map_err(|_| Ext4Error::no_memory().with_operation("journal:map"))?;
-        self.runs.push(run);
-        Ok(())
-    }
-
-    /// Finishes the mapping, which covers every block pushed.
-    pub(crate) fn finish(self) -> Ext4Result<JournalMap> {
-        Ok(JournalMap {
-            runs: self.runs,
-            blocks: usize::try_from(self.blocks).map_err(|_| Ext4Error::overflow())?,
-        })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use alloc::vec::Vec;
-
-    use super::*;
-
-    fn run(logical_start: u32, physical_start: u64, len: u32) -> ExtentRun {
-        ExtentRun {
-            logical_start,
-            physical_start: AbsoluteBN::new(physical_start),
-            len,
-        }
-    }
-
-    fn operation(error: &Ext4Error) -> Option<&'static str> {
-        match error.context() {
-            Some(crate::error::ErrorContext::Operation { op }) => Some(op),
+    /// The journal inode's number, if the map has one.
+    pub(crate) fn inode_number(&self) -> Option<InodeNumber> {
+        match &self.layout {
+            Layout::Inode(journal) => Some(journal.number),
             _ => None,
         }
     }
 
-    fn map(runs: &[ExtentRun]) -> Ext4Result<JournalMap> {
-        let mut builder = JournalMapBuilder::new();
-        for &run in runs {
-            builder.push_run(run)?;
+    /// Returns the device block of `logical`, reading the journal inode's
+    /// block map from `device` when the last run found does not hold it, or
+    /// [`Self::empty`]'s implicit mapping from `start_block`.
+    pub(crate) fn physical<D: FilesystemBlockIo>(
+        &self,
+        device: &mut D,
+        start_block: AbsoluteBN,
+        logical: u32,
+    ) -> Ext4Result<AbsoluteBN> {
+        if let Layout::Implicit = self.layout {
+            return start_block.checked_add(logical);
         }
-        builder.finish()
+        let run = self.run_at(device, logical)?;
+        run.physical_start.checked_add(logical - run.logical_start)
     }
 
-    #[test]
-    fn translation_crosses_run_boundaries() {
-        let map = map(&[run(0, 40, 4), run(4, 100, 2), run(6, 7, 3)]).unwrap();
-        assert!(!map.is_empty());
-        assert_eq!(map.len(), 9);
-        assert_eq!(map.runs(), &[run(0, 40, 4), run(4, 100, 2), run(6, 7, 3)]);
-        let start = AbsoluteBN::new(999);
-        for (logical, physical) in [(0, 40), (3, 43), (4, 100), (5, 101), (6, 7), (8, 9)] {
-            assert_eq!(
-                map.physical(start, logical).unwrap(),
-                AbsoluteBN::new(physical),
-                "logical block {logical}"
-            );
+    /// The run of physically contiguous blocks that holds `logical`.
+    pub(crate) fn run_at<D: FilesystemBlockIo>(
+        &self,
+        device: &mut D,
+        logical: u32,
+    ) -> Ext4Result<ExtentRun> {
+        if logical as usize >= self.blocks {
+            return Err(Ext4Error::corrupted().with_operation("journal:logical_range"));
         }
-        assert!(map.physical(start, 9).is_err());
-    }
-
-    #[test]
-    fn a_run_continuing_the_last_physically_is_folded_in() {
-        let map = map(&[run(0, 40, 4), run(4, 44, 3), run(7, 100, 1)]).unwrap();
-        assert_eq!(map.runs(), &[run(0, 40, 7), run(7, 100, 1)]);
-        assert_eq!(map.len(), 8);
-        assert_eq!(
-            map.physical(AbsoluteBN::new(0), 6).unwrap(),
-            AbsoluteBN::new(46)
-        );
-    }
-
-    #[test]
-    fn a_block_mapped_journal_folds_its_single_block_runs() {
-        let runs: Vec<ExtentRun> = (0..500)
-            .map(|logical| run(logical, 1000 + u64::from(logical), 1))
-            .collect();
-        let map = map(&runs).unwrap();
-        assert_eq!(map.runs(), &[run(0, 1000, 500)]);
-        assert_eq!(map.len(), 500);
-    }
-
-    #[test]
-    fn physically_adjacent_runs_are_not_a_duplicate() {
-        let map = map(&[run(0, 60, 4), run(4, 56, 4)]).unwrap();
-        assert_eq!(map.runs(), &[run(0, 60, 4), run(4, 56, 4)]);
-        assert_eq!(
-            map.physical(AbsoluteBN::new(0), 7).unwrap(),
-            AbsoluteBN::new(59)
-        );
-    }
-
-    #[test]
-    fn a_zero_length_run_is_refused() {
-        let error = map(&[run(0, 40, 0)]).unwrap_err();
-        assert_eq!(
-            operation(&error),
-            Some("journal:empty_run"),
-            "unexpected error: {error:?}"
-        );
-    }
-
-    #[test]
-    fn a_physical_end_that_overflows_is_refused() {
-        let error = map(&[run(0, u64::MAX, 2)]).unwrap_err();
-        assert_eq!(error.kind(), crate::Ext4ErrorKind::Overflow);
-    }
-
-    #[test]
-    fn a_hole_is_refused() {
-        let error = map(&[run(0, 40, 4), run(5, 100, 1)]).unwrap_err();
-        assert_eq!(
-            operation(&error),
-            Some("journal:hole"),
-            "unexpected error: {error:?}"
-        );
-    }
-
-    #[test]
-    fn a_device_block_named_twice_is_refused() {
-        let error = map(&[run(0, 40, 4), run(4, 43, 2)]).unwrap_err();
-        assert_eq!(
-            operation(&error),
-            Some("journal:duplicate_block"),
-            "unexpected error: {error:?}"
-        );
-    }
-
-    #[test]
-    fn a_run_past_the_run_bound_is_refused() {
-        let mut builder = JournalMapBuilder::new();
-        for index in 0..MAX_JOURNAL_EXTENTS {
-            let offset = index as u64 * 2;
-            builder
-                .push_run(run(index as u32, 100 + offset, 1))
-                .unwrap();
+        if let Some(run) = self.cache.get(logical) {
+            return Ok(run);
         }
-        let error = builder
-            .push_run(run(MAX_JOURNAL_EXTENTS as u32, 200_000, 1))
-            .unwrap_err();
-        assert_eq!(
-            operation(&error),
-            Some("journal:extents"),
-            "unexpected error: {error:?}"
-        );
+        let run = match &self.layout {
+            Layout::Implicit => {
+                return Err(Ext4Error::corrupted().with_operation("journal:logical_range"));
+            }
+            Layout::Inode(journal) => journal.run_at(device, logical, self.blocks as u64)?,
+            #[cfg(test)]
+            Layout::Runs(runs) => {
+                let after = runs.partition_point(|run| run.logical_start <= logical);
+                let run = after
+                    .checked_sub(1)
+                    .and_then(|index| runs.get(index))
+                    .ok_or_else(Ext4Error::corrupted)?;
+                if logical - run.logical_start >= run.len {
+                    return Err(Ext4Error::corrupted().with_operation("journal:logical_range"));
+                }
+                *run
+            }
+        };
+        self.cache.set(run);
+        Ok(run)
     }
 
-    #[test]
-    fn a_contiguous_map_addresses_from_its_first_run() {
-        let map = JournalMap::contiguous(AbsoluteBN::new(40), 4);
-        assert_eq!(map.len(), 4);
-        assert_eq!(map.first_block(), Some(AbsoluteBN::new(40)));
-        assert_eq!(map.runs(), &[run(0, 40, 4)]);
-        assert_eq!(
-            map.physical(AbsoluteBN::new(999), 3).unwrap(),
-            AbsoluteBN::new(43)
-        );
-        assert!(map.physical(AbsoluteBN::new(999), 4).is_err());
+    /// Whether this map sends each block of `run` to the device block `run`
+    /// names, as it must when `run` comes from a later walk of the same
+    /// journal, such as the one after replay.
+    pub(crate) fn agrees_with<D: FilesystemBlockIo>(
+        &self,
+        device: &mut D,
+        run: ExtentRun,
+    ) -> Ext4Result<bool> {
+        let end = u64::from(run.logical_start) + u64::from(run.len);
+        let mut logical = run.logical_start;
+        while u64::from(logical) < end {
+            if logical as usize >= self.blocks {
+                return Ok(false);
+            }
+            let mine = self.run_at(device, logical)?;
+            let offset = logical - run.logical_start;
+            let expected = run.physical_start.checked_add(offset)?;
+            if mine
+                .physical_start
+                .checked_add(logical - mine.logical_start)?
+                != expected
+            {
+                return Ok(false);
+            }
+            logical = mine.logical_start + mine.len;
+        }
+        Ok(true)
     }
 
-    #[test]
-    fn an_empty_map_addresses_from_the_journal_start() {
-        let map = JournalMap::empty();
-        assert!(map.is_empty());
-        assert_eq!(map.len(), 0);
-        assert_eq!(map.first_block(), None);
-        assert_eq!(
-            map.physical(AbsoluteBN::new(40), 3).unwrap(),
-            AbsoluteBN::new(43)
+    /// A map of the given runs, for tests that install a journal without a
+    /// mounted inode. The runs must follow each other with no hole.
+    #[cfg(test)]
+    pub(crate) fn from_runs(runs: &[ExtentRun]) -> Self {
+        let blocks = runs.iter().map(|run| run.len as usize).sum();
+        Self::with_layout(Layout::Runs(runs.to_vec()), blocks)
+    }
+
+    /// A contiguous mapping, for tests that install a journal without a
+    /// mounted inode.
+    #[cfg(test)]
+    pub(crate) fn contiguous(start: AbsoluteBN, blocks: u32) -> Self {
+        Self::from_runs(&[ExtentRun {
+            logical_start: 0,
+            physical_start: start,
+            len: blocks,
+        }])
+    }
+}
+
+impl Clone for JournalMap {
+    fn clone(&self) -> Self {
+        Self {
+            layout: self.layout.clone(),
+            blocks: self.blocks,
+            cache: self.cache.clone(),
+        }
+    }
+}
+
+impl JournalInode {
+    /// The run that starts at `logical` and ends before `blocks`, from the
+    /// inode's extent tree or indirect blocks on `device`.
+    fn run_at<D: FilesystemBlockIo>(
+        &self,
+        device: &mut D,
+        logical: u32,
+        blocks: u64,
+    ) -> Ext4Result<ExtentRun> {
+        let context = BlockMapContext {
+            superblock: &self.superblock,
+            system_zones: &self.zones,
+        };
+        let mut reader = DeviceBlocks::new(device, self.superblock.block_size() as usize)?;
+        let mut inode = self.inode;
+        let run =
+            if inode.uses_extents() {
+                MappedBlockWalk::starting_at(&self.superblock, &inode, u64::from(logical))?
+                    .next_run(context, &mut reader, self.number, &mut inode)?
+            } else {
+                resolve_legacy_run_with_reader(
+                    context,
+                    &mut reader,
+                    self.number,
+                    &inode,
+                    logical,
+                    blocks,
+                )?
+            };
+        let run = run
+            .filter(|run| run.logical_start == logical)
+            .ok_or_else(|| Ext4Error::corrupted().with_operation("journal:hole"))?;
+        let room = blocks - u64::from(logical);
+        Ok(ExtentRun {
+            len: run.len.min(u32::try_from(room).unwrap_or(u32::MAX)),
+            ..run
+        })
+    }
+}
+
+/// The last run a lookup found.
+///
+/// A lookup runs while its caller holds the device it reads exclusively, so
+/// two lookups never race; the cache is atomic only so that the map, and the
+/// device that owns it, stay shareable between threads.
+#[derive(Debug, Default)]
+struct RunCache {
+    /// The run's first logical block in the high half and its length in the
+    /// low half; a length of zero is no run.
+    span: AtomicU64,
+    physical: AtomicU64,
+}
+
+impl RunCache {
+    fn get(&self, logical: u32) -> Option<ExtentRun> {
+        let span = self.span.load(Ordering::Acquire);
+        let physical = self.physical.load(Ordering::Acquire);
+        if self.span.load(Ordering::Acquire) != span {
+            return None;
+        }
+        let run = ExtentRun {
+            logical_start: (span >> 32) as u32,
+            physical_start: AbsoluteBN::new(physical),
+            len: span as u32,
+        };
+        let offset = logical.checked_sub(run.logical_start)?;
+        (offset < run.len).then_some(run)
+    }
+
+    fn set(&self, run: ExtentRun) {
+        self.span.store(0, Ordering::Release);
+        self.physical
+            .store(run.physical_start.raw(), Ordering::Release);
+        self.span.store(
+            (u64::from(run.logical_start) << 32) | u64::from(run.len),
+            Ordering::Release,
         );
     }
 }
+
+impl Clone for RunCache {
+    fn clone(&self) -> Self {
+        Self {
+            span: AtomicU64::new(self.span.load(Ordering::Acquire)),
+            physical: AtomicU64::new(self.physical.load(Ordering::Acquire)),
+        }
+    }
+}
+
+/// Reads the journal inode's tree blocks straight from the device, one block
+/// at a time, for a lookup.
+struct DeviceBlocks<'d, D> {
+    device: &'d mut D,
+    buffer: alloc::vec::Vec<u8>,
+}
+
+impl<'d, D: FilesystemBlockIo> DeviceBlocks<'d, D> {
+    fn new(device: &'d mut D, block_size: usize) -> Ext4Result<Self> {
+        let mut buffer = alloc::vec::Vec::new();
+        buffer
+            .try_reserve_exact(block_size)
+            .map_err(|_| Ext4Error::no_memory().with_operation("journal:map"))?;
+        buffer.resize(block_size, 0);
+        Ok(Self { device, buffer })
+    }
+}
+
+impl<D: FilesystemBlockIo> MetadataBlockRead for DeviceBlocks<'_, D> {
+    fn total_blocks(&self) -> u64 {
+        // The superblock's count bounds every block the walk follows.
+        u64::MAX
+    }
+
+    fn with_block<T>(
+        &mut self,
+        block: AbsoluteBN,
+        inspect: impl FnOnce(&[u8]) -> Ext4Result<T>,
+    ) -> Ext4Result<T> {
+        self.device.read(&mut self.buffer, block, 1)?;
+        inspect(&self.buffer)
+    }
+}
+
+#[cfg(test)]
+mod tests;

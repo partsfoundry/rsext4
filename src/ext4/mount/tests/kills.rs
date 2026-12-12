@@ -736,3 +736,73 @@ fn a_journal_mapped_in_two_runs_mounts_and_commits() {
         .expect("commit through both runs");
     fs.umount(&mut journal).expect("unmount");
 }
+
+/// After replay the mount walks the journal inode again and refuses a journal
+/// that replay moved: commit and checkpoint would otherwise write through
+/// blocks the replayed image no longer gives the journal.
+#[test]
+fn a_journal_that_replay_moved_is_refused() {
+    let bytes = image();
+    let read = mount(bytes, read_only(), true);
+    let mut journal = read.journal;
+    let mut fs = read.result.expect("read-only mount");
+    let ino = InodeNumber::new(8).unwrap();
+    // The mount gave the journal its zones; these walks check placement only.
+    fs.system_zones = SystemZoneMap::default();
+    let found = fs
+        .protect_journal_blocks(&mut journal, ino, None)
+        .expect("walk the journal");
+    let first = found.first_block().expect("an inode journal");
+    let len = found.len() as u32;
+
+    fs.protect_journal_blocks(&mut journal, ino, Some(&found))
+        .expect("the same journal");
+
+    for (expected, case) in [
+        (
+            crate::jbd2::JournalMap::contiguous(first.checked_add(1u32).unwrap(), len),
+            "one block further on",
+        ),
+        (
+            crate::jbd2::JournalMap::contiguous(first, len - 1),
+            "one block shorter",
+        ),
+    ] {
+        let error = fs
+            .protect_journal_blocks(&mut journal, ino, Some(&expected))
+            .expect_err(case);
+        assert!(
+            matches!(
+                error.context(),
+                Some(crate::error::ErrorContext::Operation {
+                    op: "journal:mapping_changed_during_replay"
+                })
+            ),
+            "{case}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_journal_naming_a_device_block_twice_is_refused() {
+    let run = |logical_start, physical_start, len| crate::extents_tree::ExtentRun {
+        logical_start,
+        physical_start: AbsoluteBN::new(physical_start),
+        len,
+    };
+    let mut apart = [run(4, 60, 2), run(0, 40, 4)];
+    refuse_journal_blocks_named_twice(&mut apart).expect("runs apart");
+    let mut touching = [run(4, 44, 2), run(0, 40, 4)];
+    refuse_journal_blocks_named_twice(&mut touching).expect("runs that touch");
+    let mut overlapping = [run(4, 43, 2), run(0, 40, 4)];
+    let error = refuse_journal_blocks_named_twice(&mut overlapping).unwrap_err();
+    assert!(
+        matches!(
+            error.context(),
+            Some(ErrorContext::Operation {
+                op: "journal:duplicate_block"
+            })
+        ),
+        "{error:?}"
+    );
+}
