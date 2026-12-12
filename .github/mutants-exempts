@@ -96,6 +96,7 @@ src/jbd2/jbd2.rs:613 # the metadata and forced unit access flags share no bits, 
 src/jbd2/jbd2.rs:1130 # the set is only extended to filter transactions that are still to be scanned, and after the oldest selected transaction there are none, so extending it once more, after the oldest selected transaction, changes no write
 src/jbd2/jbd2.rs:1158 # the metadata and forced unit access flags share no bits, so `|` and `^` are the same value
 src/jbd2/jbd2.rs:1859 # the file type bits and the permission bits share no bits, so `|` and `^` are the same value
+src/jbd2/journal_map.rs: replace | with ^ in RunCache::set # the run's first logical block is shifted into the high 32 bits and its length, a u32, fills only the low 32, so the two halves share no bit and `|` and `^` give the same word
 src/disknode/inode.rs:75 # the header bytes that these indices reach are all zero
 src/disknode/inode.rs:76 # the header bytes that these indices reach are all zero
 src/disknode/inode.rs:114 # the two halves of the value do not share bits, so | and ^ agree
