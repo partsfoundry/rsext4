@@ -173,11 +173,13 @@ fn operation_peak_bytes(operation: Operation, extents: u64) -> usize {
 }
 
 /// A file fragmented into many extents once held every one of them in a list
-/// of segments, so the heap grew with the file. Here truncate and punch peak
-/// at 51 to 82 KiB and the shifts at 8 to 66 KiB for either size, and the
-/// extent query at 3 KiB. On main they peak at 426 KiB for truncate and
-/// punch, 246 KiB for the shifts and 491 KiB for the query with 4800
-/// extents, against 107, 115 and 123 KiB with 1200.
+/// of segments, so the heap grew with the file. Measured here, truncate and
+/// punch peak at 82 KiB with 1200 extents and 51 KiB with 4800, the shifts
+/// at 66 KiB and 8 KiB, and the extent query at 2 KiB and 3 KiB. The bound
+/// for 4800 extents, under 64 KiB and at most 32 KiB above 1200, sits over
+/// the largest of those, 51 KiB. Without the streaming they peak at 426 KiB
+/// for truncate and punch, 246 KiB for the shifts and 491 KiB for the query
+/// with 4800 extents, against 107, 115 and 123 KiB with 1200.
 #[test]
 fn the_heap_a_mapping_operation_holds_does_not_grow_with_the_extents_of_the_file() {
     let _guard = ONE_AT_A_TIME.lock().unwrap();
