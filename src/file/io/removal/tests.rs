@@ -9,6 +9,8 @@ use crate::{
     mkfs_with_options,
 };
 
+mod own_tree;
+
 const BLOCK: usize = 1024;
 const BLOCKS: usize = 30000;
 const FIRST: u32 = 100;
