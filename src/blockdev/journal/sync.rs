@@ -152,7 +152,7 @@ impl<B: BlockIo> Jbd2Dev<B> {
         let persistence_result = self
             .system
             .as_mut()
-            .map(|system| system.record_abort_with_mapping(&mut self.inner, &self.journal_blocks));
+            .map(|system| system.record_abort_with_mapping(&mut self.inner, &self.journal_map));
         if let Some(Err(error)) = persistence_result
             && let Some(state) = self.abort_state.as_mut()
         {
@@ -185,11 +185,8 @@ impl<B: BlockIo> Jbd2Dev<B> {
             return Ok(false);
         }
         let commit_time = Jbd2CommitTimestamp::try_from((self.clock)(self.inner._device())?)?;
-        let result = system.commit_transaction_with_mapping(
-            &mut self.inner,
-            &self.journal_blocks,
-            commit_time,
-        );
+        let result =
+            system.commit_transaction_with_mapping(&mut self.inner, &self.journal_map, commit_time);
         let committed = match result {
             Ok(committed) => committed,
             Err(error) => {
@@ -225,7 +222,7 @@ impl<B: BlockIo> Jbd2Dev<B> {
         };
         let result = system.checkpoint_transactions_with_mapping(
             &mut self.inner,
-            &self.journal_blocks,
+            &self.journal_map,
             max_transactions,
         );
         let checkpointed = match result {

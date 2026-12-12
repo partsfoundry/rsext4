@@ -45,8 +45,11 @@ fn csum_v3_writer_transaction_replays_after_checkpoint_loss() {
     let (inner, superblock, target) = committed_csum_v3_fixture();
     let target_start = target.as_usize().unwrap() * BLOCK_SIZE;
     let mut dev = Jbd2Dev::initial_jbd2dev(0, inner, true);
-    dev.set_journal_superblock_with_mapping(superblock, (128..192).map(AbsoluteBN::new).collect())
-        .expect("install writer-produced csum-v3 journal");
+    dev.set_journal_superblock_with_mapping(
+        superblock,
+        JournalMap::contiguous(AbsoluteBN::new(128), 64),
+    )
+    .expect("install writer-produced csum-v3 journal");
 
     let before = dev.inner._device().data.clone();
     let writes = dev.inner._device().write_calls;
@@ -91,7 +94,10 @@ fn csum_v3_writer_transaction_replays_after_checkpoint_loss() {
     let flushes = inner.flush_calls;
     let mut truncated = Jbd2Dev::initial_jbd2dev(0, inner, true);
     truncated
-        .set_journal_superblock_with_mapping(superblock, (128..192).map(AbsoluteBN::new).collect())
+        .set_journal_superblock_with_mapping(
+            superblock,
+            JournalMap::contiguous(AbsoluteBN::new(128), 64),
+        )
         .unwrap();
     let mut validated = false;
     assert!(
@@ -116,8 +122,11 @@ fn replay_descriptor_read_failure_preserves_io_cause() {
     let (mut inner, superblock, _) = committed_csum_v3_fixture();
     inner.fail_next_read_at_block(AbsoluteBN::new(129));
     let mut dev = Jbd2Dev::initial_jbd2dev(0, inner, true);
-    dev.set_journal_superblock_with_mapping(superblock, (128..192).map(AbsoluteBN::new).collect())
-        .expect("install writer-produced csum-v3 journal");
+    dev.set_journal_superblock_with_mapping(
+        superblock,
+        JournalMap::contiguous(AbsoluteBN::new(128), 64),
+    )
+    .expect("install writer-produced csum-v3 journal");
 
     let failure = dev
         .journal_replay_checked()
@@ -141,7 +150,10 @@ fn replay_payload_read_and_home_write_failures_keep_replay_phase() {
     inner.fail_next_read_at_block(AbsoluteBN::new(130));
     let mut read_failure_dev = Jbd2Dev::initial_jbd2dev(0, inner, true);
     read_failure_dev
-        .set_journal_superblock_with_mapping(superblock, (128..192).map(AbsoluteBN::new).collect())
+        .set_journal_superblock_with_mapping(
+            superblock,
+            JournalMap::contiguous(AbsoluteBN::new(128), 64),
+        )
         .expect("install replay fixture for payload read fault");
 
     let read_failure = read_failure_dev
@@ -155,7 +167,10 @@ fn replay_payload_read_and_home_write_failures_keep_replay_phase() {
     inner.fail_next_write_at_block(target);
     let mut write_failure_dev = Jbd2Dev::initial_jbd2dev(0, inner, true);
     write_failure_dev
-        .set_journal_superblock_with_mapping(superblock, (128..192).map(AbsoluteBN::new).collect())
+        .set_journal_superblock_with_mapping(
+            superblock,
+            JournalMap::contiguous(AbsoluteBN::new(128), 64),
+        )
         .expect("install replay fixture for home write fault");
 
     let write_failure = write_failure_dev
@@ -178,8 +193,11 @@ fn replay_persist_failure_is_typed_after_successful_home_write() {
     let (mut inner, superblock, target) = committed_csum_v3_fixture();
     inner.fail_flush = true;
     let mut dev = Jbd2Dev::initial_jbd2dev(0, inner, true);
-    dev.set_journal_superblock_with_mapping(superblock, (128..192).map(AbsoluteBN::new).collect())
-        .expect("install replay fixture with persist fault");
+    dev.set_journal_superblock_with_mapping(
+        superblock,
+        JournalMap::contiguous(AbsoluteBN::new(128), 64),
+    )
+    .expect("install replay fixture with persist fault");
 
     let failure = dev
         .journal_replay_checked()
@@ -202,8 +220,11 @@ fn replay_superblock_write_failure_is_a_persist_error() {
     let (mut inner, superblock, target) = committed_csum_v3_fixture();
     inner.fail_next_write_at_block(AbsoluteBN::new(128));
     let mut dev = Jbd2Dev::initial_jbd2dev(0, inner, true);
-    dev.set_journal_superblock_with_mapping(superblock, (128..192).map(AbsoluteBN::new).collect())
-        .expect("install replay fixture with superblock write fault");
+    dev.set_journal_superblock_with_mapping(
+        superblock,
+        JournalMap::contiguous(AbsoluteBN::new(128), 64),
+    )
+    .expect("install replay fixture with superblock write fault");
 
     let failure = dev
         .journal_replay_checked()
@@ -229,8 +250,11 @@ fn replay_failure_keeps_primary_checksum_over_progress_flush_error() {
     inner.data[130 * BLOCK_SIZE - 1] ^= 1;
     inner.fail_flush = true;
     let mut dev = Jbd2Dev::initial_jbd2dev(0, inner, true);
-    dev.set_journal_superblock_with_mapping(superblock, (128..192).map(AbsoluteBN::new).collect())
-        .expect("install corrupt replay fixture with persist fault");
+    dev.set_journal_superblock_with_mapping(
+        superblock,
+        JournalMap::contiguous(AbsoluteBN::new(128), 64),
+    )
+    .expect("install corrupt replay fixture with persist fault");
 
     let failure = dev
         .journal_replay_checked()
@@ -289,7 +313,10 @@ fn csum_v3_replay_accepts_partial_commit_block_checksum() {
 
     let mut replay_dev = Jbd2Dev::initial_jbd2dev(0, inner, true);
     replay_dev
-        .set_journal_superblock_with_mapping(superblock, (128..192).map(AbsoluteBN::new).collect())
+        .set_journal_superblock_with_mapping(
+            superblock,
+            JournalMap::contiguous(AbsoluteBN::new(128), 64),
+        )
         .expect("install csum-v3 journal");
 
     assert_eq!(replay_dev.journal_replay_checked(), ReplayStatus::Complete);
@@ -361,7 +388,7 @@ fn csum_v3_replay_validates_all_payloads_before_any_home_write() {
     replay_dev
         .set_journal_superblock_with_mapping(
             replay_superblock,
-            (128..192).map(AbsoluteBN::new).collect(),
+            JournalMap::contiguous(AbsoluteBN::new(128), 64),
         )
         .expect("install csum-v3 journal");
     assert!(replay_dev.journal_replay_checked().failure().is_some());

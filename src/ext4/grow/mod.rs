@@ -131,7 +131,7 @@ impl Ext4FileSystem {
         // all descriptor reads and journal mapping walks unnecessarily.
         self.reset_runtime_from_superblock(device, true)?;
         let journal = InodeNumber::new(self.superblock.s_journal_inum)?;
-        self.protect_journal_blocks(device, journal)?;
+        self.protect_journal_blocks(device, journal, None)?;
         Ok(())
     }
 }

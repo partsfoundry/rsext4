@@ -10,6 +10,7 @@ use crate::{
     error::{Ext4Error, Ext4Result},
     io::{BlockIo, WriteFlags},
     jbd2::{
+        JournalMap,
         jbd2::{Jbd2CommitTimestamp, ReplayFailure, ReplayStatus},
         jbdstruct::{
             JBD2_BLOCKTYPE_SUPERBLOCK_V1, JBD2_BLOCKTYPE_SUPERBLOCK_V2,
@@ -147,7 +148,7 @@ pub struct Jbd2Dev<B: BlockIo> {
     journal_use: bool,
     _state: Jbd2RunState,
     system: Option<JBD2DEVSYSTEM>,
-    journal_blocks: Vec<AbsoluteBN>,
+    journal_map: JournalMap,
     /// Bounded recovery locations and one reusable payload buffer. Mutation
     /// admission rejects writes until validation removes this exclusive view.
     replay_preview: Option<preview::ReplayPreview>,
@@ -262,7 +263,7 @@ impl<B: BlockIo> Jbd2Dev<B> {
             journal_use: use_journal,
             _state: Jbd2RunState::Commit,
             system: None,
-            journal_blocks: Vec::new(),
+            journal_map: JournalMap::empty(),
             replay_preview: None,
             active_handle: None,
             active_direct_handle: None,
@@ -439,7 +440,7 @@ impl<B: BlockIo> Jbd2Dev<B> {
             return ReplayStatus::Incomplete(failure);
         };
 
-        let status = jbd_sys.replay_with_mapping(&mut self.inner, &self.journal_blocks);
+        let status = jbd_sys.replay_with_mapping(&mut self.inner, &self.journal_map);
         if let ReplayStatus::Incomplete(failure) = status {
             self.abort_journal(failure.cause());
             if let Some(state) = self.abort_state.as_mut() {
@@ -495,7 +496,7 @@ impl<B: BlockIo> Jbd2Dev<B> {
             .ok_or_else(|| Ext4Error::corrupted().with_operation("jbd2:mapping_capacity"))?;
         let mapped_blocks = usize::try_from(available).map_err(|_| Ext4Error::overflow())?;
         self.validate_journal_superblock(&super_block, mapped_blocks)?;
-        self.journal_blocks.clear();
+        self.journal_map = JournalMap::empty();
         self.system = Some(Self::make_system(super_block, journal_start_block));
         Ok(())
     }
@@ -503,19 +504,30 @@ impl<B: BlockIo> Jbd2Dev<B> {
     pub(crate) fn set_journal_superblock_with_mapping(
         &mut self,
         super_block: JournalSuperBlock,
-        journal_blocks: Vec<AbsoluteBN>,
+        journal_map: JournalMap,
     ) -> Ext4Result<()> {
         self.ensure_not_aborted("jbd2:reinstall_after_abort")?;
         self.ensure_journal_state_reinstallable()?;
-        let Some(&journal_start_block) = journal_blocks.first() else {
-            self.journal_blocks.clear();
+        let Some(journal_start_block) = journal_map.first_block() else {
+            self.journal_map = JournalMap::empty();
             self.system = None;
             return Err(Ext4Error::corrupted());
         };
-        self.validate_journal_superblock(&super_block, journal_blocks.len())?;
-        self.journal_blocks = journal_blocks;
+        self.validate_journal_superblock(&super_block, journal_map.len())?;
+        self.journal_map = journal_map;
         self.system = Some(Self::make_system(super_block, journal_start_block));
         Ok(())
+    }
+
+    /// Whether `journal_map` puts `run` where it says, reading the journal
+    /// inode's blocks from the device under any replay preview, as replay
+    /// and commit read them.
+    pub(crate) fn journal_map_agrees_with(
+        &mut self,
+        journal_map: &JournalMap,
+        run: crate::extents_tree::ExtentRun,
+    ) -> Ext4Result<bool> {
+        journal_map.agrees_with(&mut self.inner, run)
     }
 
     /// Returns whether this journal records an error from a previous mount.
@@ -535,7 +547,7 @@ impl<B: BlockIo> Jbd2Dev<B> {
         if system.jbd2_super_block.s_errno == 0 {
             return Ok(());
         }
-        system.clear_recorded_error_with_mapping(&mut self.inner, &self.journal_blocks)
+        system.clear_recorded_error_with_mapping(&mut self.inner, &self.journal_map)
     }
 }
 

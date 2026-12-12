@@ -1,6 +1,7 @@
 //! Tests that pin the file size limit of a legacy inode, the refusal of a
 //! zero block size, which inode flags a legacy allocation and its rollback
-//! keep, and which legacy roots a truncate plan descends into.
+//! keep, which legacy roots a truncate plan descends into, when a run lookup
+//! finds no run, and where a run it finds ends.
 
 use super::*;
 use crate::{
@@ -214,4 +215,75 @@ fn a_removal_that_ends_where_a_root_starts_leaves_the_root() {
     .ok()
     .unwrap();
     assert!(plan.has_removals());
+}
+
+#[test]
+fn a_run_lookup_at_or_past_its_end_or_in_a_fast_symlink_finds_no_run() {
+    let (mut device, mut filesystem) = setup_filesystem();
+    let inode_number = InodeNumber::new(12).unwrap();
+    let physical = filesystem.alloc_block(&mut device).unwrap();
+    let mut inode = file_inode();
+    set_inode_size(&mut inode, 1);
+    inode.i_block[0] = physical.to_u32().unwrap();
+    let mut run = |inode: &Ext4Inode, logical_block, logical_end| {
+        crate::indirect::resolve_legacy_run_with_reader(
+            BlockMapContext::from_filesystem(&filesystem),
+            &mut device,
+            inode_number,
+            inode,
+            logical_block,
+            logical_end,
+        )
+        .ok()
+        .unwrap()
+    };
+
+    assert_eq!(run(&inode, 0, 1).map(|run| run.len), Some(1));
+    // Block 0 is mapped, but a lookup that starts at its end has no room.
+    assert!(run(&inode, 0, 0).is_none());
+    // A fast symlink keeps its target in `i_block`, so the same first word
+    // is text and not a pointer.
+    let symlink = Ext4Inode {
+        i_mode: Ext4Inode::S_IFLNK,
+        i_size_lo: 4,
+        i_block: inode.i_block,
+        ..Ext4Inode::default()
+    };
+    assert!(run(&symlink, 0, 1).is_none());
+}
+
+#[test]
+fn a_run_lookup_from_a_later_block_stops_at_its_end() {
+    let (mut device, mut filesystem) = setup_filesystem();
+    let inode_number = InodeNumber::new(12).unwrap();
+    let first = filesystem.alloc_block(&mut device).unwrap();
+    let mut inode = file_inode();
+    set_inode_size(&mut inode, 4);
+    for (index, slot) in inode.i_block[..4].iter_mut().enumerate() {
+        let block = if index == 0 {
+            first
+        } else {
+            filesystem.alloc_block(&mut device).unwrap()
+        };
+        assert_eq!(
+            block.raw(),
+            first.raw() + index as u64,
+            "four adjacent blocks"
+        );
+        *slot = block.to_u32().unwrap();
+    }
+    let run = crate::indirect::resolve_legacy_run_with_reader(
+        BlockMapContext::from_filesystem(&filesystem),
+        &mut device,
+        inode_number,
+        &inode,
+        1,
+        3,
+    )
+    .ok()
+    .unwrap()
+    .unwrap();
+    // Blocks 1 to 3 continue the run on the device, but the lookup ends at 3.
+    assert_eq!((run.logical_start, run.len), (1, 2));
+    assert_eq!(run.physical_start.raw(), first.raw() + 1);
 }
