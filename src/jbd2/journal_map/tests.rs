@@ -186,11 +186,25 @@ fn a_map_agrees_only_with_runs_it_puts_where_they_say() {
 fn a_clone_looks_up_the_same_blocks() {
     let (mut device, map) = block_mapped(20);
     map.run_at(&mut device, 12).unwrap();
+    let reads = device.reads;
     let copy = map.clone();
     assert_eq!(copy.inode_number(), map.inode_number());
     assert_eq!(
         copy.physical(&mut device, AbsoluteBN::new(0), 19).unwrap(),
         AbsoluteBN::new(120)
+    );
+    assert_eq!(
+        device.reads, reads,
+        "the copy keeps the run its source found"
+    );
+}
+
+#[test]
+fn a_lookup_in_a_later_run_counts_from_that_run() {
+    let map = JournalMap::from_runs(&[run(0, 100, 2), run(2, 200, 3)]);
+    assert_eq!(
+        map.run_at(&mut Device::default(), 4).unwrap(),
+        run(2, 200, 3)
     );
 }
 

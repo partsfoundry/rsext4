@@ -1,7 +1,7 @@
 //! Tests that pin the file size limit of a legacy inode, the refusal of a
 //! zero block size, which inode flags a legacy allocation and its rollback
-//! keep, which legacy roots a truncate plan descends into, and when a run
-//! lookup finds no run.
+//! keep, which legacy roots a truncate plan descends into, when a run lookup
+//! finds no run, and where a run it finds ends.
 
 use super::*;
 use crate::{
@@ -250,4 +250,40 @@ fn a_run_lookup_at_or_past_its_end_or_in_a_fast_symlink_finds_no_run() {
         ..Ext4Inode::default()
     };
     assert!(run(&symlink, 0, 1).is_none());
+}
+
+#[test]
+fn a_run_lookup_from_a_later_block_stops_at_its_end() {
+    let (mut device, mut filesystem) = setup_filesystem();
+    let inode_number = InodeNumber::new(12).unwrap();
+    let first = filesystem.alloc_block(&mut device).unwrap();
+    let mut inode = file_inode();
+    set_inode_size(&mut inode, 4);
+    for index in 0..4 {
+        let block = if index == 0 {
+            first
+        } else {
+            filesystem.alloc_block(&mut device).unwrap()
+        };
+        assert_eq!(
+            block.raw(),
+            first.raw() + index as u64,
+            "four adjacent blocks"
+        );
+        inode.i_block[index] = block.to_u32().unwrap();
+    }
+    let run = crate::indirect::resolve_legacy_run_with_reader(
+        BlockMapContext::from_filesystem(&filesystem),
+        &mut device,
+        inode_number,
+        &inode,
+        1,
+        3,
+    )
+    .ok()
+    .unwrap()
+    .unwrap();
+    // Blocks 1 to 3 continue the run on the device, but the lookup ends at 3.
+    assert_eq!((run.logical_start, run.len), (1, 2));
+    assert_eq!(run.physical_start.raw(), first.raw() + 1);
 }

@@ -221,6 +221,24 @@ fn the_last_logical_block_follows_the_superblock_and_the_mapping() {
 }
 
 #[test]
+fn a_replay_that_starts_past_the_mapping_is_refused_before_it_reads() {
+    let mut system = system(0);
+    system.jbd2_super_block.s_maxlen = 16;
+    system.jbd2_super_block.s_first = 1;
+    system.jbd2_super_block.s_start = 10;
+    let mapping = JournalMap::contiguous(AbsoluteBN::new(JOURNAL_START), 10);
+    let failure = system
+        .replay_with_mapping(&mut capture(), &mapping)
+        .failure()
+        .expect("the replay is refused");
+    assert_eq!(failure.phase(), JournalReplayPhase::Initialize);
+    assert_eq!(
+        operation::<()>(Err(failure.cause())),
+        "jbd2:replay_start_mapping"
+    );
+}
+
+#[test]
 fn a_journal_payload_needs_a_whole_block_of_at_least_four_bytes() {
     let update = |len: usize| Jbd2Update(AbsoluteBN::new(1), vec![0x11; len].into_boxed_slice());
     assert!(journal_payload(&update(4), 4).is_ok());
