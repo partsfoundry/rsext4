@@ -229,6 +229,37 @@ fn an_extent_journal_is_looked_up_through_its_extents() {
     assert_eq!(device.reads, 0, "a depth-zero tree is in the inode");
 }
 
+/// A run found through the extents stops at the map's length even where the
+/// inode maps blocks beyond it, counted from the block asked for.
+#[test]
+fn an_extent_run_ends_at_the_map_length() {
+    let mut inode = Ext4Inode {
+        i_mode: Ext4Inode::S_IFREG | 0o600,
+        i_flags: Ext4Inode::EXT4_EXTENTS_FL,
+        ..Default::default()
+    };
+    inode.set_size(10 * BLOCK_SIZE as u64);
+    // An extent header (magic, one entry, room for four, depth zero), then
+    // logical 0..10 at 200.
+    inode.i_block[0] = 0xF30A | (1 << 16);
+    inode.i_block[1] = 4;
+    inode.i_block[4] = 10;
+    inode.i_block[5] = 200;
+    // A fresh map for each lookup, so none is answered from the cached run.
+    let map = || {
+        JournalMap::from_inode(
+            &superblock(),
+            InodeNumber::new(JOURNAL_INODE).unwrap(),
+            &inode,
+            6,
+            AbsoluteBN::new(200),
+        )
+    };
+    let mut device = Device::default();
+    assert_eq!(map().run_at(&mut device, 2).unwrap(), run(2, 202, 4));
+    assert_eq!(map().run_at(&mut device, 5).unwrap(), run(5, 205, 1));
+}
+
 #[test]
 fn a_contiguous_map_addresses_from_its_first_run() {
     let map = JournalMap::contiguous(AbsoluteBN::new(40), 4);
