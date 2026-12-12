@@ -2,8 +2,8 @@
 
 use super::{
     legacy_removal::{
-        build_legacy_mapping_transaction, commit_legacy_mapping_removal,
-        legacy_mapping_restart_limit, remove_legacy_mapping_with_restarts,
+        PreparedLegacyRemoval, commit_legacy_mapping_removal, prepare_legacy_removal,
+        remove_legacy_mapping_with_restarts,
     },
     removal::{
         commit_extent_mapping_removal, extent_removal_restart_limit,
@@ -330,18 +330,11 @@ fn truncate_inode_mapping<B: BlockIo>(
         );
     }
 
-    let truncate_plan =
-        crate::indirect::plan_legacy_inode_truncate(fs, device, inode_num, &inode, new_blocks)?;
-    let transaction = build_legacy_mapping_transaction(fs, truncate_plan)?;
-    let restart_limit = legacy_mapping_restart_limit(
-        device,
-        fs,
-        inode_num,
-        &inode,
-        new_blocks,
-        MAPPING_END,
-        &transaction,
-    )?;
+    let prepared = prepare_legacy_removal(device, fs, inode_num, &inode, new_blocks..MAPPING_END)?;
+    let stepped = match &prepared {
+        PreparedLegacyRemoval::Stepped(limits) => Some(*limits),
+        PreparedLegacyRemoval::Whole(_) => None,
+    };
     // Linux zeros the retained partial EOF block before detaching later
     // mappings. A corrupt hidden branch therefore still fails during the plan
     // preflight before any data or metadata is changed.
@@ -352,18 +345,17 @@ fn truncate_inode_mapping<B: BlockIo>(
         &mut inode,
         truncate_size,
         purpose,
-        restart_limit.is_some(),
+        stepped.is_some(),
     )?;
     zero_mapped_inode_tail(device, fs, inode_num, &mut inode, truncate_size)?;
-    if let Some(credit_limit) = restart_limit {
+    if let Some(limits) = stepped {
         remove_legacy_mapping_with_restarts(
             device,
             fs,
             inode_num,
             &mut inode,
-            new_blocks,
-            MAPPING_END,
-            credit_limit,
+            new_blocks..MAPPING_END,
+            limits,
         )?;
         if !published {
             inode.i_size_lo = truncate_size as u32;
@@ -377,6 +369,9 @@ fn truncate_inode_mapping<B: BlockIo>(
             );
         }
     } else {
+        let PreparedLegacyRemoval::Whole(transaction) = prepared else {
+            return Err(Ext4Error::corrupted().with_operation("indirect:removal_mode"));
+        };
         commit_legacy_mapping_removal(
             device,
             fs,
@@ -484,19 +479,15 @@ fn remove_legacy_blocks_past_end<B: BlockIo>(
     if !crate::indirect::legacy_inode_maps_past(fs, device, inode_num, inode, start)? {
         return Ok(());
     }
-    let plan = crate::indirect::plan_legacy_inode_truncate(fs, device, inode_num, inode, start)?;
-    let removal = build_legacy_mapping_transaction(fs, plan)?;
-    let restart_limit =
-        legacy_mapping_restart_limit(device, fs, inode_num, inode, start, MAPPING_END, &removal)?;
-    if let Some(limit) = restart_limit {
+    let prepared = prepare_legacy_removal(device, fs, inode_num, inode, start..MAPPING_END)?;
+    if let PreparedLegacyRemoval::Stepped(limits) = prepared {
         remove_legacy_mapping_with_restarts(
             device,
             fs,
             inode_num,
             inode,
-            start,
-            MAPPING_END,
-            limit,
+            start..MAPPING_END,
+            limits,
         )?;
         return finalize_restarted_inode_update(
             device,
@@ -506,6 +497,9 @@ fn remove_legacy_blocks_past_end<B: BlockIo>(
             Ext4InodeMetadataUpdate::truncate_access(),
         );
     }
+    let PreparedLegacyRemoval::Whole(removal) = prepared else {
+        return Err(Ext4Error::corrupted().with_operation("indirect:removal_mode"));
+    };
     commit_legacy_mapping_removal(
         device,
         fs,

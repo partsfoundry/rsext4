@@ -211,6 +211,27 @@ fn run(start: u64, len: u32) -> BlockRun {
 }
 
 #[test]
+fn runs_sharing_a_block_are_refused() {
+    let refused = |runs: &[BlockRun]| {
+        refuse_overlapping_runs(runs).map_err(|error| (error.kind(), error.context()))
+    };
+    let overlap = Err((
+        Ext4ErrorKind::Corrupted,
+        Some(ErrorContext::Operation {
+            op: "inode:owned_block_overlap",
+        }),
+    ));
+    assert_eq!(refused(&[run(10, 2), run(12, 2)]), Ok(()));
+    assert_eq!(refused(&[run(0, 1), run(1, 1)]), Ok(()));
+    assert_eq!(refused(&[]), Ok(()));
+    assert_eq!(refused(&[run(10, 2), run(10, 2)]), overlap);
+    assert_eq!(refused(&[run(10, 3), run(12, 2)]), overlap);
+    // A run inside an earlier long run is refused though the run just before
+    // it ends first.
+    assert_eq!(refused(&[run(10, 8), run(11, 2), run(17, 1)]), overlap);
+}
+
+#[test]
 fn runs_overlap_when_they_share_a_block() {
     assert!(!runs_overlap(&[run(10, 5)], &[run(15, 1)]));
     assert!(!runs_overlap(&[run(15, 1)], &[run(10, 5)]));
@@ -942,30 +963,25 @@ mod mounted {
         assert_eq!(owned.group_count(&fs).unwrap(), 1);
     }
 
-    /// Extents of a corrupt image may share blocks. Each shared block is
-    /// freed once: the second free finds its bit clear and changes nothing,
-    /// so the free counts rise by the blocks the runs cover together.
+    /// Runs that share blocks and reach the release free them twice, and the
+    /// second free is refused.
     #[test]
-    fn partly_overlapping_runs_free_each_block_once() {
+    fn overlapping_runs_are_refused_at_the_second_free() {
         let (mut dev, mut fs) = mounted();
         let blocks = fs.alloc_blocks(&mut dev, 4).unwrap();
         let start = blocks[0].raw();
-        assert_eq!(
-            blocks.iter().map(|block| block.raw()).collect::<Vec<_>>(),
-            [start, start + 1, start + 2, start + 3]
-        );
-        let (group, _) = fs.block_allocator.global_to_group(blocks[0]).unwrap();
-        let group_free =
-            |fs: &Ext4FileSystem| fs.get_group_desc(group).unwrap().free_blocks_count();
-        let (filesystem_before, group_before) =
-            (fs.superblock.free_blocks_count(), group_free(&fs));
         let owned = InodeOwnedBlocks {
             data: vec![run(start, 3), run(start + 1, 3)],
             metadata: Vec::new(),
         };
-        release_inode_owned_blocks(&mut fs, &mut dev, owned).unwrap();
-        assert_eq!(fs.superblock.free_blocks_count(), filesystem_before + 4);
-        assert_eq!(group_free(&fs), group_before + 4);
+        let error = release_inode_owned_blocks(&mut fs, &mut dev, owned).unwrap_err();
+        assert_eq!(error.kind(), Ext4ErrorKind::Corrupted);
+        assert_eq!(
+            error.context(),
+            Some(ErrorContext::Operation {
+                op: "free_block:already_free"
+            })
+        );
     }
 
     #[test]
