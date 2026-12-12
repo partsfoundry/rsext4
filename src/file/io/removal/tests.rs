@@ -630,3 +630,69 @@ fn a_step_plans_no_more_segments_than_its_count_limit() {
     assert_eq!(segments.len(), STEP_SEGMENT_LIMIT);
     assert_eq!(next, 1000 + 2 * (STEP_SEGMENT_LIMIT as u64 - 1) + 1);
 }
+
+/// A step that splits a node can add a node in a group the kept count never
+/// saw, so the step after it counts the tree again rather than charging the
+/// count taken before the split.
+#[test]
+fn the_step_after_a_split_counts_the_tree_again() {
+    let mut f = full_fixture();
+    for block in f.spare {
+        f.fs.free_block(&mut f.journal, block).unwrap();
+    }
+    f.fs.sync_filesystem(&mut f.journal).unwrap();
+    let mut budget = StepBudget {
+        credit_limit: 1000,
+        node_groups: NodeGroups::default(),
+    };
+    let chunk = |f: &mut Fixture, start, budget: &mut StepBudget| {
+        prepare_extent_mapping_removal_chunk(
+            &mut f.journal,
+            &mut f.fs,
+            f.number,
+            &f.inode,
+            start,
+            700,
+            budget,
+        )
+        .unwrap()
+        .unwrap()
+    };
+    // The inline root is full, so the first step splits it into two leaves.
+    let first = chunk(&mut f, 200, &mut budget);
+    assert!(first.plan.splits);
+    assert_eq!(first.next_logical, BOUNDARY);
+    commit_extent_mapping_removal(
+        &mut f.journal,
+        &mut f.fs,
+        f.number,
+        &mut f.inode,
+        Ext4InodeMetadataUpdate::default(),
+        None,
+        MetadataTransactionStep {
+            start: MetadataTransactionStart::Join,
+            payload: first.plan,
+        },
+    )
+    .unwrap();
+    let second = chunk(&mut f, BOUNDARY, &mut budget);
+    let fresh = chunk(
+        &mut f,
+        BOUNDARY,
+        &mut StepBudget {
+            credit_limit: 1000,
+            node_groups: NodeGroups::default(),
+        },
+    );
+    assert_eq!(second.plan.credits, fresh.plan.credits);
+    // The count taken before the split saw no external node, and charging it
+    // would leave out the groups of the leaves the split made.
+    let (group, _) =
+        f.fs.block_allocator
+            .global_to_group(AbsoluteBN::new(f.long_start + 385))
+            .unwrap();
+    assert_ne!(
+        second.plan.credits,
+        extent_removal_chunk_credits(&f.fs, 1, 1, &[group], 0).unwrap()
+    );
+}

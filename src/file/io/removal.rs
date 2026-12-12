@@ -146,10 +146,12 @@ const STEP_SEGMENT_LIMIT: usize = 64;
 
 /// The node count a removal keeps across its steps.
 ///
-/// A removal only shrinks the tree, so the block groups that hold its external
-/// nodes at one step hold every group a later step can touch. The count is
-/// therefore taken once, at the first step that needs it, and reused: a reap of
-/// many extents walks the tree once, not once per step.
+/// A step that splits no node only shrinks the tree, so the block groups that
+/// hold its external nodes before such a step hold every group the step after
+/// it can touch. The count is therefore taken at the first step that needs it
+/// and reused until a step splits a node: a split can add a node, and a level,
+/// in a group the count never saw, so the step after it counts again. A reap of
+/// many extents walks the tree a fixed number of times, not once per step.
 #[derive(Default)]
 struct NodeGroups {
     counted: Option<usize>,
@@ -223,8 +225,8 @@ pub(super) fn extent_removal_restart_limit<B: BlockIo>(
     // its credits allow, so only the one segment it always holds has to be
     // shown to fit: extent depth can only stay equal or decrease as removal
     // collapses the tree. A step that splits a node can add a level, but only
-    // the first step of a range inside one extent splits, and the credits it
-    // takes cover any later step of the tree it leaves.
+    // the first step of a range inside one extent splits, and every later step
+    // removes the head of what is left of that extent, which releases no node.
     let _ = prepare_extent_mapping_removal_chunk(
         device,
         fs,
@@ -317,6 +319,11 @@ fn prepare_extent_mapping_removal_chunk<B: BlockIo>(
     }
     if segments.is_empty() {
         return Ok(None);
+    }
+    if splits {
+        // The split may add nodes in groups the count never saw, so the next
+        // step counts the tree this one leaves.
+        budget.node_groups = NodeGroups::default();
     }
     Ok(Some(ExtentRemovalChunk {
         plan: ExtentRemovalPlan {
@@ -495,7 +502,8 @@ fn extent_removal_chunk_credits(
     // The released nodes lie in the groups that hold the tree's nodes, and a
     // step releases at most one per segment and tree level, so that count
     // bounds the groups they add. The count of the groups the tree really
-    // occupies is kept across steps and never grows, so it is paid for once.
+    // occupies is kept across the steps that split nothing, which only shrink
+    // the tree, so it is paid for once and again only after a split.
     // The inode-table block and superblock consume the final two credits.
     let released_groups = released_nodes
         .checked_mul(segments)
