@@ -257,50 +257,97 @@ fn inode_owned_blocks<B: BlockIo>(
     Ok(Some(InodeOwnedBlocks { data, metadata }))
 }
 
-/// Whether `run` shares a block with a run of `sorted`, which are in order and
-/// do not overlap each other.
-fn overlaps_a_sorted_node(run: BlockRun, sorted: &[BlockRun]) -> bool {
-    let index = sorted.partition_point(|node| node.end() <= run.start);
-    sorted.get(index).is_some_and(|node| node.start < run.end())
+/// Whether `run` holds a block of `sorted`, which is in order.
+fn overlaps_a_sorted_node(run: BlockRun, sorted: &[AbsoluteBN]) -> bool {
+    let index = sorted.partition_point(|node| node.raw() < run.start);
+    sorted.get(index).is_some_and(|node| node.raw() < run.end())
 }
 
 /// Refuses a stepped reap whose extent maps a block that is also one of its
 /// extent-tree nodes.
 ///
 /// The planned path runs this check over the runs it gathers. A file too large
-/// to plan loses its mappings in steps instead, so this walk holds one run per
-/// tree node and checks every extent against them before any step frees a
-/// block: it never holds a run per extent. A full leaf holds hundreds of
-/// extents, so the nodes are few beside the extents that sent the file here.
+/// to plan loses its mappings in steps instead, and its tree may hold any
+/// number of nodes, so the check holds no more than [`REAP_RUN_LIMIT`] of them
+/// at once: one walk gathers the next nodes in tree order, and a second checks
+/// every extent against them, before any step frees a block. The memory it
+/// holds stays fixed however large the file is; a tree of more nodes than the
+/// limit costs two more walks for each further [`REAP_RUN_LIMIT`] nodes.
 pub(crate) fn refuse_extent_own_tree_overlap<B: BlockIo>(
     fs: &Ext4FileSystem,
     block_dev: &mut Jbd2Dev<B>,
     inode_num: InodeNumber,
     inode: &Ext4Inode,
-    node_blocks: &[AbsoluteBN],
 ) -> Ext4Result<()> {
-    if node_blocks.is_empty() {
-        return Ok(());
+    refuse_extent_own_tree_overlap_in_chunks(fs, block_dev, inode_num, inode, REAP_RUN_LIMIT)
+}
+
+/// [`refuse_extent_own_tree_overlap`], holding at most `chunk` nodes at once.
+pub(crate) fn refuse_extent_own_tree_overlap_in_chunks<B: BlockIo>(
+    fs: &Ext4FileSystem,
+    block_dev: &mut Jbd2Dev<B>,
+    inode_num: InodeNumber,
+    inode: &Ext4Inode,
+    chunk: usize,
+) -> Ext4Result<()> {
+    let mut passed = 0;
+    loop {
+        let (nodes, more) = tree_nodes_after(fs, block_dev, inode_num, inode, passed, chunk)?;
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        let mut inode_copy = *inode;
+        let walk = ExtentTree::with_filesystem(&mut inode_copy, fs, inode_num).walk(
+            block_dev,
+            |item| {
+                if let ExtentTreeItem::Extent(extent) = item
+                    && let Some(run) =
+                        BlockRun::new(AbsoluteBN::new(extent.start_block()), extent.len())?
+                    && overlaps_a_sorted_node(run, &nodes)
+                {
+                    return Ok(ControlFlow::Break(()));
+                }
+                Ok(ControlFlow::Continue(()))
+            },
+        )?;
+        if walk.is_break() {
+            return Err(Ext4Error::corrupted().with_operation("inode:owned_block_kind_overlap"));
+        }
+        if !more {
+            return Ok(());
+        }
+        passed += chunk;
     }
-    let mut nodes = single_block_runs(node_blocks.to_vec())?;
-    nodes.sort_unstable();
-    nodes.dedup();
+}
+
+/// The external tree nodes that follow the first `passed` in walk order, at
+/// most `chunk` of them, sorted, and whether the walk stopped before its end.
+pub(crate) fn tree_nodes_after<B: BlockIo>(
+    fs: &Ext4FileSystem,
+    block_dev: &mut Jbd2Dev<B>,
+    inode_num: InodeNumber,
+    inode: &Ext4Inode,
+    passed: usize,
+    chunk: usize,
+) -> Ext4Result<(Vec<AbsoluteBN>, bool)> {
+    let mut seen = 0;
+    let mut nodes = Vec::new();
     let mut inode_copy = *inode;
     let walk =
         ExtentTree::with_filesystem(&mut inode_copy, fs, inode_num).walk(block_dev, |item| {
-            if let ExtentTreeItem::Extent(extent) = item
-                && let Some(run) =
-                    BlockRun::new(AbsoluteBN::new(extent.start_block()), extent.len())?
-                && overlaps_a_sorted_node(run, &nodes)
-            {
-                return Ok(ControlFlow::Break(()));
+            if let ExtentTreeItem::Node(block) = item {
+                if seen >= passed {
+                    nodes.push(block);
+                }
+                seen += 1;
+                if nodes.len() == chunk {
+                    return Ok(ControlFlow::Break(()));
+                }
             }
             Ok(ControlFlow::Continue(()))
         })?;
-    if walk.is_break() {
-        return Err(Ext4Error::corrupted().with_operation("inode:owned_block_kind_overlap"));
-    }
-    Ok(())
+    nodes.sort_unstable();
+    Ok((nodes, walk.is_break()))
 }
 
 fn release_inode_owned_blocks<B: BlockIo>(

@@ -230,8 +230,8 @@ fn runs_overlap_when_they_share_a_block() {
 }
 
 #[test]
-fn a_single_run_overlaps_only_the_sorted_run_that_holds_it() {
-    let nodes = [run(10, 1), run(15, 1), run(20, 1)];
+fn a_single_run_overlaps_only_the_sorted_node_it_holds() {
+    let nodes = [10, 15, 20].map(AbsoluteBN::new);
     assert!(overlaps_a_sorted_node(run(9, 2), &nodes));
     assert!(overlaps_a_sorted_node(run(10, 1), &nodes));
     assert!(overlaps_a_sorted_node(run(0, 22), &nodes));
