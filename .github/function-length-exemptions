@@ -16,7 +16,7 @@ src/extents_tree/insert.rs ExtentTree::insert_recursive 152 upstream code, plus 
 src/extents_tree/remove.rs ExtentTree::remove_extent 461 upstream code, plus 2 lines of fix 2a, which upstream pull request 2827 adds to the same function
 src/extents_tree/remove.rs remove_extent::leaf_step 116 upstream code, less its insert of a split that fix 38 moves
 src/file/create.rs create_inode_at_inner 225 upstream code, plus 8 lines of fix 36
-src/file/io/resize.rs truncate_inode_mapping 170 upstream code, as fix 2c changes it, which upstream pull request 2845 makes to the same function, and with the size check of fix 43 and the removal choice of fix 51
+src/file/io/resize.rs truncate_inode_mapping 170 upstream code, with the same-size removal of fix 31, the size check of fix 43 and the removal choice of fix 51
 src/file/write/unwritten/prepare.rs prepare_unwritten_write 109 upstream code, plus a line of fix 28; the fork moved the split of one run into its own function
 src/file/xattr.rs persist_xattrs 143 upstream code, plus 3 lines of fix 28
 src/file/xattr.rs parse_xattrs 103 upstream code, unchanged
@@ -46,7 +46,7 @@ tests/file_operations.rs failed_legacy_truncate_bitmap_write_restores_mapping_an
 tests/filesystem_growth.rs growth_round_trip 195 upstream code, unchanged
 tests/filesystem_growth.rs interrupted_growth_round_trip 298 upstream code, unchanged but for its image copies, which go through copy_image, its directory name and the share of the cuts it takes
 tests/integration_test.rs owned_mount_injects_clock_separately_from_block_io 132 upstream code, unchanged
-tests/linux_image_repro.rs linux_indexed_directory_lookup_uses_on_disk_htree_root 166 upstream code, unchanged but for the bound that fix 19 adds to every read_file call
+tests/linux_image_repro.rs linux_indexed_directory_lookup_uses_on_disk_htree_root 166 upstream code, unchanged
 tests/linux_image_repro.rs failed_linear_to_htree_conversion_restores_linear_directory 175 upstream code, unchanged
 tests/linux_image_repro.rs indexed_delete_and_rename_keep_linux_htree_layout 195 upstream code, unchanged
 tests/linux_image_repro.rs failed_owned_htree_leaf_split_rolls_back_after_data_write 175 upstream code, unchanged
@@ -54,7 +54,7 @@ tests/linux_image_repro.rs file_xattr_extent_map_geometry_round_trip 310 upstrea
 tests/linux_image_repro.rs replay_checksum_journal_from_debugfs 108 upstream code, unchanged
 tests/linux_image_repro.rs legacy_sparse_truncate_prunes_single_double_and_triple_roots 129 upstream code, unchanged
 tests/linux_image_repro.rs legacy_orphan_recovery_truncates_linked_and_reaps_unlinked_inode 132 upstream code, unchanged
-tests/linux_image_repro.rs shifted_ranges_rebuild_multiple_leaves_and_preserve_unwritten_state 121 upstream code, unchanged but for the bound that fix 19 adds to every read_file call
+tests/linux_image_repro.rs shifted_ranges_rebuild_multiple_leaves_and_preserve_unwritten_state 121 upstream code, unchanged
 tests/unwritten_extents.rs partial_write_converts_only_the_written_unwritten_block 112 upstream code, unchanged but for the bound that fix 19 adds to every read_file call
 tests/unwritten_extents.rs failed_finish_restores_external_leaf_to_unwritten 103 upstream code, unchanged
 tests/unwritten_extents.rs assert_failed_multi_segment_extent_removal_is_atomic 103 upstream code, unchanged
