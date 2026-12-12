@@ -552,3 +552,194 @@ fn a_large_indirect_removal_plans_a_bounded_step() {
     assert_eq!(remaining, 0);
     assert!(f.mapped().is_empty());
 }
+
+impl Fixture {
+    /// Maps each of `logicals` through the indirect tree, allocating the
+    /// pointer blocks it needs, and publishes the inode.
+    fn map_legacy(&mut self, logicals: impl IntoIterator<Item = u32>) {
+        let mut inode = self.inode;
+        for logical in logicals {
+            crate::indirect::allocate_legacy_inode_block(
+                &mut self.fs,
+                &mut self.journal,
+                self.inode_num,
+                &mut inode,
+                logical,
+            )
+            .expect("allocate");
+        }
+        self.fs
+            .modify_inode(&mut self.journal, self.inode_num, |stored| *stored = inode)
+            .expect("publish inode");
+        self.inode = inode;
+    }
+
+    /// Removes `range` in steps of at most `edit_limit` edits, committing each
+    /// step before planning the next, and returns how many steps it took.
+    fn remove_in_steps(&mut self, range: core::ops::Range<u64>, edit_limit: usize) -> usize {
+        let mut remaining = self.allocated();
+        let mut cursor_end = range.end;
+        let mut steps = 0;
+        while cursor_end > range.start {
+            assert!(steps < 1000, "the removal must make progress");
+            let step = crate::indirect::plan_legacy_inode_range_removal_step(
+                &self.fs,
+                &mut self.journal,
+                self.inode_num,
+                &self.inode,
+                range.start..cursor_end,
+                edit_limit,
+                remaining,
+            )
+            .expect("plan a step");
+            let next_end = if step.complete {
+                range.start
+            } else {
+                step.next_logical
+            };
+            assert!(next_end < cursor_end, "a step must move the cursor down");
+            remaining = step.plan.remaining_allocated_blocks();
+            let transaction = build_legacy_mapping_transaction(&self.fs, step.plan).unwrap();
+            commit_legacy_mapping_removal(
+                &mut self.journal,
+                &mut self.fs,
+                self.inode_num,
+                &mut self.inode,
+                Ext4InodeMetadataUpdate::default(),
+                None,
+                MetadataTransactionStep {
+                    start: MetadataTransactionStart::Restart,
+                    payload: transaction,
+                },
+            )
+            .expect("commit a step");
+            cursor_end = next_end;
+            steps += 1;
+        }
+        assert_eq!(remaining, self.allocated(), "the count follows the tree");
+        steps
+    }
+}
+
+/// With 1 KiB blocks the double-indirect range starts at logical 268 and each
+/// of its leaves covers 256 blocks.
+const DOUBLE_INDIRECT_START: u32 = 12 + 256;
+/// The triple-indirect range starts after 256 double-indirect leaves, and each
+/// of its double-indirect children covers 65,536 blocks.
+const TRIPLE_INDIRECT_START: u32 = DOUBLE_INDIRECT_START + 256 * 256;
+
+/// A step whose budget runs out just as it reaches a double-indirect leaf must
+/// resume at that leaf's last block. Leaf 1 holds 62 blocks, so it and its own
+/// free take the 64 edits of one step; the step then stops at leaf 0, whose
+/// blocks at 268 and 273 are both in the range.
+#[test]
+fn a_step_stopped_at_a_double_indirect_leaf_resumes_after_the_whole_leaf() {
+    let mut f = fixture();
+    let leaf_one = DOUBLE_INDIRECT_START + 256;
+    f.map_legacy(
+        [DOUBLE_INDIRECT_START, DOUBLE_INDIRECT_START + 5]
+            .into_iter()
+            .chain(leaf_one..leaf_one + 62),
+    );
+    let allocated = f.allocated();
+    let mut inode = f.inode;
+    remove_legacy_mapping_with_restarts(
+        &mut f.journal,
+        &mut f.fs,
+        f.inode_num,
+        &mut inode,
+        u64::from(DOUBLE_INDIRECT_START)..u64::from(leaf_one + 256),
+        LegacyStepLimits {
+            credit_limit: usize::MAX,
+            allocated_blocks: allocated,
+        },
+    )
+    .expect("remove");
+    f.inode = inode;
+    assert_eq!(f.mapped(), [0, 1, 2, 3, 5, 6, 7]);
+    assert_eq!(
+        f.inode.i_block[13], 0,
+        "the empty double-indirect root is freed"
+    );
+}
+
+/// Every edit limit stops some step at a different point of a double-indirect
+/// tree, at a data block, a leaf or the root, and each must leave nothing of
+/// the range mapped.
+#[test]
+fn every_step_boundary_in_a_double_indirect_tree_removes_the_whole_range() {
+    let leaf_one = DOUBLE_INDIRECT_START + 256;
+    for edit_limit in 1..=8 {
+        let mut f = fixture();
+        f.map_legacy([
+            DOUBLE_INDIRECT_START,
+            DOUBLE_INDIRECT_START + 5,
+            leaf_one,
+            leaf_one + 1,
+            leaf_one + 7,
+        ]);
+        f.remove_in_steps(
+            u64::from(DOUBLE_INDIRECT_START)..u64::from(leaf_one + 256),
+            edit_limit,
+        );
+        assert_eq!(
+            f.mapped(),
+            [0, 1, 2, 3, 5, 6, 7],
+            "edit limit {edit_limit} left blocks of the range mapped"
+        );
+    }
+}
+
+/// The same at depth 3: a step that stops as it reaches the first
+/// double-indirect child of the triple-indirect root must resume at that
+/// child's last block, 65,536 blocks above its first.
+#[test]
+fn every_step_boundary_in_a_triple_indirect_tree_removes_the_whole_range() {
+    let child_one = TRIPLE_INDIRECT_START + 256 * 256;
+    for edit_limit in 1..=10 {
+        let mut f = fixture();
+        f.map_legacy([
+            TRIPLE_INDIRECT_START,
+            TRIPLE_INDIRECT_START + 6,
+            TRIPLE_INDIRECT_START + 300,
+            child_one,
+            child_one + 1,
+        ]);
+        f.remove_in_steps(
+            u64::from(TRIPLE_INDIRECT_START)..u64::from(child_one) + 256 * 256,
+            edit_limit,
+        );
+        assert_eq!(
+            f.mapped(),
+            [0, 1, 2, 3, 5, 6, 7],
+            "edit limit {edit_limit} left blocks of the range mapped"
+        );
+        assert_eq!(
+            f.inode.i_block[14], 0,
+            "the empty triple-indirect root is freed"
+        );
+    }
+}
+
+/// A step that stops at a pointer-block child reports that child's end as the
+/// next step's end, not its first block plus one.
+#[test]
+fn a_step_stopped_at_a_pointer_block_child_resumes_at_its_end() {
+    let mut f = fixture();
+    let leaf_one = DOUBLE_INDIRECT_START + 256;
+    f.map_legacy([DOUBLE_INDIRECT_START, DOUBLE_INDIRECT_START + 5, leaf_one]);
+    let allocated = f.allocated();
+    // Leaf 1's one block and the leaf's own free fill the step.
+    let step = crate::indirect::plan_legacy_inode_range_removal_step(
+        &f.fs,
+        &mut f.journal,
+        f.inode_num,
+        &f.inode,
+        u64::from(DOUBLE_INDIRECT_START)..u64::from(leaf_one + 256),
+        2,
+        allocated,
+    )
+    .unwrap();
+    assert!(!step.complete);
+    assert_eq!(step.next_logical, u64::from(leaf_one));
+}

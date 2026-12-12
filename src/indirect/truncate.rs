@@ -569,8 +569,12 @@ impl<'fs, 'dev, 'plan, B: BlockIo> LegacyTruncatePlanner<'fs, 'dev, 'plan, B> {
                 updated[index] = 0;
                 continue;
             }
+            // None of this child was planned, so the next step has to reach
+            // its last block, not only its first: below depth 1 a child covers
+            // `stride` logical blocks.
+            let child_resume = child_end.min(self.removal.end);
             if self.budget.full() && logical + 1 < self.removal.end {
-                self.budget.stop_at(logical + 1);
+                self.budget.stop_at(child_resume);
                 break;
             }
 
