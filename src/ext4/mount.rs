@@ -1,6 +1,7 @@
 use ::alloc::collections::BTreeSet;
 
 use super::{mkfs::read_superblock, *};
+use crate::{extents_tree::ExtentRun, jbd2::JournalMap};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MountOptions {
@@ -32,14 +33,28 @@ impl MountOptions {
     }
 }
 
-fn validate_recovered_journal_mapping(
-    expected_inode: InodeNumber,
-    expected_blocks: &[AbsoluteBN],
-    recovered_inode: InodeNumber,
-    recovered_blocks: &[AbsoluteBN],
-) -> Ext4Result<()> {
-    if expected_inode != recovered_inode || expected_blocks != recovered_blocks {
-        return Err(Ext4Error::corrupted().with_operation("journal:mapping_changed_during_replay"));
+/// Adds one of the journal's runs to the runs its system zones are built from.
+fn push_zone_run(runs: &mut Vec<ExtentRun>, run: ExtentRun) -> Ext4Result<()> {
+    runs.try_reserve(1)
+        .map_err(|_| Ext4Error::no_memory().with_operation("journal:zones"))?;
+    runs.push(run);
+    Ok(())
+}
+
+/// Refuses a journal whose runs share a device block, whether or not the
+/// system zones are kept: replay and commit would write one journal block
+/// over another. Sorts `runs` by device block in place.
+fn refuse_journal_blocks_named_twice(runs: &mut [ExtentRun]) -> Ext4Result<()> {
+    runs.sort_unstable_by_key(|run| run.physical_start);
+    for pair in runs.windows(2) {
+        if pair[0]
+            .physical_start
+            .raw()
+            .saturating_add(u64::from(pair[0].len))
+            > pair[1].physical_start.raw()
+        {
+            return Err(Ext4Error::corrupted().with_operation("journal:duplicate_block"));
+        }
     }
     Ok(())
 }
@@ -250,60 +265,117 @@ impl Ext4FileSystem {
         Ok(inode.i_mode != 0 && inode.is_dir())
     }
 
-    /// Resolves every logical block of `journal_inode` on `block_dev`, identified
-    /// by `journal_inode_num`, into an ordered absolute-block mapping. Rejects
-    /// holes and duplicate destinations so replay cannot alias journal payloads.
-    fn journal_blocks<B: BlockIo>(
+    /// Walks every logical block of `journal_inode` on `block_dev`, identified
+    /// by `journal_inode_num`, and returns a map that looks them up again on
+    /// demand. Refuses a hole and a journal shorter than its size, so replay
+    /// and commit can address every block the journal superblock counts.
+    ///
+    /// The walk keeps nothing per run unless `zones` is given: then each run,
+    /// joined to the one before it when the two continue on the device, is
+    /// added to `zones`, one entry per run of the device the journal covers.
+    /// When
+    /// `expected` is given, each run must also be where that map, read through
+    /// `block_dev`'s device without its replay view, puts it.
+    fn journal_map<B: BlockIo>(
         &mut self,
         block_dev: &mut Jbd2Dev<B>,
         journal_inode_num: InodeNumber,
         journal_inode: &mut Ext4Inode,
-    ) -> Ext4Result<Vec<AbsoluteBN>> {
+        mut zones: Option<&mut Vec<ExtentRun>>,
+        expected: Option<&JournalMap>,
+    ) -> Ext4Result<JournalMap> {
         let journal_block_count = journal_inode.size().div_ceil(self.block_size() as u64);
-        // The list itself is as long as the journal, since replay and commit
-        // address journal blocks through it; the walk adds no map beside it.
         let mut walk = MappedBlockWalk::new(&self.superblock, journal_inode)?;
-        // The tree refuses a block past the device, and the set below
-        // refuses a block named twice, so the list never outgrows the device.
-        let mut journal_blocks = Vec::new();
-        let mut physical_blocks = ::alloc::collections::BTreeSet::new();
+        let mut blocks = 0u64;
+        let mut first = None;
+        let mut pending: Option<ExtentRun> = None;
         while let Some(run) = walk.next_run_in(self, block_dev, journal_inode_num, journal_inode)? {
-            if u64::from(run.logical_start) != journal_blocks.len() as u64 {
-                return Err(Ext4Error::corrupted());
+            if u64::from(run.logical_start) != blocks {
+                return Err(Ext4Error::corrupted().with_operation("journal:hole"));
             }
-            for offset in 0..run.len {
-                let phys = run.physical_start.checked_add(offset)?;
-                if !physical_blocks.insert(phys) {
-                    return Err(Ext4Error::corrupted().with_operation("journal:duplicate_block"));
-                }
-                journal_blocks.push(phys);
+            if let Some(expected) = expected
+                && !block_dev.journal_map_agrees_with(expected, run)?
+            {
+                return Err(
+                    Ext4Error::corrupted().with_operation("journal:mapping_changed_during_replay")
+                );
+            }
+            first.get_or_insert(run.physical_start);
+            blocks += u64::from(run.len);
+            if let Some(zones) = zones.as_deref_mut() {
+                pending = match pending {
+                    Some(last)
+                        if last.physical_start.raw() + u64::from(last.len)
+                            == run.physical_start.raw()
+                            && last.len.checked_add(run.len).is_some() =>
+                    {
+                        Some(ExtentRun {
+                            len: last.len + run.len,
+                            ..last
+                        })
+                    }
+                    Some(last) => {
+                        push_zone_run(zones, last)?;
+                        Some(run)
+                    }
+                    None => Some(run),
+                };
             }
         }
-        if journal_blocks.len() as u64 != journal_block_count {
+        if let (Some(zones), Some(last)) = (zones, pending) {
+            push_zone_run(zones, last)?;
+        }
+        if blocks != journal_block_count {
             return Err(Ext4Error::corrupted());
         }
-        Ok(journal_blocks)
+        if let Some(expected) = expected
+            && (expected.inode_number() != Some(journal_inode_num)
+                || expected.len() as u64 != blocks)
+        {
+            return Err(
+                Ext4Error::corrupted().with_operation("journal:mapping_changed_during_replay")
+            );
+        }
+        let blocks = usize::try_from(blocks).map_err(|_| Ext4Error::overflow())?;
+        Ok(match first {
+            Some(first) => JournalMap::from_inode(
+                &self.superblock,
+                journal_inode_num,
+                journal_inode,
+                blocks,
+                first,
+            ),
+            None => JournalMap::empty(),
+        })
     }
 
     /// Resolves `journal_inode_num` through `block_dev` and adds its blocks to an
-    /// enabled system-zone map as inode-owned extents. Returns the ordered journal
-    /// mapping; invalid resolution or conflicting metadata ownership is an error.
+    /// enabled system-zone map as inode-owned extents. Returns the journal
+    /// mapping; invalid resolution, a device block the journal names twice,
+    /// conflicting metadata ownership, or a mapping that differs from
+    /// `expected` is an error. The runs are held only while it runs.
     pub(super) fn protect_journal_blocks<B: BlockIo>(
         &mut self,
         block_dev: &mut Jbd2Dev<B>,
         journal_inode_num: InodeNumber,
-    ) -> Ext4Result<Vec<AbsoluteBN>> {
+        expected: Option<&JournalMap>,
+    ) -> Ext4Result<JournalMap> {
         let mut journal_inode = self.get_inode_by_num(block_dev, journal_inode_num)?;
-        let journal_blocks =
-            self.journal_blocks(block_dev, journal_inode_num, &mut journal_inode)?;
+        let mut runs = Vec::new();
+        let journal_map = self.journal_map(
+            block_dev,
+            journal_inode_num,
+            &mut journal_inode,
+            Some(&mut runs),
+            expected,
+        )?;
+        refuse_journal_blocks_named_twice(&mut runs)?;
         if !self.system_zones.is_empty() {
-            self.system_zones = self.system_zones.with_owned_blocks(
-                &self.superblock,
-                journal_inode_num,
-                &journal_blocks,
-            )?;
+            self.system_zones =
+                self.system_zones
+                    .with_owned_runs(&self.superblock, journal_inode_num, &runs)?;
         }
-        Ok(journal_blocks)
+        Ok(journal_map)
     }
 
     pub(crate) fn set_block_validity<B: BlockIo>(
@@ -321,13 +393,16 @@ impl Ext4FileSystem {
             let journal_inode_num = InodeNumber::new(self.superblock.s_journal_inum)
                 .map_err(|_| Ext4Error::corrupted().with_operation("journal:inode_number"))?;
             let mut journal_inode = self.get_inode_by_num(block_dev, journal_inode_num)?;
-            let journal_blocks =
-                self.journal_blocks(block_dev, journal_inode_num, &mut journal_inode)?;
-            system_zones = system_zones.with_owned_blocks(
-                &self.superblock,
+            let mut runs = Vec::new();
+            self.journal_map(
+                block_dev,
                 journal_inode_num,
-                &journal_blocks,
+                &mut journal_inode,
+                Some(&mut runs),
+                None,
             )?;
+            system_zones =
+                system_zones.with_owned_runs(&self.superblock, journal_inode_num, &runs)?;
         }
         self.system_zones = system_zones;
         Ok(())
@@ -637,7 +712,7 @@ impl Ext4FileSystem {
         }
 
         let mount_result = (|| -> Ext4Result<()> {
-            let mut journal_mapping: Option<(InodeNumber, Vec<AbsoluteBN>)> = None;
+            let mut journal_mapping: Option<(InodeNumber, JournalMap)> = None;
             // A normal mount only accepts an existing valid journal. The private
             // mkfs bootstrap path creates the default journal before loading it.
             {
@@ -688,8 +763,9 @@ impl Ext4FileSystem {
                         return Err(Ext4Error::corrupted().with_operation("journal:invalid_inode"));
                     }
 
-                    let journal_blocks = fs.protect_journal_blocks(block_dev, journal_inode_num)?;
-                    journal_mapping = Some((journal_inode_num, journal_blocks));
+                    let journal_map =
+                        fs.protect_journal_blocks(block_dev, journal_inode_num, None)?;
+                    journal_mapping = Some((journal_inode_num, journal_map));
                 }
                 if needs_recovery && options.replay_journal && !fs.superblock.has_journal() {
                     observer.event(Event::Recovery(RecoveryEvent::JournalMissing));
@@ -701,13 +777,11 @@ impl Ext4FileSystem {
                     // By this point the journal inode must exist, so resolve its
                     // first data block and hand the loaded journal superblock to
                     // `Jbd2Dev`.
-                    let (expected_journal_ino, journal_blocks) = journal_mapping
+                    let (_, journal_map) = journal_mapping
                         .as_ref()
                         .ok_or_else(|| Ext4Error::corrupted().with_operation("journal:mapping"))?;
-                    let journal_first_block = journal_blocks
-                        .first()
-                        .copied()
-                        .ok_or_else(Ext4Error::corrupted)?;
+                    let journal_first_block =
+                        journal_map.first_block().ok_or_else(Ext4Error::corrupted)?;
 
                     fs.journal_sb_block_start = Some(journal_first_block);
                     let journal_data = fs
@@ -718,7 +792,7 @@ impl Ext4FileSystem {
 
                     let j_sb = JournalSuperBlock::decode_checked(&journal_data)?;
 
-                    block_dev.set_journal_superblock_with_mapping(j_sb, journal_blocks.clone())?;
+                    block_dev.set_journal_superblock_with_mapping(j_sb, journal_map.clone())?;
 
                     if needs_recovery && options.replay_journal {
                         observer.event(Event::Journal(JournalEvent::ReplayRequested));
@@ -760,13 +834,8 @@ impl Ext4FileSystem {
                             let recovered = InodeNumber::new(fs.superblock.s_journal_inum)?;
                             let (inode, raw) = fs.get_inode_record(device, recovered)?;
                             verify_raw_inode_checksum(&fs.superblock, recovered, &inode, &raw)?;
-                            let blocks = fs.protect_journal_blocks(device, recovered)?;
-                            validate_recovered_journal_mapping(
-                                *expected_journal_ino,
-                                journal_blocks,
-                                recovered,
-                                &blocks,
-                            )
+                            fs.protect_journal_blocks(device, recovered, Some(journal_map))
+                                .map(|_| ())
                         })?;
                         match block_dev.journal_replay_checked() {
                             ReplayStatus::Complete => {}
@@ -796,13 +865,10 @@ impl Ext4FileSystem {
                             .map_err(|_| {
                                 Ext4Error::corrupted().with_operation("journal:inode_number")
                             })?;
-                        let recovered_journal_blocks =
-                            fs.protect_journal_blocks(block_dev, recovered_journal_ino)?;
-                        validate_recovered_journal_mapping(
-                            *expected_journal_ino,
-                            journal_blocks,
+                        fs.protect_journal_blocks(
+                            block_dev,
                             recovered_journal_ino,
-                            &recovered_journal_blocks,
+                            Some(journal_map),
                         )?;
                         fs.clear_recovery_state();
                     }
@@ -1064,27 +1130,6 @@ mod tests {
     use super::*;
 
     mod kills;
-
-    #[test]
-    fn journal_mapping_must_not_change_during_replay() {
-        let journal_inode = InodeNumber::new(JOURNAL_FILE_INODE as u32).unwrap();
-        let other_inode = InodeNumber::new(JOURNAL_FILE_INODE as u32 + 1).unwrap();
-        let original = [AbsoluteBN::new(40), AbsoluteBN::new(41)];
-        let moved = [AbsoluteBN::new(40), AbsoluteBN::new(42)];
-
-        assert!(
-            validate_recovered_journal_mapping(journal_inode, &original, other_inode, &original)
-                .is_err()
-        );
-        assert!(
-            validate_recovered_journal_mapping(journal_inode, &original, journal_inode, &moved)
-                .is_err()
-        );
-        assert!(
-            validate_recovered_journal_mapping(journal_inode, &original, journal_inode, &original,)
-                .is_ok()
-        );
-    }
 
     #[test]
     fn writable_mount_persists_an_unambiguous_directory_hash_policy() {

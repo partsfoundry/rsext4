@@ -282,9 +282,11 @@ fn replay_csum_v3_fixture(
     target: AbsoluteBN,
 ) -> (ReplayStatus, MemBlockDev) {
     let mut dev = Jbd2Dev::initial_jbd2dev(0, inner, true);
-    let journal_blocks = (128..192).map(AbsoluteBN::new).collect();
-    dev.set_journal_superblock_with_mapping(superblock, journal_blocks)
-        .expect("install csum-v3 journal");
+    dev.set_journal_superblock_with_mapping(
+        superblock,
+        JournalMap::contiguous(AbsoluteBN::new(128), 64),
+    )
+    .expect("install csum-v3 journal");
     let status = dev.journal_replay_checked();
     if status.failure().is_some() {
         let error = dev
@@ -307,9 +309,11 @@ fn replay_csum_v2_fixture(
     target: AbsoluteBN,
 ) -> (ReplayStatus, MemBlockDev) {
     let mut dev = Jbd2Dev::initial_jbd2dev(0, inner, true);
-    let journal_blocks = (128..192).map(AbsoluteBN::new).collect();
-    dev.set_journal_superblock_with_mapping(superblock, journal_blocks)
-        .expect("install csum-v2 journal");
+    dev.set_journal_superblock_with_mapping(
+        superblock,
+        JournalMap::contiguous(AbsoluteBN::new(128), 64),
+    )
+    .expect("install csum-v2 journal");
     let status = dev.journal_replay_checked();
     if status.failure().is_some() {
         let error = dev
@@ -334,9 +338,11 @@ fn replay_compat_checksum_fixture(
     target: AbsoluteBN,
 ) -> (ReplayStatus, MemBlockDev) {
     let mut dev = Jbd2Dev::initial_jbd2dev(0, inner, true);
-    let journal_blocks = (128..192).map(AbsoluteBN::new).collect();
-    dev.set_journal_superblock_with_mapping(superblock, journal_blocks)
-        .expect("install compat-checksum journal");
+    dev.set_journal_superblock_with_mapping(
+        superblock,
+        JournalMap::contiguous(AbsoluteBN::new(128), 64),
+    )
+    .expect("install compat-checksum journal");
     let status = dev.journal_replay_checked();
     if status.failure().is_some() {
         let error = dev

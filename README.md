@@ -184,10 +184,14 @@ match filesystem.freeze()? {
   where a commit writes each contiguous run of its log blocks in one. Home blocks are scattered more
   often than log blocks, but a checkpoint of many transactions still makes one device request per
   block before its flush.
-- A mount with a journal holds a list of every block of the journal until it unmounts,
-  since the journal addresses its blocks through that list. The list takes 2 MiB for a 1 GiB journal
-  of 4 KiB blocks, and up to one entry per block of the device for a crafted image. Every other
-  reader looks blocks up when it reaches them (#204).
+- A mount keeps the journal inode, not a list of the journal's blocks. It looks a logical block up
+  in the inode's extent tree or indirect blocks when the run it last found does not hold it, as
+  Linux does through `bmap`. A lookup reads the device directly, not through the block cache. A
+  block-mapped journal, as `mke2fs -t ext3` lays it out, therefore costs one to three device reads
+  of its indirect blocks each time a commit or replay crosses one of them. While it mounts, and
+  again after replay, the mount walks the journal once and holds one entry for each physically
+  discontiguous run, to refuse a device block the journal names twice. With block validity on, the
+  system zones keep those entries until unmount, as Linux's do.
 - The crate's names, comments and documentation follow upstream's conventions, not those of the
   other crates that share these workflows, because a change written to upstream's conventions can go
   upstream unchanged.

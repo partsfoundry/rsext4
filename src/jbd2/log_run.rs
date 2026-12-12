@@ -15,7 +15,7 @@ use crate::{
     blockdev::{FilesystemBlockIo, MAX_BUFFERED_WRITE_BLOCKS},
     bmalloc::AbsoluteBN,
     error::{Ext4Error, Ext4Result},
-    jbd2::jbdstruct::JBD2DEVSYSTEM,
+    jbd2::{JournalMap, jbdstruct::JBD2DEVSYSTEM},
 };
 
 /// Log blocks waiting to be written as one run starting at `first`.
@@ -84,13 +84,13 @@ impl JBD2DEVSYSTEM {
     pub(crate) fn next_log_block_after_run<D: FilesystemBlockIo>(
         &mut self,
         block_dev: &mut D,
-        journal_blocks: &[AbsoluteBN],
+        journal_map: &JournalMap,
         run: &mut LogRun,
     ) -> Ext4Result<AbsoluteBN> {
         if self.jbd2_super_block.s_start == 0 {
             run.write(block_dev)?;
         }
-        self.set_next_log_block_with_mapping(block_dev, journal_blocks)
+        self.set_next_log_block_with_mapping(block_dev, journal_map)
     }
 }
 

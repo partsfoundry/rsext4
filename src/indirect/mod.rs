@@ -14,6 +14,7 @@ use crate::{
     endian::{read_u32_le, write_u32_le},
     error::{Ext4Error, Ext4Result},
     ext4::BlockMapContext,
+    extents_tree::ExtentRun,
     superblock::Ext4Superblock,
 };
 
@@ -68,6 +69,31 @@ pub(crate) fn resolve_legacy_inode_block_with_reader<R: MetadataBlockRead>(
     let path = block_to_path(context.block_size(), logical_block)?;
     let mut reader = LegacyBlockReader::with_context(context, device, inode_number)?;
     reader.resolve_path(inode, path)
+}
+
+/// Resolves the run of physically contiguous data blocks that starts at
+/// `logical_block` and ends before `logical_end`, through the ext2/ext3
+/// direct/indirect layout.
+///
+/// The run stays within the one block of pointers that maps `logical_block`
+/// (or within the inode's direct pointers), so a lookup reads at most the
+/// three indirect blocks on that block's path. `None` means `logical_block` is
+/// a hole.
+pub(crate) fn resolve_legacy_run_with_reader<R: MetadataBlockRead>(
+    context: BlockMapContext<'_>,
+    device: &mut R,
+    inode_number: InodeNumber,
+    inode: &Ext4Inode,
+    logical_block: u32,
+    logical_end: u64,
+) -> Ext4Result<Option<ExtentRun>> {
+    if is_fast_symlink_in_context(context, inode) || u64::from(logical_block) >= logical_end {
+        return Ok(None);
+    }
+
+    let path = block_to_path(context.block_size(), logical_block)?;
+    let mut reader = LegacyBlockReader::with_context(context, device, inode_number)?;
+    reader.resolve_run(inode, path, logical_block, logical_end)
 }
 
 pub(crate) fn validate_legacy_block_count(block_size: usize, blocks: u64) -> Ext4Result<()> {
@@ -511,6 +537,62 @@ impl<R: MetadataBlockRead> LegacyBlockReader<'_, '_, R> {
         let data = AbsoluteBN::from(pointer);
         self.validate_data_block(data)?;
         Ok(Some(data))
+    }
+
+    fn resolve_run(
+        &mut self,
+        inode: &Ext4Inode,
+        path: IndirectPath,
+        logical_block: u32,
+        logical_end: u64,
+    ) -> Ext4Result<Option<ExtentRun>> {
+        let mut pointer = inode.i_block[path.offsets[0]];
+        if pointer == 0 {
+            return Ok(None);
+        }
+        // The pointers of the block that maps `logical_block`, or of the
+        // inode's direct array; those after its own map the blocks after it.
+        let mut block_pointers = Vec::new();
+        for &offset in &path.offsets[1..path.depth] {
+            let metadata = AbsoluteBN::from(pointer);
+            self.enter_metadata_block(metadata)?;
+            block_pointers = self.read_pointer_block(metadata)?;
+            pointer = block_pointers
+                .get(offset)
+                .copied()
+                .ok_or_else(|| Ext4Error::corrupted().with_operation("indirect:pointer_offset"))?;
+            if pointer == 0 {
+                return Ok(None);
+            }
+        }
+
+        let first = AbsoluteBN::from(pointer);
+        self.validate_data_block(first)?;
+        let siblings: &[u32] = if path.depth == 1 {
+            &inode.i_block[..DIRECT_BLOCKS]
+        } else {
+            &block_pointers
+        };
+        let room = logical_end - u64::from(logical_block);
+        let mut len = 1u32;
+        for &next in siblings.iter().skip(path.offsets[path.depth - 1] + 1) {
+            if u64::from(len) >= room
+                || u64::from(next)
+                    != first
+                        .raw()
+                        .checked_add(u64::from(len))
+                        .ok_or_else(Ext4Error::overflow)?
+            {
+                break;
+            }
+            self.validate_data_block(AbsoluteBN::from(next))?;
+            len += 1;
+        }
+        Ok(Some(ExtentRun {
+            logical_start: logical_block,
+            physical_start: first,
+            len,
+        }))
     }
 
     fn collect_subtree(

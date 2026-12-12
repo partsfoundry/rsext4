@@ -140,7 +140,7 @@ pub struct PreparedCommit<D: BlockIo> {
     ticket: SyncTicket,
     device: BlockDev<D>,
     journal: Option<JBD2DEVSYSTEM>,
-    mapping: Vec<AbsoluteBN>,
+    mapping: JournalMap,
     work: JournalWork,
 }
 
@@ -163,7 +163,7 @@ pub struct CommitReceipt<D: BlockIo> {
     abort_persistence_error: Option<Ext4Error>,
     work: JournalWork,
     device: BlockDev<D>,
-    mapping: Vec<AbsoluteBN>,
+    mapping: JournalMap,
     abort_required: bool,
     abort_attempted: bool,
 }
@@ -283,11 +283,7 @@ impl<B: ForkBlockIo> Jbd2Dev<B> {
         let ticket = self.commits.next_ticket()?;
         let mut device = BlockDev::new(self.inner._device().fork_io()?);
         device.set_filesystem_block_size(self.inner.block_size() as usize)?;
-        let mut mapping = Vec::new();
-        mapping
-            .try_reserve_exact(self.journal_blocks.len())
-            .map_err(|_| Ext4Error::no_memory())?;
-        mapping.extend_from_slice(&self.journal_blocks);
+        let mapping = self.journal_map.clone();
         let system = self
             .system
             .as_ref()
@@ -365,11 +361,7 @@ impl<B: ForkBlockIo> Jbd2Dev<B> {
             .system
             .as_ref()
             .ok_or_else(Ext4Error::journal_aborted)?;
-        let mut mapping = Vec::new();
-        mapping
-            .try_reserve_exact(self.journal_blocks.len())
-            .map_err(|_| Ext4Error::no_memory())?;
-        mapping.extend_from_slice(&self.journal_blocks);
+        let mapping = self.journal_map.clone();
         let mut checkpoints = Vec::new();
         checkpoints
             .try_reserve_exact(system.checkpoint_transactions.len())
@@ -434,11 +426,7 @@ impl<B: ForkBlockIo> Jbd2Dev<B> {
         let timestamp = Jbd2CommitTimestamp::try_from((self.clock)(self.inner._device())?)?;
         let mut device = BlockDev::new(self.inner._device().fork_io()?);
         device.set_filesystem_block_size(self.inner.block_size() as usize)?;
-        let mut mapping = Vec::new();
-        mapping
-            .try_reserve_exact(self.journal_blocks.len())
-            .map_err(|_| Ext4Error::no_memory())?;
-        mapping.extend_from_slice(&self.journal_blocks);
+        let mapping = self.journal_map.clone();
         let maximum_records = self.journal_maximum_transaction_records()?;
         if self.has_running_updates() && self.journal_available_log_records()? < maximum_records {
             return Err(Ext4Error::no_space().with_operation("jbd2:prepare_log_space"));

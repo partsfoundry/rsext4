@@ -24,7 +24,7 @@ impl<B: BlockIo> Jbd2Dev<B> {
         let mut system = Self::make_system(system.jbd2_super_block, system.start_block);
         let mut index = ReplayIndex::default();
         if let ReplayStatus::Incomplete(failure) =
-            system.replay_with_preview(&mut self.inner, &self.journal_blocks, Some(&mut index))
+            system.replay_with_preview(&mut self.inner, &self.journal_map, Some(&mut index))
         {
             return Err(failure.cause());
         }
