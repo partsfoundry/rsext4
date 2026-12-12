@@ -297,3 +297,48 @@ fn removing_an_external_xattr_whose_block_is_free_changes_nothing() {
         assert_eq!(f.state(file, Some("/f")), before);
     });
 }
+
+/// A file whose two extents map the same block is refused before its reap
+/// frees anything, as the legacy walk refuses a block it meets twice. The
+/// unlink commits on its own, and the inode stays orphaned for `e2fsck`.
+#[test]
+fn a_reap_of_a_file_whose_extents_overlap_changes_nothing() {
+    both_modes(|journal| {
+        let mut f = Fixture::new(journal);
+        mkfile(&mut f.dev, &mut f.fs, "/f", None, None).expect("mkfile");
+        for block in 0..2u8 {
+            let offset = u64::from(block) * 2 * BLOCK;
+            write_file(
+                &mut f.dev,
+                &mut f.fs,
+                "/f",
+                offset,
+                &[block + 1; BLOCK_SIZE],
+            )
+            .expect("write");
+        }
+        let file = f.number("/f");
+        // The root holds two entries of twelve bytes after its header; the
+        // second's physical start takes the first's.
+        f.fs.modify_inode(&mut f.dev, file, |inode| {
+            assert_eq!(inode.i_block[0] >> 16, 2, "two extents in the root");
+            inode.i_block[8] = inode.i_block[5];
+            inode.i_block[7] = (inode.i_block[7] & 0xffff) | (inode.i_block[4] & 0xffff_0000);
+        })
+        .expect("map one block twice");
+        f.settle();
+        let outcome = unlink(&mut f.fs, &mut f.dev, "/f").expect("unlink");
+        assert!(outcome.requires_reap());
+        f.settle();
+        let before = f.state(file, None);
+        let error = reap_unlinked_inode(&mut f.fs, &mut f.dev, file).expect_err("refused");
+        assert_eq!(error.kind(), Ext4ErrorKind::Corrupted);
+        assert_eq!(
+            error.context(),
+            Some(ErrorContext::Operation {
+                op: "inode:owned_block_overlap"
+            })
+        );
+        assert_eq!(f.state(file, None), before);
+    });
+}

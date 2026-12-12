@@ -130,27 +130,21 @@ fn single_block_runs(blocks: Vec<AbsoluteBN>) -> Ext4Result<Vec<BlockRun>> {
     Ok(runs)
 }
 
-/// The blocks of `runs`, sorted by start, as runs that share no block, each
-/// trimmed to start past the runs before it.
+/// Refuses `runs`, sorted by start, when two of them share a block.
 ///
-/// Extents of a corrupt image may map one block more than once. The inode
-/// being reaped is the only owner its walk saw, so each such block is freed
-/// once; a second free would be refused, since `free_block` refuses a block
-/// that is already free.
-fn disjoint_runs(runs: Vec<BlockRun>) -> Vec<BlockRun> {
+/// Extents of a corrupt image may map one block more than once, and a reap
+/// that freed such a block would free it twice. The reap refuses the inode
+/// before it changes anything, as the legacy walk refuses a block it meets
+/// twice, rather than guess which mapping owns the block.
+fn refuse_overlapping_runs(runs: &[BlockRun]) -> Ext4Result<()> {
     let mut covered_end = 0;
-    let mut disjoint = Vec::with_capacity(runs.len());
     for run in runs {
-        if run.end() <= covered_end {
-            continue;
+        if run.start < covered_end {
+            return Err(Ext4Error::corrupted().with_operation("inode:owned_block_overlap"));
         }
-        let start = run.start.max(covered_end);
-        // The trimmed run is no longer than `run`, so its length fits.
-        let len = (run.end() - start) as u32;
-        disjoint.push(BlockRun { start, len });
-        covered_end = run.end();
+        covered_end = covered_end.max(run.end());
     }
-    disjoint
+    Ok(())
 }
 
 /// Whether a run of `first` shares a block with a run of `second`, both
@@ -271,9 +265,9 @@ fn inode_owned_blocks<B: BlockIo>(
         mapped_runs
     };
     data.sort_unstable();
-    let data = disjoint_runs(data);
+    refuse_overlapping_runs(&data)?;
     metadata.sort_unstable();
-    let metadata = disjoint_runs(metadata);
+    refuse_overlapping_runs(&metadata)?;
     if runs_overlap(&data, &metadata) {
         return Err(Ext4Error::corrupted().with_operation("inode:owned_block_kind_overlap"));
     }
