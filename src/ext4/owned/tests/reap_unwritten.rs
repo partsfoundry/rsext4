@@ -223,7 +223,12 @@ fn orphan_recovery_finishes_a_reap_stopped_between_two_steps() {
     // A log block that the reap's third or fourth step writes.
     let journal = mount.filesystem.journal_sb_block_start.unwrap();
     fail_sector((journal.raw() + 20) * (BLOCK / 512));
+    let sequence = mount.device.journal_sequence().unwrap();
     mount.reap_unlinked_inode(number).unwrap_err();
+    // The in-memory block count drops in a step that fails too, so only the
+    // commit count shows that the failure came after committed steps.
+    let commits = mount.device.journal_sequence().unwrap() - sequence;
+    assert!(commits >= 2, "{commits} steps committed before the failure");
     let left = blocks(&mut mount);
     assert!(
         0 < left && left < reserved,
@@ -234,13 +239,20 @@ fn orphan_recovery_finishes_a_reap_stopped_between_two_steps() {
     assert_eq!(after.filesystem.superblock.s_last_orphan, 0);
 }
 
-/// The whole reap's reservation if one plan held it: 27 fixed credits, 64 for
-/// the data, and one revoke block for the extent-tree nodes.
+/// The whole reap's reservation if one plan held it:
+/// `REAP_BASE_TRANSACTION_CREDITS` (27) fixed credits,
+/// `REAP_MAX_TRANSACTION_DATA` (64) for the data, and one revoke block for the
+/// extent-tree nodes.
 const WHOLE_REAP_CREDITS: usize = 27 + 64 + 1;
 
-/// A power loss between two steps of a reap that steps only because the file
-/// passes `REAP_RUN_LIMIT`: a journal this large would hold the whole reap in
-/// one transaction, so the credit limit is not what forces the steps.
+/// A power loss between two steps of a reap that steps because the file
+/// passes `REAP_RUN_LIMIT`. A walk that passes the limit returns no plan, so
+/// the reap steps before the journal's credit limit is consulted, whatever
+/// the journal's size. The 512-block journal does two things: installing it
+/// restarts the log at its first block, so a fixed log block falls in a known
+/// step; and its credit limit holds the whole reap, so the test fails if
+/// `REAP_RUN_LIMIT` ever rises above this file's runs and the reap is planned
+/// in one transaction.
 #[test]
 fn orphan_recovery_finishes_a_reap_stopped_between_two_steps_past_the_run_limit() {
     let (mut mount, number, before) = file_past_the_run_limit();
@@ -261,7 +273,12 @@ fn orphan_recovery_finishes_a_reap_stopped_between_two_steps_past_the_run_limit(
     // A log block that the reap's third or fourth step writes.
     let journal = mount.filesystem.journal_sb_block_start.unwrap();
     fail_sector((journal.raw() + 20) * (BLOCK / 512));
+    let sequence = mount.device.journal_sequence().unwrap();
     mount.reap_unlinked_inode(number).unwrap_err();
+    // The in-memory block count drops in a step that fails too, so only the
+    // commit count shows that the failure came after committed steps.
+    let commits = mount.device.journal_sequence().unwrap() - sequence;
+    assert!(commits >= 2, "{commits} steps committed before the failure");
     let left = blocks(&mut mount);
     assert!(
         0 < left && left < reserved,
