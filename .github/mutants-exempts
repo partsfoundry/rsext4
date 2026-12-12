@@ -62,6 +62,7 @@ src/checksum/dirblock.rs:217 # turning `<` into `<=` returns None for a six-byte
 src/checksum/inode.rs:113 # the high half is shifted past the 16 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
 src/extents_tree/root.rs:181 # the high leaf bits are shifted past the 32 low ones, so `^` joins the two halves as `|` does
 src/extents_tree/root.rs:241 # the high leaf bits are shifted past the 32 low ones, so `^` joins the two halves as `|` does
+src/extents_tree/root.rs:420 # the high leaf bits are shifted past the 32 low ones, so `^` joins the two halves as `|` does
 src/extents_tree/root.rs:542 # the end of an entry is a multiple of 12 bytes and a block length is a power of two, so it never equals the block length and `>=` stops where `>` does
 src/extents_tree/root.rs:556 # the end of an entry is a multiple of 12 bytes and a block length is a power of two, so it never equals the block length and `>=` stops where `>` does
 src/extents_tree/convert.rs:147 # the high leaf bits are shifted past the 32 low ones, so `^` joins the two halves as `|` does; `>>` here fails kills::an_unwritten_write_below_a_root_above_32_bits_rewrites_the_leaf_in_place
