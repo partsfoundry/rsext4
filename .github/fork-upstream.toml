@@ -2,5 +2,5 @@
 # standalone (helpers/standalone.py in partsfoundry/crate-workflows) reads this file, holds the crate to
 # upstream's license field and lint table at this commit, and runs every other check.
 repository = "https://github.com/rcore-os/tgoskits"
-commit = "743e9bef3399b9fd0e59565992e741143d20b209"
+commit = "246a04a8f68250957ba7b41a8480c153b9772678"
 path = "fs/rsext4"
