@@ -390,6 +390,43 @@ impl<'a> ExtentTree<'a> {
         Ok(blocks)
     }
 
+    /// Frees every external node block of the tree, each after the blocks
+    /// below it, so no block is read once it is released.
+    ///
+    /// The caller publishes an inode that no longer points at these nodes
+    /// first. The walk holds one node per level, so its memory follows the
+    /// depth of the tree, not the number of its nodes.
+    pub(crate) fn free_external_nodes<B: BlockIo>(
+        &self,
+        fs: &mut Ext4FileSystem,
+        block_dev: &mut Jbd2Dev<B>,
+    ) -> Ext4Result<()> {
+        let root = self.load_root_from_inode()?;
+        self.validate_node(&root, None, None, block_dev.total_blocks(), true)?;
+        self.free_node_children(fs, block_dev, &root)
+    }
+
+    fn free_node_children<B: BlockIo>(
+        &self,
+        fs: &mut Ext4FileSystem,
+        block_dev: &mut Jbd2Dev<B>,
+        node: &ExtentNode,
+    ) -> Ext4Result<()> {
+        let ExtentNode::Index { header, entries } = node else {
+            return Ok(());
+        };
+        for index in entries {
+            let block =
+                AbsoluteBN::new((u64::from(index.ei_leaf_hi) << 32) | u64::from(index.ei_leaf_lo));
+            let child = self.read_child_node(block_dev, index, header.eh_depth - 1)?;
+            self.free_node_children(fs, block_dev, &child)?;
+            block_dev.forget_detached_metadata(block)?;
+            fs.datablock_cache.invalidate(block);
+            fs.free_block(block_dev, block)?;
+        }
+        Ok(())
+    }
+
     /// Parses the inline extent root from `inode.i_block`.
     pub fn load_root_from_inode(&self) -> Ext4Result<ExtentNode> {
         // `inode.i_block` holds 15 little-endian words, which is exactly enough

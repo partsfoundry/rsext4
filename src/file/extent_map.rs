@@ -1,13 +1,15 @@
 //! Portable file-to-device extent inspection.
 
 use alloc::vec::Vec;
+use core::ops::ControlFlow;
 
 use crate::{
     BlockIo, Ext4FileSystem, Jbd2Dev,
     bmalloc::InodeNumber,
+    disknode::Ext4Inode,
     error::{Ext4Error, Ext4Result},
-    extents_tree::ExtentTree,
-    indirect::resolve_legacy_inode_blocks_below,
+    extents_tree::{ExtentTree, ExtentTreeItem},
+    indirect::visit_legacy_inode_blocks_with_reader,
     superblock::Ext4Superblock,
 };
 
@@ -98,70 +100,217 @@ pub fn inspect_inode_extents<B: BlockIo>(
         });
     }
 
-    let mut mappings = Vec::new();
+    let query = ExtentQuery {
+        start,
+        end,
+        block_size,
+    };
+    let mut mappings = ExtentCollector::new(extent_limit);
     if inode.uses_extents() {
-        let extents = ExtentTree::with_filesystem(&mut inode, filesystem, inode_number)
-            .all_extents(device)?;
-        for extent in extents {
-            let logical_start = u64::from(extent.ee_block)
-                .checked_mul(block_size)
-                .ok_or_else(Ext4Error::overflow)?;
-            let extent_length = u64::from(extent.len())
-                .checked_mul(block_size)
-                .ok_or_else(Ext4Error::overflow)?;
-            let physical_start = extent
-                .start_block()
-                .checked_mul(block_size)
-                .ok_or_else(Ext4Error::overflow)?;
-            push_overlapping_extent(
-                &mut mappings,
-                start,
-                end,
-                FileExtent {
-                    logical_start,
-                    physical_start,
-                    length: extent_length,
-                    state: if extent.is_unwritten() {
-                        FileExtentState::Unwritten
-                    } else {
-                        FileExtentState::Initialized
-                    },
-                    merged: false,
-                },
-            )?;
-        }
-    } else {
-        let logical_limit = end.div_ceil(block_size);
-        for (logical_block, physical_block) in resolve_legacy_inode_blocks_below(
-            filesystem,
+        collect_extent_mappings(
             device,
+            filesystem,
             inode_number,
-            &inode,
-            logical_limit,
-        )? {
+            &mut inode,
+            query,
+            &mut mappings,
+        )?;
+    } else {
+        collect_legacy_mappings(
+            device,
+            filesystem,
+            inode_number,
+            &mut inode,
+            query,
+            &mut mappings,
+        )?;
+    }
+
+    Ok(mappings.finish())
+}
+
+/// The byte range a query asks about.
+#[derive(Clone, Copy)]
+struct ExtentQuery {
+    start: u64,
+    end: u64,
+    block_size: u64,
+}
+
+impl ExtentQuery {
+    /// The logical blocks the query's bytes touch: from the block holding its
+    /// first byte to the one past the block holding its last.
+    fn blocks(&self) -> core::ops::Range<u64> {
+        self.start / self.block_size..self.end.div_ceil(self.block_size)
+    }
+}
+
+/// Adds the extents that overlap the query, one at a time, stopping at the
+/// first that starts past its end.
+fn collect_extent_mappings<B: BlockIo>(
+    device: &mut Jbd2Dev<B>,
+    filesystem: &mut Ext4FileSystem,
+    inode_number: InodeNumber,
+    inode: &mut Ext4Inode,
+    query: ExtentQuery,
+    mappings: &mut ExtentCollector,
+) -> Ext4Result<()> {
+    let tree = ExtentTree::with_filesystem(inode, filesystem, inode_number);
+    let _ = tree.walk(device, |item| {
+        let ExtentTreeItem::Extent(extent) = item else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        let logical_start = u64::from(extent.ee_block)
+            .checked_mul(query.block_size)
+            .ok_or_else(Ext4Error::overflow)?;
+        // A walk is in logical order, so nothing after this extent lies in
+        // the range, and the walk can stop.
+        if logical_start >= query.end {
+            return Ok(ControlFlow::Break(()));
+        }
+        let extent_length = u64::from(extent.len())
+            .checked_mul(query.block_size)
+            .ok_or_else(Ext4Error::overflow)?;
+        let physical_start = extent
+            .start_block()
+            .checked_mul(query.block_size)
+            .ok_or_else(Ext4Error::overflow)?;
+        mappings.push(
+            query.start,
+            query.end,
+            FileExtent {
+                logical_start,
+                physical_start,
+                length: extent_length,
+                state: if extent.is_unwritten() {
+                    FileExtentState::Unwritten
+                } else {
+                    FileExtentState::Initialized
+                },
+                merged: false,
+            },
+        )?;
+        Ok(ControlFlow::Continue(()))
+    })?;
+    Ok(())
+}
+
+/// Adds the legacy blocks that overlap the query, walking only the pointer
+/// blocks that exist and reach it, so a long range over a small or sparse
+/// file costs what the file maps, not the length of the range.
+fn collect_legacy_mappings<B: BlockIo>(
+    device: &mut Jbd2Dev<B>,
+    filesystem: &mut Ext4FileSystem,
+    inode_number: InodeNumber,
+    inode: &mut Ext4Inode,
+    query: ExtentQuery,
+    mappings: &mut ExtentCollector,
+) -> Ext4Result<()> {
+    visit_legacy_inode_blocks_with_reader(
+        crate::ext4::BlockMapContext::from_filesystem(filesystem),
+        device,
+        inode_number,
+        inode,
+        query.blocks(),
+        &mut |logical_block, physical_block| {
             let logical_start = u64::from(logical_block)
-                .checked_mul(block_size)
+                .checked_mul(query.block_size)
                 .ok_or_else(Ext4Error::overflow)?;
             let physical_start = physical_block
                 .raw()
-                .checked_mul(block_size)
+                .checked_mul(query.block_size)
                 .ok_or_else(Ext4Error::overflow)?;
-            push_overlapping_extent(
-                &mut mappings,
-                start,
-                end,
+            mappings.push(
+                query.start,
+                query.end,
                 FileExtent {
                     logical_start,
                     physical_start,
-                    length: block_size,
+                    length: query.block_size,
                     state: FileExtentState::Initialized,
                     merged: true,
                 },
-            )?;
+            )
+        },
+    )
+}
+
+/// Gathers the mappings a query returns, in logical order.
+///
+/// At most `extent_limit` records are held. The rest are merged into the last
+/// record or counted without one, so the memory a query holds follows what it
+/// returns rather than how many extents the file has.
+struct ExtentCollector {
+    mappings: Vec<FileExtent>,
+    extent_limit: usize,
+    /// The mappings the query reports, after merging adjacent ones.
+    mapping_count: usize,
+    /// The last mapping reported, held apart from `mappings` when the limit
+    /// is reached, since a later mapping may continue it.
+    last: Option<FileExtent>,
+    /// Whether `last` is also the last record of `mappings`.
+    last_is_stored: bool,
+}
+
+impl ExtentCollector {
+    fn new(extent_limit: usize) -> Self {
+        Self {
+            mappings: Vec::new(),
+            extent_limit,
+            mapping_count: 0,
+            last: None,
+            last_is_stored: false,
         }
     }
 
-    finish_extent_map(mappings, extent_limit)
+    /// Records one mapping if it overlaps the query, merging it into the
+    /// previous one where they are adjacent and alike.
+    fn push(&mut self, query_start: u64, query_end: u64, mapping: FileExtent) -> Ext4Result<()> {
+        let mapping_end = mapping
+            .logical_start
+            .checked_add(mapping.length)
+            .ok_or_else(Ext4Error::overflow)?;
+        if mapping.logical_start >= query_end || mapping_end <= query_start {
+            return Ok(());
+        }
+        if let Some(last) = self.last.as_mut()
+            && mapping_continues(last, &mapping)?
+        {
+            last.length = last
+                .length
+                .checked_add(mapping.length)
+                .ok_or_else(Ext4Error::overflow)?;
+            if self.last_is_stored
+                && let Some(stored) = self.mappings.last_mut()
+            {
+                stored.length = last.length;
+            }
+            return Ok(());
+        }
+        self.mapping_count = self
+            .mapping_count
+            .checked_add(1)
+            .ok_or_else(Ext4Error::overflow)?;
+        let stored = self.mappings.len() < self.extent_limit;
+        if stored {
+            self.mappings.push(mapping);
+        }
+        self.last = Some(mapping);
+        self.last_is_stored = stored;
+        Ok(())
+    }
+
+    fn finish(self) -> FileExtentMap {
+        FileExtentMap {
+            mapped_extents: if self.extent_limit == 0 {
+                self.mapping_count
+            } else {
+                self.mappings.len()
+            },
+            complete: self.extent_limit == 0 || self.mapping_count <= self.extent_limit,
+            extents: self.mappings,
+        }
+    }
 }
 
 pub(super) fn finish_extent_map(
@@ -336,29 +485,34 @@ pub(super) fn push_overlapping_extent(
         return Ok(());
     }
 
-    if let Some(previous) = output.last_mut() {
-        let previous_logical_end = previous
-            .logical_start
-            .checked_add(previous.length)
+    if let Some(previous) = output.last_mut()
+        && mapping_continues(previous, &mapping)?
+    {
+        previous.length = previous
+            .length
+            .checked_add(mapping.length)
             .ok_or_else(Ext4Error::overflow)?;
-        let previous_physical_end = previous
-            .physical_start
-            .checked_add(previous.length)
-            .ok_or_else(Ext4Error::overflow)?;
-        if previous_logical_end == mapping.logical_start
-            && previous_physical_end == mapping.physical_start
-            && previous.state == mapping.state
-            && previous.merged == mapping.merged
-        {
-            previous.length = previous
-                .length
-                .checked_add(mapping.length)
-                .ok_or_else(Ext4Error::overflow)?;
-            return Ok(());
-        }
+        return Ok(());
     }
     output.push(mapping);
     Ok(())
+}
+
+/// Whether `mapping` begins where `previous` ends, at the same physical block
+/// and in the same state, so the two are one mapping of the file.
+fn mapping_continues(previous: &FileExtent, mapping: &FileExtent) -> Ext4Result<bool> {
+    let previous_logical_end = previous
+        .logical_start
+        .checked_add(previous.length)
+        .ok_or_else(Ext4Error::overflow)?;
+    let previous_physical_end = previous
+        .physical_start
+        .checked_add(previous.length)
+        .ok_or_else(Ext4Error::overflow)?;
+    Ok(previous_logical_end == mapping.logical_start
+        && previous_physical_end == mapping.physical_start
+        && previous.state == mapping.state
+        && previous.merged == mapping.merged)
 }
 
 #[cfg(test)]

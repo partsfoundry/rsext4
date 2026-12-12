@@ -4,7 +4,7 @@ use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
 };
-use core::mem::size_of;
+use core::{mem::size_of, ops::Range};
 
 use crate::{
     BlockIo, Ext4FileSystem, Jbd2Dev,
@@ -104,19 +104,6 @@ pub(crate) fn validate_legacy_block_count(block_size: usize, blocks: u64) -> Ext
     block_to_path(block_size, last).map(|_| ())
 }
 
-/// Materializes the data mappings below `logical_limit` blocks, including those
-/// beyond the inode's published file size.
-pub(crate) fn resolve_legacy_inode_blocks_below<B: BlockIo>(
-    filesystem: &Ext4FileSystem,
-    device: &mut Jbd2Dev<B>,
-    inode_number: InodeNumber,
-    inode: &Ext4Inode,
-    logical_limit: u64,
-) -> Ext4Result<BTreeMap<u32, AbsoluteBN>> {
-    LegacyBlockReader::new(filesystem, device, inode_number)?
-        .collect_inode_mappings(inode, logical_limit)
-}
-
 /// Materializes all data mappings reachable below the inode's file size.
 pub(crate) fn resolve_legacy_inode_blocks_with_reader<R: MetadataBlockRead>(
     context: BlockMapContext<'_>,
@@ -155,6 +142,24 @@ pub(crate) fn resolve_all_legacy_inode_blocks<B: BlockIo>(
         .maximum_logical_blocks()?
         .min(u64::from(u32::MAX) + 1);
     reader.collect_inode_mappings(inode, logical_limit)
+}
+
+/// Calls `visit` with each data block a legacy inode maps in the logical
+/// block range `range`, including blocks beyond its published file size, in
+/// logical order. Nothing is collected, and only the pointer blocks that
+/// exist and reach the range are read, so an empty or sparse range costs no
+/// more than the blocks it maps.
+pub(crate) fn visit_legacy_inode_blocks_with_reader<R: MetadataBlockRead>(
+    context: BlockMapContext<'_>,
+    device: &mut R,
+    inode_number: InodeNumber,
+    inode: &Ext4Inode,
+    range: Range<u64>,
+    visit: &mut dyn FnMut(u32, AbsoluteBN) -> Ext4Result<()>,
+) -> Ext4Result<()> {
+    let mut reader = LegacyBlockReader::with_context(context, device, inode_number)?;
+    let logical_end = range.end.min(reader.maximum_logical_blocks()?);
+    reader.visit_inode_mappings(inode, range.start..logical_end, visit)
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -397,12 +402,34 @@ impl<'fs, 'dev, R: MetadataBlockRead> LegacyBlockReader<'fs, 'dev, R> {
         logical_limit: u64,
     ) -> Ext4Result<BTreeMap<u32, AbsoluteBN>> {
         let mut mappings = BTreeMap::new();
-        let direct_limit = logical_limit.min(DIRECT_BLOCKS as u64) as usize;
-        for (logical, &pointer) in inode.i_block.iter().enumerate().take(direct_limit) {
+        self.visit_inode_mappings(inode, 0..logical_limit, &mut |logical, physical| {
+            if mappings.insert(logical, physical).is_some() {
+                return Err(
+                    Ext4Error::corrupted().with_operation("indirect:duplicate_logical_block")
+                );
+            }
+            Ok(())
+        })?;
+        Ok(mappings)
+    }
+
+    /// Calls `visit` with each mapped logical block in `range` and its device
+    /// block, in logical order. Only the pointer blocks that exist and reach
+    /// the range are read, so the work follows the mapped blocks, not the
+    /// length of the range.
+    fn visit_inode_mappings(
+        &mut self,
+        inode: &Ext4Inode,
+        range: Range<u64>,
+        visit: &mut dyn FnMut(u32, AbsoluteBN) -> Ext4Result<()>,
+    ) -> Ext4Result<()> {
+        let direct_end = range.end.min(DIRECT_BLOCKS as u64);
+        for logical in range.start..direct_end {
+            let pointer = inode.i_block[logical as usize];
             if pointer != 0 {
                 let physical = AbsoluteBN::from(pointer);
                 self.validate_data_block(physical)?;
-                mappings.insert(logical as u32, physical);
+                visit(logical as u32, physical)?;
             }
         }
 
@@ -426,22 +453,26 @@ impl<'fs, 'dev, R: MetadataBlockRead> LegacyBlockReader<'fs, 'dev, R> {
             ),
         ];
         for (slot, depth, logical_base, stride) in roots {
-            if logical_base >= logical_limit {
+            if logical_base >= range.end {
                 break;
             }
+            let root_end = stride
+                .checked_mul(self.pointers_per_block)
+                .and_then(|capacity| logical_base.checked_add(capacity))
+                .ok_or_else(Ext4Error::overflow)?;
             let pointer = inode.i_block[slot];
-            if pointer != 0 {
-                self.collect_subtree(
+            if pointer != 0 && root_end > range.start {
+                self.visit_subtree(
                     AbsoluteBN::from(pointer),
                     depth,
                     logical_base,
-                    logical_limit,
                     stride,
-                    &mut mappings,
+                    range.clone(),
+                    visit,
                 )?;
             }
         }
-        Ok(mappings)
+        Ok(())
     }
 
     fn mapping_state(
@@ -595,14 +626,17 @@ impl<R: MetadataBlockRead> LegacyBlockReader<'_, '_, R> {
         }))
     }
 
-    fn collect_subtree(
+    /// Visits the mappings in `range` below the pointer block `metadata`,
+    /// whose first pointer maps `logical_base` and each pointer `stride`
+    /// blocks. A child that lies wholly before the range is not read.
+    fn visit_subtree(
         &mut self,
         metadata: AbsoluteBN,
         depth: usize,
         logical_base: u64,
-        logical_limit: u64,
         stride: u64,
-        mappings: &mut BTreeMap<u32, AbsoluteBN>,
+        range: Range<u64>,
+        visit: &mut dyn FnMut(u32, AbsoluteBN) -> Ext4Result<()>,
     ) -> Ext4Result<()> {
         self.enter_metadata_block(metadata)?;
         let pointers = self.read_pointer_block(metadata)?;
@@ -615,10 +649,10 @@ impl<R: MetadataBlockRead> LegacyBlockReader<'_, '_, R> {
                         .ok_or_else(Ext4Error::overflow)?,
                 )
                 .ok_or_else(Ext4Error::overflow)?;
-            if logical >= logical_limit {
+            if logical >= range.end {
                 break;
             }
-            if pointer == 0 {
+            if pointer == 0 || logical.saturating_add(stride) <= range.start {
                 continue;
             }
 
@@ -626,22 +660,18 @@ impl<R: MetadataBlockRead> LegacyBlockReader<'_, '_, R> {
             if depth == 1 {
                 self.validate_data_block(physical)?;
                 let logical = u32::try_from(logical).map_err(|_| Ext4Error::overflow())?;
-                if mappings.insert(logical, physical).is_some() {
-                    return Err(
-                        Ext4Error::corrupted().with_operation("indirect:duplicate_logical_block")
-                    );
-                }
+                visit(logical, physical)?;
             } else {
                 let next_stride = stride
                     .checked_div(self.pointers_per_block)
                     .ok_or_else(Ext4Error::overflow)?;
-                self.collect_subtree(
+                self.visit_subtree(
                     physical,
                     depth - 1,
                     logical,
-                    logical_limit,
                     next_stride,
-                    mappings,
+                    range.clone(),
+                    visit,
                 )?;
             }
         }
@@ -866,10 +896,12 @@ mod tests {
         TRIPLE_INDIRECT_SLOT, allocate_legacy_inode_block, block_to_path,
         collect_legacy_inode_ownership, has_legacy_indirect_mapping,
         resolve_legacy_inode_blocks_with_reader, validate_legacy_block_count,
+        visit_legacy_inode_blocks_with_reader,
     };
     use crate::{
         BLOCK_SIZE, BlockIo, DeviceCapabilities, DeviceGeometry, ErrorContext, Ext4Error,
         Ext4ErrorKind, Ext4FileSystem, Ext4Result, Ext4Timestamp, Jbd2Dev, SectorId,
+        blockdev::MetadataBlockRead,
         bmalloc::{AbsoluteBN, InodeNumber},
         disknode::Ext4Inode,
         endian::write_u32_le,
@@ -1182,6 +1214,111 @@ mod tests {
         assert_eq!(mappings.get(&single_lbn), Some(&single_data));
         assert_eq!(mappings.get(&double_lbn), Some(&double_data));
         assert_eq!(mappings.get(&triple_lbn), Some(&triple_data));
+    }
+
+    /// A reader that records which blocks a walk reads.
+    struct RecordingReader<'device> {
+        device: &'device mut Jbd2Dev<MemBlockDevice>,
+        reads: alloc::vec::Vec<AbsoluteBN>,
+    }
+
+    impl MetadataBlockRead for RecordingReader<'_> {
+        fn total_blocks(&self) -> u64 {
+            MetadataBlockRead::total_blocks(&*self.device)
+        }
+
+        fn with_block<T>(
+            &mut self,
+            block: AbsoluteBN,
+            inspect: impl FnOnce(&[u8]) -> Ext4Result<T>,
+        ) -> Ext4Result<T> {
+            self.reads.push(block);
+            self.device.with_block(block, inspect)
+        }
+    }
+
+    #[test]
+    fn a_visit_reads_only_the_pointer_blocks_that_reach_its_range() {
+        let (mut device, mut filesystem) = setup_filesystem();
+        let inode_number = InodeNumber::new(12).unwrap();
+        let pointers = BLOCK_SIZE / size_of::<u32>();
+        let double_lbn = (DIRECT_BLOCKS + pointers) as u32;
+        let triple_lbn = (DIRECT_BLOCKS + pointers + pointers * pointers) as u32;
+
+        let direct_data = filesystem.alloc_block(&mut device).unwrap();
+        let double_root = filesystem.alloc_block(&mut device).unwrap();
+        let double_leaf = filesystem.alloc_block(&mut device).unwrap();
+        let double_data = filesystem.alloc_block(&mut device).unwrap();
+        let triple_root = filesystem.alloc_block(&mut device).unwrap();
+        let triple_middle = filesystem.alloc_block(&mut device).unwrap();
+        let triple_leaf = filesystem.alloc_block(&mut device).unwrap();
+        let triple_data = filesystem.alloc_block(&mut device).unwrap();
+        write_pointer(&mut device, double_root, 0, double_leaf);
+        write_pointer(&mut device, double_leaf, 0, double_data);
+        write_pointer(&mut device, triple_root, 0, triple_middle);
+        write_pointer(&mut device, triple_middle, 0, triple_leaf);
+        write_pointer(&mut device, triple_leaf, 0, triple_data);
+
+        // No single indirect block: a hole of 1,024 blocks the walk skips
+        // without a read, as it skips the absent pointers of every block.
+        let mut inode = Ext4Inode::default();
+        inode.i_block[0] = direct_data.to_u32().unwrap();
+        inode.i_block[DOUBLE_INDIRECT_SLOT] = double_root.to_u32().unwrap();
+        inode.i_block[TRIPLE_INDIRECT_SLOT] = triple_root.to_u32().unwrap();
+        set_inode_size(&mut inode, 1);
+
+        let mut visit = |range: core::ops::Range<u64>| {
+            let mut reader = RecordingReader {
+                device: &mut device,
+                reads: alloc::vec::Vec::new(),
+            };
+            let mut visited = alloc::vec::Vec::new();
+            visit_legacy_inode_blocks_with_reader(
+                BlockMapContext::from_filesystem(&filesystem),
+                &mut reader,
+                inode_number,
+                &inode,
+                range,
+                &mut |logical, physical| {
+                    visited.push((logical, physical));
+                    Ok(())
+                },
+            )
+            .unwrap();
+            (visited, reader.reads)
+        };
+
+        // The whole of u64 reads the five pointer blocks and nothing else.
+        let (visited, reads) = visit(0..u64::MAX);
+        assert_eq!(
+            visited,
+            vec![
+                (0, direct_data),
+                (double_lbn, double_data),
+                (triple_lbn, triple_data)
+            ]
+        );
+        assert_eq!(
+            reads,
+            vec![
+                double_root,
+                double_leaf,
+                triple_root,
+                triple_middle,
+                triple_leaf
+            ]
+        );
+
+        // A range that starts in the triple indirect tree reads no block of
+        // the double one.
+        let (visited, reads) = visit(u64::from(triple_lbn)..u64::MAX);
+        assert_eq!(visited, vec![(triple_lbn, triple_data)]);
+        assert_eq!(reads, vec![triple_root, triple_middle, triple_leaf]);
+
+        // A range that ends before the double indirect tree reads nothing.
+        let (visited, reads) = visit(0..u64::from(double_lbn));
+        assert_eq!(visited, vec![(0, direct_data)]);
+        assert!(reads.is_empty());
     }
 
     #[test]

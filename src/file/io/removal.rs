@@ -3,12 +3,11 @@
 use core::ops::ControlFlow;
 
 use super::{
-    allocation::extent_allocation_groups,
+    allocation::{add_allocation_group, add_allocation_groups_for_range, extent_allocation_groups},
     transaction::{MetadataTransactionStart, MetadataTransactionStep},
     *,
 };
-use crate::bmalloc::BGIndex;
-use crate::extents_tree::ExtentTreeItem;
+use crate::{bmalloc::BGIndex, extents_tree::ExtentTreeItem};
 
 #[derive(Clone, Copy)]
 struct ExtentRemovalSegment {
@@ -46,12 +45,32 @@ fn extent_removal_split_credits(
         .ok_or_else(Ext4Error::overflow)
 }
 
-/// Validates and records every initialized or unwritten mapping in a range.
+/// How a range of extent mappings is removed.
+pub(super) enum ExtentRemoval {
+    /// Every mapping in the range, in one transaction.
+    AtOnce(ExtentRemovalPlan),
+    /// One bounded step per transaction, with the credit limit of each step.
+    InSteps { credit_limit: usize },
+}
+
+/// The most segments one removal plan holds.
+///
+/// A range that needs more is removed in steps sized to the transaction
+/// credits, so a plan never holds more entries than this, however fragmented
+/// the file is.
+pub(super) const REMOVAL_PLAN_SEGMENT_LIMIT: usize = 1024;
+
+/// Validates a range and decides how its removal is carried out.
 ///
 /// The durable tree is read completely before any data or metadata mutation.
-/// The returned credit budget covers every existing extent node, every block
-/// allocation group that may change, the inode-table block, and superblock. A
-/// range inside one extent of a full node takes the budget of a split instead.
+/// The walk keeps one node per level, counts the external nodes it meets, and
+/// holds at most [`REMOVAL_PLAN_SEGMENT_LIMIT`] segments, so memory does not
+/// grow with the file. A range that needs more mappings than a plan holds, or
+/// a plan that exceeds the device's transaction credit limit, is removed in
+/// bounded steps instead. The credit budget of a plan covers every existing
+/// extent node, every block allocation group that may change, the inode-table
+/// block, and superblock. A range inside one extent of a full node takes the
+/// budget of a split instead.
 pub(super) fn prepare_extent_mapping_removal<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     fs: &mut Ext4FileSystem,
@@ -59,64 +78,128 @@ pub(super) fn prepare_extent_mapping_removal<B: BlockIo>(
     inode: &Ext4Inode,
     full_start: u64,
     full_end: u64,
-) -> Ext4Result<ExtentRemovalPlan> {
+) -> Ext4Result<ExtentRemoval> {
     if full_start >= full_end {
         return Err(Ext4Error::invalid_input().with_operation("extent:remove_range"));
     }
-    let mut inode_copy = *inode;
-    let mut tree = ExtentTree::with_filesystem(&mut inode_copy, fs, inode_num);
-    let depth = tree.load_root_from_inode()?.header().eh_depth;
-    let external_blocks = tree.external_node_blocks(device)?;
-    let extents = tree.all_extents(device)?;
-    let mut splits = false;
-    let mut segments = Vec::new();
-    let mut physical_ranges = Vec::new();
-
-    for extent in extents {
-        let extent_start = u64::from(extent.ee_block);
-        if extent_start >= full_end {
-            break;
-        }
-        let extent_end = extent_start
-            .checked_add(u64::from(extent.len()))
-            .ok_or_else(|| Ext4Error::corrupted().with_operation("extent:logical_overflow"))?;
-        if removal_is_inside_extent(extent_start, extent_end, full_start, full_end) {
-            splits = tree.hole_splits_node(device, full_start, full_end)?;
-        }
-        let mut segment_start = core::cmp::max(full_start, extent_start);
-        let removal_end = core::cmp::min(extent_end, full_end);
-        while segment_start < removal_end {
-            let segment_end = removal_end.min(
-                segment_start
-                    .checked_add(u64::from(Ext4Extent::EXT_UNINIT_MAX_LEN))
-                    .ok_or_else(Ext4Error::file_too_large)?,
-            );
-            let segment_len =
-                u32::try_from(segment_end - segment_start).map_err(|_| Ext4Error::overflow())?;
-            let physical_start = AbsoluteBN::new(extent.start_block()).checked_add(
-                u32::try_from(segment_start - extent_start).map_err(|_| Ext4Error::overflow())?,
-            )?;
-            segments.push(ExtentRemovalSegment {
-                logical_start: u32::try_from(segment_start)
-                    .map_err(|_| Ext4Error::file_too_large())?,
-                physical_start,
-                len: u16::try_from(segment_len).map_err(|_| Ext4Error::overflow())?,
-            });
-            physical_ranges.push((physical_start, segment_len));
-            segment_start = segment_end;
-        }
+    let Some(plan) = bounded_extent_mapping_removal_plan(
+        device,
+        fs,
+        inode_num,
+        inode,
+        full_start,
+        full_end,
+        REMOVAL_PLAN_SEGMENT_LIMIT,
+    )?
+    else {
+        return steps_for_extent_mapping_removal(
+            device, fs, inode_num, inode, full_start, full_end,
+        );
+    };
+    let Some(credit_limit) = device.transaction_credit_limit()? else {
+        return Ok(ExtentRemoval::AtOnce(plan));
+    };
+    if device.transaction_credit_cost(plan.credits)? <= credit_limit {
+        return Ok(ExtentRemoval::AtOnce(plan));
     }
+    let _ = prepare_extent_mapping_removal_chunk(
+        device,
+        fs,
+        inode_num,
+        inode,
+        full_start,
+        full_end,
+        &mut StepBudget {
+            credit_limit,
+            node_groups: NodeGroups::default(),
+        },
+    )?;
+    Ok(ExtentRemoval::InSteps { credit_limit })
+}
 
+/// Plans one transaction for a range, or `None` when it needs more than
+/// `segment_limit` segments.
+fn bounded_extent_mapping_removal_plan<B: BlockIo>(
+    device: &mut Jbd2Dev<B>,
+    fs: &mut Ext4FileSystem,
+    inode_num: InodeNumber,
+    inode: &Ext4Inode,
+    full_start: u64,
+    full_end: u64,
+    segment_limit: usize,
+) -> Ext4Result<Option<ExtentRemovalPlan>> {
+    let mut inode_copy = *inode;
+    let tree = ExtentTree::with_filesystem(&mut inode_copy, fs, inode_num);
+    let depth = tree.load_root_from_inode()?.header().eh_depth;
+    let mut parts = RemovalPlanParts {
+        segments: Vec::new(),
+        // The groups the removal touches, and the groups its data alone
+        // touches. Both are bounded by the group count of the filesystem.
+        allocation_groups: Vec::new(),
+        data_groups: Vec::new(),
+    };
+    let mut external_nodes = 0usize;
+    let mut inside_extent = false;
+    let mut over_limit = false;
+    let _ = tree.walk(device, |item| {
+        match item {
+            ExtentTreeItem::Node(block) => {
+                external_nodes = external_nodes
+                    .checked_add(1)
+                    .ok_or_else(Ext4Error::overflow)?;
+                add_allocation_group(fs, &mut parts.allocation_groups, block)?;
+            }
+            ExtentTreeItem::Extent(extent) => {
+                if over_limit {
+                    return Ok(ControlFlow::Continue(()));
+                }
+                let extent_start = u64::from(extent.ee_block);
+                if extent_start >= full_end {
+                    return Ok(ControlFlow::Continue(()));
+                }
+                let extent_end = extent_start
+                    .checked_add(u64::from(extent.len()))
+                    .ok_or_else(|| {
+                        Ext4Error::corrupted().with_operation("extent:logical_overflow")
+                    })?;
+                if extent_end <= full_start {
+                    return Ok(ControlFlow::Continue(()));
+                }
+                if removal_is_inside_extent(extent_start, extent_end, full_start, full_end) {
+                    inside_extent = true;
+                }
+                over_limit = append_extent_removal_segments(
+                    fs,
+                    &extent,
+                    full_start,
+                    full_end,
+                    segment_limit,
+                    &mut parts,
+                )?;
+            }
+        }
+        Ok(ControlFlow::Continue(()))
+    })?;
+    if over_limit {
+        return Ok(None);
+    }
+    let splits = if inside_extent {
+        tree.hole_splits_node(device, full_start, full_end)?
+    } else {
+        false
+    };
+
+    let RemovalPlanParts {
+        segments,
+        allocation_groups,
+        data_groups,
+    } = parts;
     let credits = if segments.is_empty() {
         TransactionCredits::metadata(1)
     } else if splits {
-        let data_groups = extent_allocation_groups(fs, &physical_ranges, &[], &[])?;
         extent_removal_split_credits(fs, depth, data_groups.len())?
     } else {
-        let allocation_groups =
-            extent_allocation_groups(fs, &physical_ranges, &external_blocks, &[])?;
-        let metadata_credits = external_blocks
-            .len()
+        let metadata_credits = external_nodes
             .checked_add(
                 allocation_groups
                     .len()
@@ -125,13 +208,101 @@ pub(super) fn prepare_extent_mapping_removal<B: BlockIo>(
             )
             .and_then(|credits| credits.checked_add(2))
             .ok_or_else(Ext4Error::overflow)?;
-        TransactionCredits::metadata_with_revokes(metadata_credits, external_blocks.len())
+        TransactionCredits::metadata_with_revokes(metadata_credits, external_nodes)
     };
-    Ok(ExtentRemovalPlan {
+    Ok(Some(ExtentRemovalPlan {
         segments,
         credits,
         splits,
-    })
+    }))
+}
+
+/// The segments and allocation groups a removal plan gathers.
+struct RemovalPlanParts {
+    segments: Vec<ExtentRemovalSegment>,
+    allocation_groups: Vec<BGIndex>,
+    data_groups: Vec<BGIndex>,
+}
+
+/// Adds the segments of one extent that lie in the range, and returns whether
+/// they take the plan past its limit.
+fn append_extent_removal_segments(
+    fs: &Ext4FileSystem,
+    extent: &Ext4Extent,
+    full_start: u64,
+    full_end: u64,
+    segment_limit: usize,
+    parts: &mut RemovalPlanParts,
+) -> Ext4Result<bool> {
+    let extent_start = u64::from(extent.ee_block);
+    let extent_end = extent_start
+        .checked_add(u64::from(extent.len()))
+        .ok_or_else(|| Ext4Error::corrupted().with_operation("extent:logical_overflow"))?;
+    let mut segment_start = core::cmp::max(full_start, extent_start);
+    let removal_end = core::cmp::min(extent_end, full_end);
+    while segment_start < removal_end {
+        let segment_end = removal_end.min(
+            segment_start
+                .checked_add(u64::from(Ext4Extent::EXT_UNINIT_MAX_LEN))
+                .ok_or_else(Ext4Error::file_too_large)?,
+        );
+        let segment_len =
+            u32::try_from(segment_end - segment_start).map_err(|_| Ext4Error::overflow())?;
+        let physical_start = AbsoluteBN::new(extent.start_block()).checked_add(
+            u32::try_from(segment_start - extent_start).map_err(|_| Ext4Error::overflow())?,
+        )?;
+        parts.segments.push(ExtentRemovalSegment {
+            logical_start: u32::try_from(segment_start).map_err(|_| Ext4Error::file_too_large())?,
+            physical_start,
+            len: u16::try_from(segment_len).map_err(|_| Ext4Error::overflow())?,
+        });
+        add_allocation_groups_for_range(
+            fs,
+            &mut parts.allocation_groups,
+            physical_start,
+            segment_len,
+        )?;
+        add_allocation_groups_for_range(fs, &mut parts.data_groups, physical_start, segment_len)?;
+        if parts.segments.len() > segment_limit {
+            return Ok(true);
+        }
+        segment_start = segment_end;
+    }
+    Ok(false)
+}
+
+/// Chooses the credit limit of a range removed in steps and validates that its
+/// first step fits before zeroing a partial block or publishing truncate
+/// intent. A step holds as many segments as its credits allow, so only the one
+/// segment it always holds has to be shown to fit: extent depth can only stay
+/// equal or decrease as removal collapses the tree. A step that splits a node
+/// can add a level, but only the first step of a range inside one extent
+/// splits, and every later step removes the head of what is left of that
+/// extent, which releases no node.
+fn steps_for_extent_mapping_removal<B: BlockIo>(
+    device: &mut Jbd2Dev<B>,
+    fs: &mut Ext4FileSystem,
+    inode_num: InodeNumber,
+    inode: &Ext4Inode,
+    full_start: u64,
+    full_end: u64,
+) -> Ext4Result<ExtentRemoval> {
+    // A device with no journal sets no credit limit; each step then holds at
+    // most `STEP_SEGMENT_LIMIT` segments, so memory stays bounded all the same.
+    let credit_limit = device.transaction_credit_limit()?.unwrap_or(usize::MAX);
+    let _ = prepare_extent_mapping_removal_chunk(
+        device,
+        fs,
+        inode_num,
+        inode,
+        full_start,
+        full_end,
+        &mut StepBudget {
+            credit_limit,
+            node_groups: NodeGroups::default(),
+        },
+    )?;
+    Ok(ExtentRemoval::InSteps { credit_limit })
 }
 
 struct ExtentRemovalChunk {
@@ -202,44 +373,6 @@ fn released_node_bound(depth: u16) -> usize {
     } else {
         usize::from(depth) + 1
     }
-}
-
-pub(super) fn extent_removal_restart_limit<B: BlockIo>(
-    device: &mut Jbd2Dev<B>,
-    fs: &mut Ext4FileSystem,
-    inode_num: InodeNumber,
-    inode: &Ext4Inode,
-    full_start: u64,
-    full_end: u64,
-    plan: &ExtentRemovalPlan,
-) -> Ext4Result<Option<usize>> {
-    let Some(credit_limit) = device.transaction_credit_limit()? else {
-        return Ok(None);
-    };
-    if device.transaction_credit_cost(plan.credits)? <= credit_limit {
-        return Ok(None);
-    }
-
-    // Validate that even the first bounded step fits before zeroing a partial
-    // block or publishing truncate intent. A step holds as many segments as
-    // its credits allow, so only the one segment it always holds has to be
-    // shown to fit: extent depth can only stay equal or decrease as removal
-    // collapses the tree. A step that splits a node can add a level, but only
-    // the first step of a range inside one extent splits, and every later step
-    // removes the head of what is left of that extent, which releases no node.
-    let _ = prepare_extent_mapping_removal_chunk(
-        device,
-        fs,
-        inode_num,
-        inode,
-        full_start,
-        full_end,
-        &mut StepBudget {
-            credit_limit,
-            node_groups: NodeGroups::default(),
-        },
-    )?;
-    Ok(Some(credit_limit))
 }
 
 /// What one step of a removal may spend: its journal credits and the count of

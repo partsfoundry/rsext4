@@ -6,9 +6,8 @@ use super::{
         legacy_mapping_restart_limit, remove_legacy_mapping_with_restarts,
     },
     removal::{
-        commit_extent_mapping_removal, extent_removal_restart_limit,
-        prepare_extent_mapping_removal, remove_every_extent_mapping_for_reap,
-        remove_extent_mapping_with_restarts,
+        ExtentRemoval, commit_extent_mapping_removal, prepare_extent_mapping_removal,
+        remove_every_extent_mapping_for_reap, remove_extent_mapping_with_restarts,
     },
     transaction::{
         MetadataTransactionStart, MetadataTransactionStep, finalize_restarted_inode_update,
@@ -260,15 +259,6 @@ fn truncate_inode_mapping<B: BlockIo>(
                 new_blocks,
                 MAPPING_END,
             )?;
-            let restart_limit = extent_removal_restart_limit(
-                device,
-                fs,
-                inode_num,
-                &inode,
-                new_blocks,
-                MAPPING_END,
-                &removal,
-            )?;
             let published = publish_truncate_before_zeroing(
                 device,
                 fs,
@@ -276,45 +266,48 @@ fn truncate_inode_mapping<B: BlockIo>(
                 &mut inode,
                 truncate_size,
                 purpose,
-                restart_limit.is_some(),
+                matches!(removal, ExtentRemoval::InSteps { .. }),
             )?;
             zero_mapped_inode_tail(device, fs, inode_num, &mut inode, truncate_size)?;
-            if let Some(credit_limit) = restart_limit {
-                remove_extent_mapping_with_restarts(
-                    device,
-                    fs,
-                    inode_num,
-                    &mut inode,
-                    new_blocks,
-                    MAPPING_END,
-                    credit_limit,
-                )?;
-                if !published {
-                    inode.i_size_lo = truncate_size as u32;
-                    inode.i_size_high = (truncate_size >> 32) as u32;
-                    return finalize_restarted_inode_update(
+            match removal {
+                ExtentRemoval::InSteps { credit_limit } => {
+                    remove_extent_mapping_with_restarts(
+                        device,
+                        fs,
+                        inode_num,
+                        &mut inode,
+                        new_blocks,
+                        MAPPING_END,
+                        credit_limit,
+                    )?;
+                    if !published {
+                        inode.i_size_lo = truncate_size as u32;
+                        inode.i_size_high = (truncate_size >> 32) as u32;
+                        return finalize_restarted_inode_update(
+                            device,
+                            fs,
+                            inode_num,
+                            &mut inode,
+                            Ext4InodeMetadataUpdate::truncate_access(),
+                        );
+                    }
+                }
+                ExtentRemoval::AtOnce(plan) => {
+                    commit_extent_mapping_removal(
                         device,
                         fs,
                         inode_num,
                         &mut inode,
                         Ext4InodeMetadataUpdate::truncate_access(),
-                    );
-                }
-            } else {
-                commit_extent_mapping_removal(
-                    device,
-                    fs,
-                    inode_num,
-                    &mut inode,
-                    Ext4InodeMetadataUpdate::truncate_access(),
-                    Some(truncate_size),
-                    MetadataTransactionStep {
-                        start: MetadataTransactionStart::Join,
-                        payload: removal,
-                    },
-                )?;
-                if !published {
-                    return Ok(());
+                        Some(truncate_size),
+                        MetadataTransactionStep {
+                            start: MetadataTransactionStart::Join,
+                            payload: plan,
+                        },
+                    )?;
+                    if !published {
+                        return Ok(());
+                    }
                 }
             }
             return finish_orphaned_truncate(device, fs, inode_num);
@@ -440,38 +433,38 @@ fn remove_extents_past_end<B: BlockIo>(
     }
     let start = u64::from(first_logical);
     let removal = prepare_extent_mapping_removal(device, fs, inode_num, inode, start, MAPPING_END)?;
-    let restart_limit =
-        extent_removal_restart_limit(device, fs, inode_num, inode, start, MAPPING_END, &removal)?;
-    if let Some(limit) = restart_limit {
-        remove_extent_mapping_with_restarts(
-            device,
-            fs,
-            inode_num,
-            inode,
-            start,
-            MAPPING_END,
-            limit,
-        )?;
-        return finalize_restarted_inode_update(
+    match removal {
+        ExtentRemoval::InSteps { credit_limit } => {
+            remove_extent_mapping_with_restarts(
+                device,
+                fs,
+                inode_num,
+                inode,
+                start,
+                MAPPING_END,
+                credit_limit,
+            )?;
+            finalize_restarted_inode_update(
+                device,
+                fs,
+                inode_num,
+                inode,
+                Ext4InodeMetadataUpdate::truncate_access(),
+            )
+        }
+        ExtentRemoval::AtOnce(plan) => commit_extent_mapping_removal(
             device,
             fs,
             inode_num,
             inode,
             Ext4InodeMetadataUpdate::truncate_access(),
-        );
+            None,
+            MetadataTransactionStep {
+                start: MetadataTransactionStart::Join,
+                payload: plan,
+            },
+        ),
     }
-    commit_extent_mapping_removal(
-        device,
-        fs,
-        inode_num,
-        inode,
-        Ext4InodeMetadataUpdate::truncate_access(),
-        None,
-        MetadataTransactionStep {
-            start: MetadataTransactionStart::Join,
-            payload: removal,
-        },
-    )
 }
 
 fn remove_legacy_blocks_past_end<B: BlockIo>(

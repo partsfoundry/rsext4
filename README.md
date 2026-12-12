@@ -192,6 +192,10 @@ match filesystem.freeze()? {
   again after replay, the mount walks the journal once and holds one entry for each physically
   discontiguous run, to refuse a device block the journal names twice. With block validity on, the
   system zones keep those entries until unmount, as Linux's do.
+- The legacy indirect-block truncate and punch paths still gather every block of the file before
+  they remove any, one entry per block. The format holds such a file to about 4 TiB of 4 KiB
+  blocks, which bounds the list too, but a file of many blocks holds more than a file of the same
+  size in runs. The extent tree's removals no longer gather the file (#211).
 - The crate's names, comments and documentation follow upstream's conventions, not those of the
   other crates that share these workflows, because a change written to upstream's conventions can go
   upstream unchanged.
