@@ -433,6 +433,143 @@ fn a_removal_that_splits_nothing_leaves_held_blocks_to_the_next_commit() {
     }
 }
 
+/// A file whose inline root indexes one external leaf, and whose leaf maps
+/// `data` as its first block. The leaf itself lies in `spare[0]`.
+fn install_external_tree(f: &mut Fixture, data: AbsoluteBN) {
+    let leaf = f.spare[0];
+    install_external_leaves(f, &[(leaf, data)]);
+}
+
+/// A file whose inline root indexes one external leaf for each pair, in order,
+/// and whose leaf maps one block, the pair's second, at the pair's index.
+fn install_external_leaves(f: &mut Fixture, leaves: &[(AbsoluteBN, AbsoluteBN)]) {
+    let Fixture {
+        journal,
+        fs,
+        number,
+        inode,
+        ..
+    } = f;
+    let mut root = *inode;
+    let mut tree = ExtentTree::with_filesystem(&mut root, fs, *number);
+    for (index, (leaf, data)) in leaves.iter().enumerate() {
+        tree.write_node_to_block(
+            journal,
+            *leaf,
+            &ExtentNode::Leaf {
+                header: Ext4ExtentHeader {
+                    eh_magic: Ext4ExtentHeader::EXT4_EXT_MAGIC,
+                    eh_entries: 1,
+                    eh_max: 4,
+                    eh_depth: 0,
+                    eh_generation: 0,
+                },
+                entries: alloc::vec![Ext4Extent::new(index as u32, data.raw(), 1)],
+            },
+        )
+        .unwrap();
+    }
+    tree.store_root_to_inode(&ExtentNode::Index {
+        header: Ext4ExtentHeader {
+            eh_magic: Ext4ExtentHeader::EXT4_EXT_MAGIC,
+            eh_entries: leaves.len() as u16,
+            eh_max: 4,
+            eh_depth: 1,
+            eh_generation: 0,
+        },
+        entries: leaves
+            .iter()
+            .enumerate()
+            .map(|(index, (leaf, _))| Ext4ExtentIdx {
+                ei_block: index as u32,
+                ei_leaf_lo: leaf.raw() as u32,
+                ei_leaf_hi: (leaf.raw() >> 32) as u16,
+                ei_unused: 0,
+            })
+            .collect(),
+    })
+    .unwrap();
+    *inode = root;
+}
+
+#[test]
+fn a_stepped_reap_refuses_an_extent_that_maps_its_own_tree_block() {
+    let mut f = fixture();
+    let leaf = f.spare[0];
+    install_external_tree(&mut f, leaf);
+    assert_eq!(
+        remove_every_extent_mapping_for_reap(&mut f.journal, &mut f.fs, f.number, &mut f.inode, 4),
+        Err(Ext4Error::corrupted().with_operation("inode:owned_block_kind_overlap"))
+    );
+    // Every block of the fixture is allocated, and a freed block is held to
+    // the next commit, so after one no block can be allocated only if the
+    // refused reap freed nothing.
+    f.fs.sync_filesystem(&mut f.journal).unwrap();
+    assert_eq!(
+        f.fs.alloc_block(&mut f.journal)
+            .map_err(|error| error.kind()),
+        Err(crate::Ext4ErrorKind::NoSpace)
+    );
+}
+
+#[test]
+fn a_stepped_reap_accepts_an_extent_beside_its_tree_block() {
+    let mut f = fixture();
+    let data = f.spare[1];
+    install_external_tree(&mut f, data);
+    assert_eq!(
+        crate::file::delete::refuse_extent_own_tree_overlap(
+            &f.fs,
+            &mut f.journal,
+            f.number,
+            &f.inode,
+        ),
+        Ok(())
+    );
+    remove_every_extent_mapping_for_reap(&mut f.journal, &mut f.fs, f.number, &mut f.inode, 4)
+        .unwrap();
+}
+
+/// The overlap check holds a fixed number of tree nodes at a time, and checks
+/// every extent against each group of them, so an extent early in the tree
+/// that maps a node late in it is still refused.
+#[test]
+fn the_overlap_check_holds_a_bounded_number_of_nodes() {
+    use crate::file::delete::{refuse_extent_own_tree_overlap_in_chunks, tree_nodes_after};
+    let mut f = fixture();
+    let [first, second] = f.spare;
+    // A block of the fixture's long extent, which is neither leaf.
+    let data = AbsoluteBN::new(
+        u64::from(f.fs.superblock.s_first_data_block)
+            + 2 * u64::from(f.fs.superblock.s_blocks_per_group),
+    );
+    // The first leaf's extent maps the second leaf.
+    install_external_leaves(&mut f, &[(first, second), (second, data)]);
+    let mut nodes =
+        |passed| tree_nodes_after(&f.fs, &mut f.journal, f.number, &f.inode, passed, 1).unwrap();
+    assert_eq!(nodes(0), (alloc::vec![first], true));
+    assert_eq!(nodes(1), (alloc::vec![second], true));
+    assert_eq!(nodes(2), (Vec::new(), false));
+    for chunk in [1, 2, 1024] {
+        assert_eq!(
+            refuse_extent_own_tree_overlap_in_chunks(
+                &f.fs,
+                &mut f.journal,
+                f.number,
+                &f.inode,
+                chunk
+            ),
+            Err(Ext4Error::corrupted().with_operation("inode:owned_block_kind_overlap")),
+            "{chunk} nodes at a time"
+        );
+    }
+    install_external_leaves(&mut f, &[(first, data), (second, data)]);
+    assert_eq!(
+        refuse_extent_own_tree_overlap_in_chunks(&f.fs, &mut f.journal, f.number, &f.inode, 1),
+        Ok(())
+    );
+}
+
 /// A tree's nodes are charged at the groups counted for it, up to one group
 /// per node a step can release, so a step's credits do not depend on how many
 /// nodes the tree has and never charge more than the tree can hold.
