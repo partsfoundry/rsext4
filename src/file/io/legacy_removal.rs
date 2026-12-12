@@ -225,6 +225,7 @@ pub(super) fn commit_legacy_mapping_removal<B: BlockIo>(
     let LegacyMappingTransaction { plan, footprint } = transaction;
     let original_inode = *inode;
     let operation = |fs: &mut Ext4FileSystem, device: &mut Jbd2Dev<B>| {
+        plan.refuse_blocks_freed_twice(fs, device)?;
         let mut updated = original_inode;
         let block_size = fs.block_size() as u32;
         let huge_file_feature = fs

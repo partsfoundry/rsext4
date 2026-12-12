@@ -777,3 +777,64 @@ fn a_removal_past_the_edit_limit_is_stepped_though_its_credits_fit() {
     assert!(f.remove_in_steps(12..268, crate::indirect::LEGACY_STEP_EDIT_LIMIT) > 1);
     assert_eq!(f.mapped(), [0, 1, 2, 3, 5, 6, 7]);
 }
+
+impl Fixture {
+    /// Points single-indirect entry `to` at the physical block of entry
+    /// `from`, so the tree maps one physical block twice.
+    fn duplicate_single_indirect_entry(&mut self, from: usize, to: usize) {
+        let leaf = AbsoluteBN::from(self.inode.i_block[12]);
+        self.journal.read_block(leaf).unwrap();
+        let buffer = self.journal.buffer_mut();
+        let mut pointer = [0u8; 4];
+        pointer.copy_from_slice(&buffer[from * 4..from * 4 + 4]);
+        buffer[to * 4..to * 4 + 4].copy_from_slice(&pointer);
+        self.journal.write_block(leaf, true).unwrap();
+    }
+
+    fn remove_with_restarts(&mut self, range: core::ops::Range<u64>) -> Ext4Result<()> {
+        let allocated = self.allocated();
+        let mut inode = self.inode;
+        let result = remove_legacy_mapping_with_restarts(
+            &mut self.journal,
+            &mut self.fs,
+            self.inode_num,
+            &mut inode,
+            range,
+            LegacyStepLimits {
+                credit_limit: usize::MAX,
+                allocated_blocks: allocated,
+            },
+        );
+        self.inode = inode;
+        result
+    }
+}
+
+/// A step that would free one physical block twice is refused before it
+/// changes anything.
+#[test]
+fn a_block_mapped_twice_in_one_step_is_refused() {
+    let mut f = fixture();
+    f.map_legacy(12..20);
+    f.duplicate_single_indirect_entry(1, 3);
+    let before = f.mapped();
+    let error = f.remove_with_restarts(12..20).unwrap_err();
+    assert_eq!(operation(error), "indirect:duplicate_physical_block");
+    assert_eq!(f.mapped(), before, "the refused step changed nothing");
+}
+
+/// A physical block mapped at both ends of a stepped removal is freed by the
+/// first step that reaches it, and the step that reaches the other mapping
+/// finds it free in the bitmap and is refused.
+#[test]
+fn a_block_mapped_twice_across_steps_is_refused() {
+    let mut f = fixture();
+    f.map_legacy(12..112);
+    f.duplicate_single_indirect_entry(99, 0);
+    let error = f.remove_with_restarts(12..112).unwrap_err();
+    assert_eq!(operation(error), "indirect:duplicate_physical_block");
+    assert!(
+        f.mapped().contains(&12),
+        "the step holding the second mapping changed nothing"
+    );
+}

@@ -9,8 +9,10 @@ use super::{
 };
 use crate::{
     BlockIo, Ext4FileSystem, Jbd2Dev,
+    bitmap::bitmap_utils::test_bit,
     blockdev::TransactionCredits,
     bmalloc::{AbsoluteBN, BGIndex, InodeNumber},
+    cache::bitmap::CacheKey,
     disknode::Ext4Inode,
     endian::{read_u32_le, write_u32_le},
     error::{Ext4Error, Ext4Result},
@@ -120,6 +122,52 @@ impl LegacyTruncatePlan {
             .ok_or_else(Ext4Error::overflow)?;
         inode.set_blocks_count(sectors, block_size, huge_file_feature)?;
         inode.i_block = self.updated_inode_pointers;
+        Ok(())
+    }
+
+    /// Refuses a plan that would free a block twice, or free a block the
+    /// block bitmap already shows free.
+    ///
+    /// Both mean the tree maps one physical block more than once: twice in
+    /// this step, or once here and once in a step that already freed it. A
+    /// removal walks the tree without a set of every block, so this is where
+    /// such a duplicate inside the range is caught, before the step changes
+    /// anything. A duplicate whose other mapping lies outside the range is not
+    /// seen. The plan holds at most one step's blocks, so the check's memory
+    /// is bounded by the step.
+    pub(crate) fn refuse_blocks_freed_twice<B: BlockIo>(
+        &self,
+        filesystem: &mut Ext4FileSystem,
+        device: &mut Jbd2Dev<B>,
+    ) -> Ext4Result<()> {
+        let mut blocks: Vec<AbsoluteBN> = self
+            .data_blocks_to_free
+            .iter()
+            .chain(&self.metadata_blocks_to_free)
+            .copied()
+            .collect();
+        blocks.sort_unstable();
+        if blocks.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(duplicate_physical_block());
+        }
+        for block in blocks {
+            let (group, block_in_group) = filesystem.block_allocator.global_to_group(block)?;
+            let desc = filesystem
+                .get_group_desc(group)
+                .ok_or_else(Ext4Error::corrupted)?;
+            if desc.is_block_bitmap_uninit() {
+                return Err(duplicate_physical_block());
+            }
+            let bitmap_block = AbsoluteBN::new(desc.block_bitmap());
+            let bitmap = filesystem.bitmap_cache.read_without_writeback(
+                device,
+                CacheKey::new_block(group),
+                bitmap_block,
+            )?;
+            if !test_bit(&bitmap, block_in_group.raw()).ok_or_else(Ext4Error::corrupted)? {
+                return Err(duplicate_physical_block());
+            }
+        }
         Ok(())
     }
 
@@ -326,6 +374,10 @@ pub(crate) fn legacy_inode_maps_past<B: BlockIo>(
     }
     let mut reader = LegacyBlockReader::new(filesystem, device, inode_number)?;
     reader.has_pointer_in_range(inode, first_logical, u64::MAX)
+}
+
+fn duplicate_physical_block() -> Ext4Error {
+    Ext4Error::corrupted().with_operation("indirect:duplicate_physical_block")
 }
 
 fn blocks_to_free(plan: &LegacyTruncatePlan) -> Ext4Result<u64> {

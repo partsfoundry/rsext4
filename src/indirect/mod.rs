@@ -216,8 +216,11 @@ impl LegacyInodeBlockCount {
 /// data pointer, including the ones beyond `i_size`, so a bad physical block,
 /// a cycle or a hidden sibling is refused before anything changes. A physical
 /// block mapped twice cannot be seen without holding every block, so this pass
-/// does not prove it; `collect_legacy_inode_ownership`, which delete still
-/// uses, does.
+/// does not prove it. A removal refuses a duplicate inside its range when a
+/// step would free the block a second time
+/// (`LegacyTruncatePlan::refuse_blocks_freed_twice`), but frees a block whose
+/// other mapping lies outside the range. `collect_legacy_inode_ownership`,
+/// which delete still uses, refuses every duplicate.
 pub(crate) fn count_legacy_inode_blocks<B: BlockIo>(
     filesystem: &Ext4FileSystem,
     device: &mut Jbd2Dev<B>,
