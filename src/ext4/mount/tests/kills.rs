@@ -737,6 +737,59 @@ fn a_journal_mapped_in_two_runs_mounts_and_commits() {
     fs.umount(&mut journal).expect("unmount");
 }
 
+/// A journal whose extents follow each other on the device is protected as
+/// one run: the walk gives one run per extent, and the mount joins the runs
+/// it holds while it checks them, so a journal of many adjacent extents, or a
+/// block-mapped one walked a block at a time, holds one run per gap.
+#[test]
+fn adjacent_journal_extents_are_held_as_one_run() {
+    use crate::{
+        disknode::{Ext4Extent, Ext4ExtentHeader},
+        extents_tree::{ExtentNode, ExtentRun, ExtentTree},
+    };
+
+    let read = mount(image(), read_only(), true);
+    let mut journal = read.journal;
+    let mut fs = read.result.expect("read-only mount");
+    let ino = InodeNumber::new(8).unwrap();
+    let mut inode = fs
+        .get_inode_by_num(&mut journal, ino)
+        .expect("journal inode");
+    let found = fs
+        .journal_map(&mut journal, ino, &mut inode, None, None)
+        .expect("walk the journal");
+    let first = found.first_block().expect("an inode journal");
+    let total = found.len() as u32;
+    let half = total / 2;
+    let root = ExtentNode::Leaf {
+        header: Ext4ExtentHeader {
+            eh_magic: Ext4ExtentHeader::EXT4_EXT_MAGIC,
+            eh_entries: 2,
+            eh_max: 4,
+            eh_depth: 0,
+            eh_generation: 0,
+        },
+        entries: vec![
+            Ext4Extent::new(0, first.raw(), half as u16),
+            Ext4Extent::new(half, first.raw() + u64::from(half), (total - half) as u16),
+        ],
+    };
+    ExtentTree::with_filesystem(&mut inode, &fs, ino)
+        .store_root_to_inode(&root)
+        .expect("split the journal into two extents");
+    let mut runs = Vec::new();
+    fs.journal_map(&mut journal, ino, &mut inode, Some(&mut runs), None)
+        .expect("walk the two extents");
+    assert_eq!(
+        runs,
+        [ExtentRun {
+            logical_start: 0,
+            physical_start: first,
+            len: total,
+        }]
+    );
+}
+
 /// After replay the mount walks the journal inode again and refuses a journal
 /// that replay moved: commit and checkpoint would otherwise write through
 /// blocks the replayed image no longer gives the journal.
@@ -758,7 +811,26 @@ fn a_journal_that_replay_moved_is_refused() {
     fs.protect_journal_blocks(&mut journal, ino, Some(&found))
         .expect("the same journal");
 
+    // Maps that look the journal up through the same inode, so each run
+    // agrees, and differ from it only in the inode number or the length.
+    let inode = fs
+        .get_inode_by_num(&mut journal, ino)
+        .expect("journal inode");
+    let through_inode = |number: u32, blocks: usize| {
+        crate::jbd2::JournalMap::from_inode(
+            &fs.superblock,
+            InodeNumber::new(number).unwrap(),
+            &inode,
+            blocks,
+            first,
+        )
+    };
+    let another_inode = through_inode(9, len as usize);
+    let one_block_longer = through_inode(8, len as usize + 1);
+
     for (expected, case) in [
+        (another_inode, "the same blocks under another inode number"),
+        (one_block_longer, "the same inode, one block longer"),
         (
             crate::jbd2::JournalMap::contiguous(first.checked_add(1u32).unwrap(), len),
             "one block further on",
