@@ -14,12 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no free count. Through 0.9.2 it returned `Ok(())` for such a block. A second free of one block
   means the block is mapped twice, and accepting it let the next allocation give the block to a
   second owner. The crate's file operations free inside a metadata transaction, so a refused free
-  rolls the whole operation back: an extent removal, a range shift, a delete or an extended
+  rolls the whole operation back. An extent removal, a range shift, a delete or an extended
   attribute change that reaches a block already free now fails with `Corrupted` and leaves the
   image as it was. `ExtentTree::remove_extent` has no transaction of its own, so the blocks it
-  freed before the refusal stay freed unless its caller wraps it. A caller of `free_block` that relied on the old answer has to handle the error.
-  The check reads only the bitmap, so a block freed through one mapping, allocated again and then
-  freed through a stale mapping is still released.
+  freed before the refusal stay freed unless its caller wraps it. A caller of `free_block` that
+  relied on the old answer has to handle the error. The check reads only the bitmap. A block freed
+  through one mapping, allocated again and then freed through a stale mapping still goes back to
+  the free pool.
 
 ## [0.9.2](https://github.com/rcore-os/tgoskits/compare/rsext4-v0.9.1...rsext4-v0.9.2) - 2026-09-21
 

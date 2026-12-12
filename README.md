@@ -192,17 +192,16 @@ match filesystem.freeze()? {
   again after replay, the mount walks the journal once and holds one entry for each physically
   discontiguous run, to refuse a device block the journal names twice. With block validity on, the
   system zones keep those entries until unmount, as Linux's do.
-- `Ext4FileSystem::free_block` refuses a block whose bit is already clear, with `Corrupted`, and
-  every operation in the crate that frees blocks runs inside a metadata transaction, so the refused
-  operation changes nothing. A legacy (indirect-block) truncate or punch validates the inode's tree
-  without keeping a set of its physical blocks, which keeps the removal's memory bounded (#211); a
-  tree that maps one block twice inside the range is refused at the step that would free it a
-  second time, after earlier steps have committed. A block mapped once inside the range and once
-  outside it is freed by the removal while the other mapping still uses it. A later free through
-  that mapping is refused, but if the block is allocated again in between, its bit is set when the
-  stale mapping frees it, and that free releases the new owner's block. Only a map of which inode
-  owns each block would catch that; Linux and FreeBSD do not keep one either. Delete keeps the set
-  and refuses such a tree.
+- `Ext4FileSystem::free_block` refuses a block whose bit is already clear, with `Corrupted`. Every
+  operation in the crate that frees blocks runs inside a metadata transaction, so a refusal rolls
+  the operation back. A legacy (indirect-block) truncate or punch validates the inode's tree without
+  keeping a set of its physical blocks, which keeps the removal's memory bounded (#211). It refuses
+  a tree that maps one block twice inside the range at the step that would free it a second time,
+  after earlier steps have committed. A block mapped once inside the range and once outside it
+  leaves with the removal while the other mapping still uses it. A later free through that mapping
+  fails, unless an allocation in between took the block: then its bit reads set, and the stale free
+  releases the new owner's block. Only a map of which inode owns each block would catch that, and
+  Linux and FreeBSD keep none either. Delete keeps the set and refuses such a tree.
 - `ExtentTree::remove_extent` frees blocks without a metadata transaction of its own. If it fails
   part way, including at a refused free, the blocks it freed before the failure stay freed. The
   crate's own truncate, punch and collapse call it inside a transaction; a caller that uses it
