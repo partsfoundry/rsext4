@@ -9,7 +9,7 @@ use crate::{
     disknode::Ext4Inode,
     error::{Ext4Error, Ext4Result},
     extents_tree::{ExtentTree, ExtentTreeItem},
-    loopfile::resolve_inode_block_with_reader,
+    indirect::visit_legacy_inode_blocks_with_reader,
     superblock::Ext4Superblock,
 };
 
@@ -187,9 +187,9 @@ fn collect_extent_mappings<B: BlockIo>(
     Ok(())
 }
 
-/// Adds the legacy blocks that overlap the query, one block at a time: a
-/// legacy file may map more blocks than the range holds, and only the blocks
-/// that overlap the range are kept.
+/// Adds the legacy blocks that overlap the query, walking only the pointer
+/// blocks that exist and reach it, so a long range over a small or sparse
+/// file costs what the file maps, not the length of the range.
 fn collect_legacy_mappings<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     filesystem: &mut Ext4FileSystem,
@@ -200,16 +200,13 @@ fn collect_legacy_mappings<B: BlockIo>(
 ) -> Ext4Result<()> {
     let first_block = query.start / query.block_size;
     let logical_limit = query.end.div_ceil(query.block_size);
-    let mut logical_block = u32::try_from(first_block).unwrap_or(u32::MAX);
-    while u64::from(logical_block) < logical_limit {
-        let physical_block = resolve_inode_block_with_reader(
-            crate::ext4::BlockMapContext::from_filesystem(filesystem),
-            device,
-            inode_number,
-            inode,
-            logical_block,
-        )?;
-        if let Some(physical_block) = physical_block {
+    visit_legacy_inode_blocks_with_reader(
+        crate::ext4::BlockMapContext::from_filesystem(filesystem),
+        device,
+        inode_number,
+        inode,
+        first_block..logical_limit,
+        &mut |logical_block, physical_block| {
             let logical_start = u64::from(logical_block)
                 .checked_mul(query.block_size)
                 .ok_or_else(Ext4Error::overflow)?;
@@ -227,14 +224,9 @@ fn collect_legacy_mappings<B: BlockIo>(
                     state: FileExtentState::Initialized,
                     merged: true,
                 },
-            )?;
-        }
-        if logical_block == u32::MAX {
-            break;
-        }
-        logical_block += 1;
-    }
-    Ok(())
+            )
+        },
+    )
 }
 
 /// Gathers the mappings a query returns, in logical order.
