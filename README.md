@@ -189,11 +189,11 @@ match filesystem.freeze()? {
   of 4 KiB blocks, and up to one entry per block of the device for a crafted image. Every other
   reader looks blocks up when it reaches them (#204).
 - A legacy (indirect-block) truncate or punch validates the inode's tree without keeping a set of
-  its physical blocks, which is what keeps the removal's memory bounded (#211). A tree that maps one
-  physical block twice inside the range is refused at the step that would free it a second time,
-  after earlier steps have committed. One mapped once inside the range and once outside it is not
-  refused: the removal frees the block while the mapping outside still uses it, and the next
-  allocation of that block links two files. Linux and FreeBSD do not check this either; refusing it
+  its physical blocks, which is what keeps the removal's memory bounded (#211). The removal refuses
+  a tree that maps one physical block twice inside the range at the step that would free it a second
+  time, after earlier steps have committed. It does not refuse one that maps a block once inside the
+  range and once outside it: the removal frees the block while the mapping outside still uses it,
+  and the next allocation of that block links two files. Linux and FreeBSD do not check this either; refusing it
   would take a bitmap of the device's blocks. Delete keeps the set and refuses such a tree.
 - The crate's names, comments and documentation follow upstream's conventions, not those of the
   other crates that share these workflows, because a change written to upstream's conventions can go
