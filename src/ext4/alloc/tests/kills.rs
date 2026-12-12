@@ -1,6 +1,6 @@
 //! Tests that pin the allocator's bookkeeping: the high halves of the free
 //! counts, the inode table's unused tail, the checksum checks on the bitmaps,
-//! the errors it passes on and the ones it absorbs, and the group searches.
+//! the errors it passes on, refuses and absorbs, and the group searches.
 //!
 //! Each test builds the filesystem state directly. Every group has its block
 //! bitmap at `10 + 4 * group`, its inode bitmap one block later and its inode
@@ -227,16 +227,47 @@ fn freeing_a_block_keeps_the_high_halves_of_both_free_counts() {
 }
 
 #[test]
-fn freeing_a_free_block_changes_nothing() {
+fn freeing_a_free_block_is_refused_and_changes_nothing() {
     let mut dev = device();
     let mut fs = filesystem(1, 16, 8);
     set_bitmap(&mut dev, 10, 0b0000_0001);
     set_group_free_blocks(&mut fs, 0, 15);
     set_superblock_free_blocks(&mut fs, 15);
 
-    fs.free_block(&mut dev, AbsoluteBN::new(5)).unwrap();
+    let error = fs.free_block(&mut dev, AbsoluteBN::new(5)).unwrap_err();
+    assert_eq!(error.kind(), Ext4ErrorKind::Corrupted);
+    assert_eq!(
+        error.context(),
+        Some(ErrorContext::Operation {
+            op: "free_block:already_free"
+        })
+    );
     assert_eq!(fs.group_descs[0].free_blocks_count(), 15);
     assert_eq!(fs.superblock.free_blocks_count(), 15);
+
+    // The block in use beside it is still freed.
+    fs.free_block(&mut dev, AbsoluteBN::new(0)).unwrap();
+    assert_eq!(fs.group_descs[0].free_blocks_count(), 16);
+    assert_eq!(fs.superblock.free_blocks_count(), 16);
+}
+
+#[test]
+fn freeing_a_free_block_checks_the_bitmap_checksum_first() {
+    let mut dev = device();
+    let mut fs = filesystem(1, 16, 8);
+    with_metadata_checksums(&mut fs);
+    set_bitmap(&mut dev, 10, 0b0000_0001);
+    set_group_free_blocks(&mut fs, 0, 15);
+
+    let error = fs.free_block(&mut dev, AbsoluteBN::new(5)).unwrap_err();
+    assert_eq!(error.kind(), Ext4ErrorKind::ChecksumMismatch);
+
+    seal_bitmaps(&mut fs, &mut dev, 0);
+    let checksum = fs.group_descs[0].bg_block_bitmap_csum_lo;
+    let error = fs.free_block(&mut dev, AbsoluteBN::new(5)).unwrap_err();
+    assert_eq!(error.kind(), Ext4ErrorKind::Corrupted);
+    assert_eq!(fs.group_descs[0].free_blocks_count(), 15);
+    assert_eq!(fs.group_descs[0].bg_block_bitmap_csum_lo, checksum);
 }
 
 #[test]

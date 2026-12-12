@@ -130,8 +130,31 @@ fn single_block_runs(blocks: Vec<AbsoluteBN>) -> Ext4Result<Vec<BlockRun>> {
     Ok(runs)
 }
 
+/// The blocks of `runs`, sorted by start, as runs that share no block, each
+/// trimmed to start past the runs before it.
+///
+/// Extents of a corrupt image may map one block more than once. The inode
+/// being reaped is the only owner its walk saw, so each such block is freed
+/// once; a second free would be refused, since `free_block` refuses a block
+/// that is already free.
+fn disjoint_runs(runs: Vec<BlockRun>) -> Vec<BlockRun> {
+    let mut covered_end = 0;
+    let mut disjoint = Vec::with_capacity(runs.len());
+    for run in runs {
+        if run.end() <= covered_end {
+            continue;
+        }
+        let start = run.start.max(covered_end);
+        // The trimmed run is no longer than `run`, so its length fits.
+        let len = (run.end() - start) as u32;
+        disjoint.push(BlockRun { start, len });
+        covered_end = run.end();
+    }
+    disjoint
+}
+
 /// Whether a run of `first` shares a block with a run of `second`, both
-/// sorted by start. Runs within one list may overlap each other.
+/// sorted by start.
 fn runs_overlap(first: &[BlockRun], second: &[BlockRun]) -> bool {
     let (mut i, mut j) = (0, 0);
     while let (Some(a), Some(b)) = (first.get(i), second.get(j)) {
@@ -248,9 +271,9 @@ fn inode_owned_blocks<B: BlockIo>(
         mapped_runs
     };
     data.sort_unstable();
-    data.dedup();
+    let data = disjoint_runs(data);
     metadata.sort_unstable();
-    metadata.dedup();
+    let metadata = disjoint_runs(metadata);
     if runs_overlap(&data, &metadata) {
         return Err(Ext4Error::corrupted().with_operation("inode:owned_block_kind_overlap"));
     }
