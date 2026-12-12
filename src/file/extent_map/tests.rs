@@ -93,3 +93,15 @@ fn the_legacy_limit_with_huge_files_stops_one_block_below_two_to_the_forty_eight
         1_152_903_912_152_358_912
     );
 }
+
+#[test]
+fn a_query_covers_the_blocks_its_first_and_last_bytes_lie_in() {
+    let query = |start, end| ExtentQuery {
+        start,
+        end,
+        block_size: 1024,
+    };
+    assert_eq!(query(0, 1).blocks(), 0..1);
+    assert_eq!(query(3 * 1024 + 1, 5 * 1024).blocks(), 3..5);
+    assert_eq!(query(3 * 1024, 5 * 1024 + 1).blocks(), 3..6);
+}

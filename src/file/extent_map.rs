@@ -137,6 +137,14 @@ struct ExtentQuery {
     block_size: u64,
 }
 
+impl ExtentQuery {
+    /// The logical blocks the query's bytes touch: from the block holding its
+    /// first byte to the one past the block holding its last.
+    fn blocks(&self) -> core::ops::Range<u64> {
+        self.start / self.block_size..self.end.div_ceil(self.block_size)
+    }
+}
+
 /// Adds the extents that overlap the query, one at a time, stopping at the
 /// first that starts past its end.
 fn collect_extent_mappings<B: BlockIo>(
@@ -198,14 +206,12 @@ fn collect_legacy_mappings<B: BlockIo>(
     query: ExtentQuery,
     mappings: &mut ExtentCollector,
 ) -> Ext4Result<()> {
-    let first_block = query.start / query.block_size;
-    let logical_limit = query.end.div_ceil(query.block_size);
     visit_legacy_inode_blocks_with_reader(
         crate::ext4::BlockMapContext::from_filesystem(filesystem),
         device,
         inode_number,
         inode,
-        first_block..logical_limit,
+        query.blocks(),
         &mut |logical_block, physical_block| {
             let logical_start = u64::from(logical_block)
                 .checked_mul(query.block_size)
