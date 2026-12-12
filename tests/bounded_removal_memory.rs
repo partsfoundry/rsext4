@@ -1,5 +1,7 @@
 //! Truncate, punch, collapse, insert and an extent query each hold a bounded
-//! amount of memory, however many extents the file has.
+//! amount of memory, however many extents the file has, and a removal of many
+//! extents commits in few transactions, which the disk counts by the journal
+//! commit blocks written to it.
 //!
 //! Each case fills a file with unwritten extents, one block apart so that no
 //! two merge, and measures the most heap held at once while the operation
@@ -17,7 +19,7 @@
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::Rc,
     sync::{
         Mutex,
@@ -61,7 +63,11 @@ const DISK_BYTES: usize = 128 << 20;
 const PENDING_CHECKPOINT_BYTES: usize = 64 << 10;
 
 #[derive(Clone)]
-struct Disk(Rc<RefCell<Vec<u8>>>);
+struct Disk(Rc<RefCell<Vec<u8>>>, Rc<Cell<usize>>);
+
+/// The header of a journal commit block: the journal magic, then block type 2,
+/// both big-endian.
+const COMMIT_BLOCK_HEADER: [u8; 8] = [0xc0, 0x3b, 0x39, 0x98, 0, 0, 0, 2];
 
 impl BlockIo for Disk {
     fn geometry(&self) -> DeviceGeometry {
@@ -84,6 +90,13 @@ impl BlockIo for Disk {
     fn write(&mut self, bytes: &[u8], sector: SectorId, _count: u32) -> Ext4Result<()> {
         let start = sector.raw() as usize * SECTOR;
         self.0.borrow_mut()[start..start + bytes.len()].copy_from_slice(bytes);
+        if start % BLOCK as usize == 0 {
+            let commits = bytes
+                .chunks(BLOCK as usize)
+                .filter(|block| block.starts_with(&COMMIT_BLOCK_HEADER))
+                .count();
+            self.1.set(self.1.get() + commits);
+        }
         Ok(())
     }
 
@@ -110,10 +123,19 @@ enum Operation {
     Extents,
 }
 
-/// The most heap one operation holds at once on a file of `extents` unwritten
-/// extents, past what the mount held before the call.
-fn operation_peak_bytes(operation: Operation, extents: u64) -> usize {
-    let disk = Disk(Rc::new(RefCell::new(vec![0; DISK_BYTES])));
+/// What one operation cost on a file of unwritten extents.
+struct Cost {
+    /// The most heap the operation held at once, past what the mount held
+    /// before the call.
+    peak_bytes: usize,
+    /// The journal transactions the operation committed.
+    commits: usize,
+}
+
+/// What one operation costs on a file of `extents` unwritten extents.
+fn operation_cost(operation: Operation, extents: u64) -> Cost {
+    let commits = Rc::new(Cell::new(0));
+    let disk = Disk(Rc::new(RefCell::new(vec![0; DISK_BYTES])), commits.clone());
     let disk = format(disk, TestClock, MkfsOptions::default()).unwrap();
     let mut filesystem = Ext4::mount(
         disk,
@@ -148,6 +170,7 @@ fn operation_peak_bytes(operation: Operation, extents: u64) -> usize {
 
     let before = LIVE_BYTES.load(Ordering::Relaxed);
     PEAK_BYTES.store(before, Ordering::Relaxed);
+    let commits_before = commits.get();
     match operation {
         Operation::Truncate => filesystem.truncate_inode(number, 0).unwrap(),
         Operation::Punch => filesystem
@@ -166,10 +189,16 @@ fn operation_peak_bytes(operation: Operation, extents: u64) -> usize {
             assert!(map.complete);
         }
     }
-    let peak = PEAK_BYTES.load(Ordering::Relaxed) - before;
+    let peak_bytes = PEAK_BYTES.load(Ordering::Relaxed) - before;
+    // A commit the operation leaves to the next sync is still its own.
+    filesystem.sync().unwrap();
+    let cost = Cost {
+        peak_bytes,
+        commits: commits.get() - commits_before,
+    };
 
     filesystem.unmount().unwrap();
-    peak
+    cost
 }
 
 /// A file fragmented into many extents once held every one of them in a list
@@ -190,11 +219,28 @@ fn the_heap_a_mapping_operation_holds_does_not_grow_with_the_extents_of_the_file
         Operation::Insert,
         Operation::Extents,
     ] {
-        let small = operation_peak_bytes(operation, 1200);
-        let large = operation_peak_bytes(operation, 4800);
+        let small = operation_cost(operation, 1200).peak_bytes;
+        let large = operation_cost(operation, 4800).peak_bytes;
         assert!(
             large <= small + (32 << 10) && large < (64 << 10),
             "{operation:?}: {large} bytes for 4800 extents, {small} for 1200"
+        );
+    }
+}
+
+/// A removal of more extents than one plan holds goes in steps, and each step
+/// holds as many extents as its credits allow, up to 64. Measured here, a
+/// punch of 1025 one-block extents commits 17 transactions and a truncate 18,
+/// where one extent a step took 1026. The bound is one step for each 64
+/// extents, and one more.
+#[test]
+fn a_removal_of_more_extents_than_a_plan_holds_commits_in_few_steps() {
+    let _guard = ONE_AT_A_TIME.lock().unwrap();
+    for operation in [Operation::Truncate, Operation::Punch] {
+        let commits = operation_cost(operation, 1025).commits;
+        assert!(
+            (1..=1025usize.div_ceil(64) + 1).contains(&commits),
+            "{operation:?}: 1025 extents took {commits} commits"
         );
     }
 }
