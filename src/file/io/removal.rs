@@ -536,11 +536,13 @@ fn extent_removal_chunk_credits(
 /// A step removes the blocks of as many extents as its credits allow, each
 /// lying in one block group and at most 32768, and commits on its own. The
 /// inode stays on the orphan list throughout, so after a power loss between two
-/// steps, recovery at mount finds what is left mapped and resumes the reap. One
-/// walk checks every node of the tree before anything changes, and each step
-/// searches for the extent it removes, so no list of the tree is ever held:
-/// memory does not grow with the file, and neither does the work a step spends
-/// on the tree.
+/// steps, recovery at mount finds what is left mapped and resumes the reap.
+/// Before anything changes, every node of the tree is read and checked, and an
+/// extent that shares a block with one of the tree's nodes is refused; each
+/// step then searches for the extent it removes. The overlap check holds a
+/// fixed number of nodes at a time and no step holds a list of the tree or of
+/// its extents, so memory does not grow with the file, and neither does the
+/// work a step spends on the tree.
 pub(super) fn remove_every_extent_mapping_for_reap<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     fs: &mut Ext4FileSystem,
@@ -548,10 +550,11 @@ pub(super) fn remove_every_extent_mapping_for_reap<B: BlockIo>(
     inode: &mut Ext4Inode,
     full_end: u64,
 ) -> Ext4Result<()> {
-    let mut inode_copy = *inode;
-    // The visitor never breaks, so the walk reads and checks every node.
-    let _ = ExtentTree::with_filesystem(&mut inode_copy, fs, inode_num)
-        .walk(device, |_| Ok(ControlFlow::Continue(())))?;
+    // The planned path refuses an extent that overruns one of the inode's own
+    // tree blocks; a file too large to plan takes this path, so check the same
+    // overlap here before a step frees the block. Its first walk over the
+    // extents reads and checks every node unless it refuses first.
+    crate::file::delete::refuse_extent_own_tree_overlap(fs, device, inode_num, inode)?;
     let credit_limit = device.transaction_credit_limit()?.unwrap_or(usize::MAX);
     remove_extent_mapping_with_restarts(device, fs, inode_num, inode, 0, full_end, credit_limit)
 }
