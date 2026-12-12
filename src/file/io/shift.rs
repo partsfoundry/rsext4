@@ -179,6 +179,10 @@ fn shifted_extent_footprint<B: BlockIo>(
         old_nodes: 0,
     };
     let mut slices = Vec::new();
+    // Each leaf is checked for order when it is read, but not against the
+    // next one. The shift finds extents by lookup, which would skip one that
+    // starts inside its predecessor, so the walk that counts them refuses it.
+    let mut previous_end = 0u64;
     let _ = tree.walk(device, |item| {
         match item {
             ExtentTreeItem::Node(block) => {
@@ -189,6 +193,10 @@ fn shifted_extent_footprint<B: BlockIo>(
                 add_allocation_group(fs, &mut footprint.released_groups, block)?;
             }
             ExtentTreeItem::Extent(extent) => {
+                if u64::from(extent.ee_block) < previous_end {
+                    return Err(Ext4Error::corrupted().with_operation("extent:overlap_or_order"));
+                }
+                previous_end = u64::from(extent.ee_block) + u64::from(extent.len());
                 slices.clear();
                 let removed = transform_extent(&mut slices, &extent, transform)?;
                 footprint.mappings = footprint
