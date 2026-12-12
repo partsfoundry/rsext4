@@ -17,7 +17,7 @@ struct Device {
 impl Device {
     fn put_pointers(&mut self, block: u64, pointers: &[u32]) {
         let mut bytes = vec![0; BLOCK_SIZE];
-        for (slot, pointer) in bytes.chunks_exact_mut(4).zip(pointers) {
+        for (slot, pointer) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(pointers) {
             slot.copy_from_slice(&pointer.to_le_bytes());
         }
         self.blocks.insert(block, bytes);

@@ -46,8 +46,9 @@ pub(crate) struct JournalMap {
 enum Layout {
     /// Addressed from the journal's start.
     Implicit,
-    /// The journal inode, looked up through its block map.
-    Inode(JournalInode),
+    /// The journal inode, looked up through its block map. Boxed: the
+    /// superblock and inode it carries make it far larger than the others.
+    Inode(alloc::boxed::Box<JournalInode>),
     /// Runs given whole, for tests that install a journal without an inode.
     #[cfg(test)]
     Runs(alloc::vec::Vec<ExtentRun>),
@@ -83,13 +84,13 @@ impl JournalMap {
         first: AbsoluteBN,
     ) -> Self {
         Self::with_layout(
-            Layout::Inode(JournalInode {
+            Layout::Inode(alloc::boxed::Box::new(JournalInode {
                 superblock: *superblock,
                 zones: SystemZoneMap::default(),
                 number,
                 inode: *inode,
                 first,
-            }),
+            })),
             blocks,
         )
     }
