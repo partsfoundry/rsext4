@@ -135,10 +135,10 @@ src/file/create.rs:533 # the file type bits and the permission bits of the mode 
 src/file/create.rs:534 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
 src/file/create.rs:535 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
 src/file/create.rs:536 # the file type bits and the permission bits of the mode never share a set bit, so `^` composes the mode as `|` does
-src/file/delete.rs:750 # the record at the wanted offset is handled just above, so an offset equal to it never reaches this test and `>=` is the same as `>`; the `==` variant is killed by the corrupt-record-after-the-offset test
-src/file/delete.rs:1045 # the rounded minimum length is only compared against a record length that the alignment and name-fit checks have already bounded, so a wrong rounding mask cannot change a result
-src/file/delete.rs:1058 # a record longer than the block is always also caught by the last-valid-start check on the next line, and a record shorter than its minimum by the alignment or name-fit checks, so neither half of this pair can decide alone
-src/file/delete.rs:1154 # the checksum verifier rejects a block without the tail, so this earlier tail test never decides alone
+src/file/delete.rs:773 # the record at the wanted offset is handled just above, so an offset equal to it never reaches this test and `>=` is the same as `>`; the `==` variant is killed by the corrupt-record-after-the-offset test
+src/file/delete.rs:1068 # the rounded minimum length is only compared against a record length that the alignment and name-fit checks have already bounded, so a wrong rounding mask cannot change a result
+src/file/delete.rs:1081 # a record longer than the block is always also caught by the last-valid-start check on the next line, and a record shorter than its minimum by the alignment or name-fit checks, so neither half of this pair can decide alone
+src/file/delete.rs:1177 # the checksum verifier rejects a block without the tail, so this earlier tail test never decides alone
 src/file/io/preallocate.rs:77 # find_extent_at_or_after returns only an extent that ends past the block it is asked for, so when the extent starts at or before that block the block is always inside it and `<=` on the end changes no decision
 src/file/io/removal.rs:30 # a range that meets an end of the extent adds no entry, so hole_splits_node counts no block for it and the answer is the same; the other mutants fail only_the_step_inside_an_extent_splits_a_full_node
 src/file/io/removal.rs:577 # each pass removes the extents below the cursor it ends at and cuts any extent that crosses full_end there, so the extra pass at cursor equal to full_end plans no extent and stops without a change
