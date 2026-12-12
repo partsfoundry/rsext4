@@ -663,3 +663,218 @@ fn only_the_first_group_must_have_initialized_bitmaps() {
         assert!(layout(bytes).1.is_err());
     }
 }
+
+/// A journal whose blocks map in two physically discontiguous runs mounts and
+/// commits, so replay, commit and checkpoint translate both runs. `mke2fs`
+/// writes a one-run journal; this crafts the second run out of the image's
+/// free tail and moves the journal superblock there.
+#[test]
+fn a_journal_mapped_in_two_runs_mounts_and_commits() {
+    use crate::{
+        disknode::{Ext4Extent, Ext4ExtentHeader},
+        extents_tree::{ExtentNode, ExtentTree},
+        loopfile::resolve_inode_block,
+        mkfile,
+    };
+
+    let bytes = image();
+    let read = mount(bytes, read_only(), true);
+    let mut journal = read.journal;
+    let mut fs = read.result.expect("read-only mount");
+    let ino = InodeNumber::new(8).unwrap();
+    let mut inode = fs
+        .get_inode_by_num(&mut journal, ino)
+        .expect("journal inode");
+    let total = inode.size().div_ceil(BLOCK as u64);
+    assert!(total >= 2, "the journal must need two runs");
+    let first = resolve_inode_block(&fs, &mut journal, ino, &mut inode, 0)
+        .expect("resolve journal")
+        .expect("journal block");
+    journal.read_block(first).expect("journal superblock");
+    let journal_superblock = journal.buffer().to_vec();
+    let first_len = total / 2;
+    let second_len = total - first_len;
+    let second_start = AbsoluteBN::new(BLOCKS as u64 - second_len);
+    assert!(
+        second_start.raw() >= first.raw() + total,
+        "the crafted run must clear the journal"
+    );
+
+    let mut journal = wrap(journal.into_inner().bytes, true);
+    journal
+        .write_blocks_durable(&journal_superblock, second_start, 1)
+        .expect("copy journal superblock");
+    let mut fs = Ext4FileSystem::mount(&mut journal).expect("mount");
+    let mut inode = fs
+        .get_inode_by_num(&mut journal, ino)
+        .expect("journal inode");
+    let root = ExtentNode::Leaf {
+        header: Ext4ExtentHeader {
+            eh_magic: Ext4ExtentHeader::EXT4_EXT_MAGIC,
+            eh_entries: 2,
+            eh_max: 4,
+            eh_depth: 0,
+            eh_generation: 0,
+        },
+        entries: vec![
+            Ext4Extent::new(0, first.raw(), first_len as u16),
+            Ext4Extent::new(first_len as u32, second_start.raw(), second_len as u16),
+        ],
+    };
+    ExtentTree::with_filesystem(&mut inode, &fs, ino)
+        .store_root_to_inode(&root)
+        .expect("store journal extents");
+    fs.modify_inode(&mut journal, ino, |stored| *stored = inode)
+        .expect("write journal inode");
+    fs.umount(&mut journal).expect("unmount");
+
+    // A writable mount now commits and checkpoints through both runs.
+    let mut journal = wrap(journal.into_inner().bytes, true);
+    let mut fs = Ext4FileSystem::mount(&mut journal).expect("mount the two-run journal");
+    mkfile(&mut journal, &mut fs, "/x", None, None).expect("create a file");
+    fs.sync_filesystem(&mut journal)
+        .expect("commit through both runs");
+    fs.umount(&mut journal).expect("unmount");
+}
+
+/// A journal whose extents follow each other on the device is protected as
+/// one run: the walk gives one run per extent, and the mount joins the runs
+/// it holds while it checks them, so a journal of many adjacent extents, or a
+/// block-mapped one walked a block at a time, holds one run per gap.
+#[test]
+fn adjacent_journal_extents_are_held_as_one_run() {
+    use crate::{
+        disknode::{Ext4Extent, Ext4ExtentHeader},
+        extents_tree::{ExtentNode, ExtentRun, ExtentTree},
+    };
+
+    let read = mount(image(), read_only(), true);
+    let mut journal = read.journal;
+    let mut fs = read.result.expect("read-only mount");
+    let ino = InodeNumber::new(8).unwrap();
+    let mut inode = fs
+        .get_inode_by_num(&mut journal, ino)
+        .expect("journal inode");
+    let found = fs
+        .journal_map(&mut journal, ino, &mut inode, None, None)
+        .expect("walk the journal");
+    let first = found.first_block().expect("an inode journal");
+    let total = found.len() as u32;
+    let half = total / 2;
+    let root = ExtentNode::Leaf {
+        header: Ext4ExtentHeader {
+            eh_magic: Ext4ExtentHeader::EXT4_EXT_MAGIC,
+            eh_entries: 2,
+            eh_max: 4,
+            eh_depth: 0,
+            eh_generation: 0,
+        },
+        entries: vec![
+            Ext4Extent::new(0, first.raw(), half as u16),
+            Ext4Extent::new(half, first.raw() + u64::from(half), (total - half) as u16),
+        ],
+    };
+    ExtentTree::with_filesystem(&mut inode, &fs, ino)
+        .store_root_to_inode(&root)
+        .expect("split the journal into two extents");
+    let mut runs = Vec::new();
+    fs.journal_map(&mut journal, ino, &mut inode, Some(&mut runs), None)
+        .expect("walk the two extents");
+    assert_eq!(
+        runs,
+        [ExtentRun {
+            logical_start: 0,
+            physical_start: first,
+            len: total,
+        }]
+    );
+}
+
+/// After replay the mount walks the journal inode again and refuses a journal
+/// that replay moved: commit and checkpoint would otherwise write through
+/// blocks the replayed image no longer gives the journal.
+#[test]
+fn a_journal_that_replay_moved_is_refused() {
+    let bytes = image();
+    let read = mount(bytes, read_only(), true);
+    let mut journal = read.journal;
+    let mut fs = read.result.expect("read-only mount");
+    let ino = InodeNumber::new(8).unwrap();
+    // The mount gave the journal its zones; these walks check placement only.
+    fs.system_zones = SystemZoneMap::default();
+    let found = fs
+        .protect_journal_blocks(&mut journal, ino, None)
+        .expect("walk the journal");
+    let first = found.first_block().expect("an inode journal");
+    let len = found.len() as u32;
+
+    fs.protect_journal_blocks(&mut journal, ino, Some(&found))
+        .expect("the same journal");
+
+    // Maps that look the journal up through the same inode, so each run
+    // agrees, and differ from it only in the inode number or the length.
+    let inode = fs
+        .get_inode_by_num(&mut journal, ino)
+        .expect("journal inode");
+    let through_inode = |number: u32, blocks: usize| {
+        crate::jbd2::JournalMap::from_inode(
+            &fs.superblock,
+            InodeNumber::new(number).unwrap(),
+            &inode,
+            blocks,
+            first,
+        )
+    };
+    let another_inode = through_inode(9, len as usize);
+    let one_block_longer = through_inode(8, len as usize + 1);
+
+    for (expected, case) in [
+        (another_inode, "the same blocks under another inode number"),
+        (one_block_longer, "the same inode, one block longer"),
+        (
+            crate::jbd2::JournalMap::contiguous(first.checked_add(1u32).unwrap(), len),
+            "one block further on",
+        ),
+        (
+            crate::jbd2::JournalMap::contiguous(first, len - 1),
+            "one block shorter",
+        ),
+    ] {
+        let error = fs
+            .protect_journal_blocks(&mut journal, ino, Some(&expected))
+            .expect_err(case);
+        assert!(
+            matches!(
+                error.context(),
+                Some(crate::error::ErrorContext::Operation {
+                    op: "journal:mapping_changed_during_replay"
+                })
+            ),
+            "{case}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_journal_naming_a_device_block_twice_is_refused() {
+    let run = |logical_start, physical_start, len| crate::extents_tree::ExtentRun {
+        logical_start,
+        physical_start: AbsoluteBN::new(physical_start),
+        len,
+    };
+    let mut apart = [run(4, 60, 2), run(0, 40, 4)];
+    refuse_journal_blocks_named_twice(&mut apart).expect("runs apart");
+    let mut touching = [run(4, 44, 2), run(0, 40, 4)];
+    refuse_journal_blocks_named_twice(&mut touching).expect("runs that touch");
+    let mut overlapping = [run(4, 43, 2), run(0, 40, 4)];
+    let error = refuse_journal_blocks_named_twice(&mut overlapping).unwrap_err();
+    assert!(
+        matches!(
+            error.context(),
+            Some(ErrorContext::Operation {
+                op: "journal:duplicate_block"
+            })
+        ),
+        "{error:?}"
+    );
+}

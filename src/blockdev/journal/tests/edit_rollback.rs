@@ -173,7 +173,7 @@ fn rejects_an_empty_journal_mapping() {
     let mut dev = Jbd2Dev::initial_jbd2dev(0, MemBlockDev::new(256), true);
 
     let error = dev
-        .set_journal_superblock_with_mapping(JournalSuperBlock::default(), Vec::new())
+        .set_journal_superblock_with_mapping(JournalSuperBlock::default(), JournalMap::empty())
         .expect_err("empty journal mappings are corrupt");
 
     assert_eq!(error, Ext4Error::corrupted());

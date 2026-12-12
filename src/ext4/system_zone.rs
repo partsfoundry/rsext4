@@ -5,8 +5,9 @@ use alloc::{sync::Arc, vec::Vec};
 use crate::{
     bitmap::bitmap_utils::set_bit,
     blockgroup_description::Ext4GroupDesc,
-    bmalloc::{AbsoluteBN, InodeNumber},
+    bmalloc::InodeNumber,
     error::{Ext4Error, Ext4Result},
+    extents_tree::ExtentRun,
     superblock::Ext4Superblock,
 };
 
@@ -72,16 +73,23 @@ impl SystemZoneMap {
         Self::finish(superblock.blocks_count(), zones)
     }
 
-    pub(crate) fn with_owned_blocks(
+    /// Adds the blocks of `runs`, which an inode owns, to the protected zones.
+    /// A run keeps the journal's ownership in one entry per physical extent,
+    /// not one per block.
+    pub(crate) fn with_owned_runs(
         &self,
         superblock: &Ext4Superblock,
         owner: InodeNumber,
-        blocks: &[AbsoluteBN],
+        runs: &[ExtentRun],
     ) -> Ext4Result<Self> {
         let mut zones = self.zones.to_vec();
-        zones.reserve(blocks.len());
-        for block in blocks {
-            zones.push(SystemZone::new(block.raw(), 1, Some(owner))?);
+        zones.reserve(runs.len());
+        for run in runs {
+            zones.push(SystemZone::new(
+                run.physical_start.raw(),
+                u64::from(run.len),
+                Some(owner),
+            )?);
         }
         Self::finish(superblock.blocks_count(), zones)
     }
