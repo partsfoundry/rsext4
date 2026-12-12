@@ -141,8 +141,11 @@ impl Fixture {
             .fs
             .get_inode_by_num(&mut self.dev, inode_number)
             .expect("inode");
+        // The read may write, so it runs before the bytes are borrowed.
+        let data = path.map(|path| read_file(&mut self.dev, &mut self.fs, path, 1 << 20).unwrap());
+        let device = self.bytes.borrow().clone();
         State {
-            device: self.bytes.borrow().clone(),
+            device,
             free_blocks: self.fs.superblock.free_blocks_count(),
             group_free_blocks: self
                 .fs
@@ -151,7 +154,7 @@ impl Fixture {
                 .map(|desc| desc.free_blocks_count())
                 .collect(),
             inode: format!("{inode:?}"),
-            data: path.map(|path| read_file(&mut self.dev, &mut self.fs, path, 1 << 20).unwrap()),
+            data,
         }
     }
 }
