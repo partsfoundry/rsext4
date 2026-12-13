@@ -8,7 +8,7 @@ why the patch drops both.
 Expected to fail: the slice index of the leaf entry.
 
 diff --git a/src/extents_tree/parse.rs b/src/extents_tree/parse.rs
-index e146568..c6d9ee3 100644
+index e146568264..c6d9ee36fb 100644
 --- a/src/extents_tree/parse.rs
 +++ b/src/extents_tree/parse.rs
 @@ -50,7 +50,8 @@ impl<'a> ExtentTree<'a> {

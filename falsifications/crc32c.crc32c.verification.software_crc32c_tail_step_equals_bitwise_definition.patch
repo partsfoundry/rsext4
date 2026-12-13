@@ -6,7 +6,7 @@ buffer shorter than eight bytes, and the tail of every longer one, gets a wrong 
 Expected to fail: the harness's first `assert_eq!`, the step against the bitwise definition.
 
 diff --git a/src/crc32c/crc32c.rs b/src/crc32c/crc32c.rs
-index 73948e0..4e4282a 100644
+index 73948e061f..4e4282a911 100644
 --- a/src/crc32c/crc32c.rs
 +++ b/src/crc32c/crc32c.rs
 @@ -74,7 +74,7 @@ fn crc32c_update(mut crc: u32, data: &[u8]) -> u32 {

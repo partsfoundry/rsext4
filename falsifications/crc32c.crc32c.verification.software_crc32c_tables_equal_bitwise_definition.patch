@@ -6,7 +6,7 @@ byte, so a round whose last byte is set mixes in the wrong entry.
 Expected to fail: the harness's `assert_eq!`, the round against the bitwise definition.
 
 diff --git a/src/crc32c/crc32c.rs b/src/crc32c/crc32c.rs
-index 73948e0..3950e07 100644
+index 73948e061f..3950e0711e 100644
 --- a/src/crc32c/crc32c.rs
 +++ b/src/crc32c/crc32c.rs
 @@ -70,7 +70,7 @@ fn crc32c_update(mut crc: u32, data: &[u8]) -> u32 {
