@@ -86,6 +86,8 @@ impl InodeResize {
 /// modification and change times and clears the set-user-ID bit, and the
 /// set-group-ID bit of an executable file. One that finds no block past the end
 /// changes nothing on disk, those included, and starts no transaction.
+/// An extent file whose extent maps a block of its own extent tree is refused as
+/// corrupt (`inode:owned_block_kind_overlap`) before anything changes.
 pub fn truncate_inode<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     fs: &mut Ext4FileSystem,

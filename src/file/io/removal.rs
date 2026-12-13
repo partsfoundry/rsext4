@@ -62,15 +62,17 @@ pub(super) const REMOVAL_PLAN_SEGMENT_LIMIT: usize = 1024;
 
 /// Validates a range and decides how its removal is carried out.
 ///
-/// The durable tree is read completely before any data or metadata mutation.
-/// The walk keeps one node per level, counts the external nodes it meets, and
-/// holds at most [`REMOVAL_PLAN_SEGMENT_LIMIT`] segments, so memory does not
-/// grow with the file. A range that needs more mappings than a plan holds, or
-/// a plan that exceeds the device's transaction credit limit, is removed in
-/// bounded steps instead. The credit budget of a plan covers every existing
-/// extent node, every block allocation group that may change, the inode-table
-/// block, and superblock. A range inside one extent of a full node takes the
-/// budget of a split instead.
+/// The durable tree is read completely before any data or metadata mutation. An
+/// extent that maps a block of the file's own extent tree is refused as corrupt
+/// first, with `inode:owned_block_kind_overlap`, whichever path the removal
+/// then takes. The walk keeps one node per level, counts the external nodes it
+/// meets, and holds at most [`REMOVAL_PLAN_SEGMENT_LIMIT`] segments, so memory
+/// does not grow with the file. A range that needs more mappings than a plan
+/// holds, or a plan that exceeds the device's transaction credit limit, is
+/// removed in bounded steps instead. The credit budget of a plan covers every
+/// existing extent node, every block allocation group that may change, the
+/// inode-table block, and superblock. A range inside one extent of a full node
+/// takes the budget of a split instead.
 pub(super) fn prepare_extent_mapping_removal<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     fs: &mut Ext4FileSystem,
@@ -82,6 +84,7 @@ pub(super) fn prepare_extent_mapping_removal<B: BlockIo>(
     if full_start >= full_end {
         return Err(Ext4Error::invalid_input().with_operation("extent:remove_range"));
     }
+    crate::file::delete::refuse_extent_own_tree_overlap(fs, device, inode_num, inode)?;
     let Some(plan) = bounded_extent_mapping_removal_plan(
         device,
         fs,
@@ -683,10 +686,10 @@ pub(super) fn remove_every_extent_mapping_for_reap<B: BlockIo>(
     inode: &mut Ext4Inode,
     full_end: u64,
 ) -> Ext4Result<()> {
-    // The planned path refuses an extent that overruns one of the inode's own
-    // tree blocks; a file too large to plan takes this path, so check the same
-    // overlap here before a step frees the block. Its first walk over the
-    // extents reads and checks every node unless it refuses first.
+    // The reap does not go through `prepare_extent_mapping_removal`, which runs
+    // this check for a truncate and a punch, so it runs the check itself before
+    // a step frees a block. Its first walk over the extents reads and checks
+    // every node unless it refuses first.
     crate::file::delete::refuse_extent_own_tree_overlap(fs, device, inode_num, inode)?;
     let credit_limit = device.transaction_credit_limit()?.unwrap_or(usize::MAX);
     remove_extent_mapping_with_restarts(device, fs, inode_num, inode, 0, full_end, credit_limit)

@@ -9,6 +9,8 @@ use crate::{
     endian::DiskFormat, mkfs_with_options,
 };
 
+mod own_tree;
+
 const BLOCK: usize = 1024;
 const BLOCKS: usize = 30000;
 const FIRST: u32 = 100;
@@ -451,11 +453,11 @@ fn a_range_of_more_segments_than_a_plan_holds_makes_no_plan() {
     assert_eq!(plan.segments.len(), 4);
 }
 
-/// A file whose mappings outnumber a plan holds is removed in steps even when
-/// the whole range would fit one transaction.
-#[test]
-fn a_range_of_more_mappings_than_a_plan_holds_is_removed_in_steps() {
-    let mut f = fixture();
+/// Gives the file a tree of more mappings than a plan holds: an index block at
+/// 1999 over leaves at `2000 + first`, where extent `i`, counted from 0 over all
+/// leaves, maps the physical block `data(i)`. Returns the number of logical
+/// blocks mapped.
+fn install_many_leaf_tree(f: &mut Fixture, data: impl Fn(usize) -> u64) -> u64 {
     let per_leaf = (BLOCK - Ext4ExtentHeader::disk_size()) / Ext4Extent::disk_size();
     let leaf_count = REMOVAL_PLAN_SEGMENT_LIMIT.div_ceil(per_leaf) + 1;
     let mut inode = f.inode;
@@ -464,7 +466,7 @@ fn a_range_of_more_mappings_than_a_plan_holds_is_removed_in_steps() {
     for leaf in 0..leaf_count {
         let first = leaf * per_leaf;
         let entries = (0..per_leaf)
-            .map(|index| Ext4Extent::new((first + index) as u32, 5000 + (first + index) as u64, 1))
+            .map(|index| Ext4Extent::new((first + index) as u32, data(first + index), 1))
             .collect();
         let block = AbsoluteBN::new(2000 + first as u64);
         tree.write_node_to_block(
@@ -527,7 +529,15 @@ fn a_range_of_more_mappings_than_a_plan_holds_is_removed_in_steps() {
     )
     .unwrap();
     f.inode = inode;
-    let mappings = (leaf_count * per_leaf) as u64;
+    (leaf_count * per_leaf) as u64
+}
+
+/// A file whose mappings outnumber a plan holds is removed in steps even when
+/// the whole range would fit one transaction.
+#[test]
+fn a_range_of_more_mappings_than_a_plan_holds_is_removed_in_steps() {
+    let mut f = fixture();
+    let mappings = install_many_leaf_tree(&mut f, |i| 5000 + i as u64);
     assert!(mappings > REMOVAL_PLAN_SEGMENT_LIMIT as u64);
     match prepare_extent_mapping_removal(&mut f.journal, &mut f.fs, f.number, &f.inode, 0, mappings)
         .unwrap()
