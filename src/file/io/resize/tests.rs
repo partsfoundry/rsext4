@@ -420,6 +420,23 @@ fn the_final_reap_takes_a_directory() {
     assert_eq!(m.mapped(dir), []);
 }
 
+/// Only an inode mapped through `i_block` pointers reaches the final reap of
+/// a truncation; the reap takes such an inode whether it is a directory or a
+/// symbolic link.
+#[test]
+fn the_final_reap_takes_a_legacy_directory_and_symbolic_link() {
+    for mode in [Ext4Inode::S_IFDIR | 0o755, Ext4Inode::S_IFLNK | 0o777] {
+        let mut m = mount();
+        let n = m.file("/x", true);
+        m.write(n, 0, 0);
+        m.fs.modify_inode(&mut m.dev, n, |inode| inode.i_mode = mode)
+            .expect("set mode");
+        assert_eq!(m.mapped(n), [0]);
+        truncate_inode_for_reap(&mut m.dev, &mut m.fs, n).expect("reap");
+        assert_eq!(m.mapped(n), []);
+    }
+}
+
 #[test]
 fn growth_publishes_sizes_past_four_gibibytes() {
     let mut m = mount();
@@ -555,8 +572,9 @@ fn a_user_resize_to_the_same_size_removes_blocks_past_it() {
     }
 }
 
-#[test]
-fn a_user_resize_to_the_same_size_writes_nothing_without_blocks_past_it() {
+/// Runs `resize` to the size a file already has, with the commit clock
+/// invalid, and checks that it writes nothing and leaves the times alone.
+fn same_size_writes_nothing(resize: fn(&mut Mount, InodeNumber, u64) -> Ext4Result<()>) {
     for legacy in [false, true] {
         let mut m = mount();
         let file = m.file("/file", legacy);
@@ -570,7 +588,7 @@ fn a_user_resize_to_the_same_size_writes_nothing_without_blocks_past_it() {
             m.set_size(file, size);
             m.fs.sync_filesystem(&mut m.dev).expect("sync");
             m.invalid_commit_time.store(true, Ordering::Relaxed);
-            m.truncate(file, size).expect("same size");
+            resize(&mut m, file, size).expect("same size");
             m.fs.sync_filesystem(&mut m.dev)
                 .expect("no transaction to commit");
             m.invalid_commit_time.store(false, Ordering::Relaxed);
@@ -579,6 +597,18 @@ fn a_user_resize_to_the_same_size_writes_nothing_without_blocks_past_it() {
             assert_eq!(m.mapped(file), [0, 1, 20, 300]);
         }
     }
+}
+
+#[test]
+fn a_user_resize_to_the_same_size_writes_nothing_without_blocks_past_it() {
+    same_size_writes_nothing(|m, n, size| m.truncate(n, size));
+}
+
+/// A resume to the size the file already has, with no block past it, writes
+/// nothing and leaves the times as they were.
+#[test]
+fn a_resume_to_the_same_size_writes_nothing_without_blocks_past_it() {
+    same_size_writes_nothing(|m, n, size| InodeResize::new(n, size).resume(&mut m.dev, &mut m.fs));
 }
 
 #[test]
