@@ -62,17 +62,17 @@ pub(super) const REMOVAL_PLAN_SEGMENT_LIMIT: usize = 1024;
 
 /// Validates a range and decides how its removal is carried out.
 ///
-/// The durable tree is read completely before any data or metadata mutation.
-/// An extent that maps a block of the file's own extent tree is refused as
-/// corrupt first, with `inode:owned_block_kind_overlap`, whichever path the
-/// removal then takes. The walk keeps one node per level, counts the external nodes it meets, and
-/// holds at most [`REMOVAL_PLAN_SEGMENT_LIMIT`] segments, so memory does not
-/// grow with the file. A range that needs more mappings than a plan holds, or
-/// a plan that exceeds the device's transaction credit limit, is removed in
-/// bounded steps instead. The credit budget of a plan covers every existing
-/// extent node, every block allocation group that may change, the inode-table
-/// block, and superblock. A range inside one extent of a full node takes the
-/// budget of a split instead.
+/// The durable tree is read completely before any data or metadata mutation. An
+/// extent that maps a block of the file's own extent tree is refused as corrupt
+/// first, with `inode:owned_block_kind_overlap`, whichever path the removal
+/// then takes. The walk keeps one node per level, counts the external nodes it
+/// meets, and holds at most [`REMOVAL_PLAN_SEGMENT_LIMIT`] segments, so memory
+/// does not grow with the file. A range that needs more mappings than a plan
+/// holds, or a plan that exceeds the device's transaction credit limit, is
+/// removed in bounded steps instead. The credit budget of a plan covers every
+/// existing extent node, every block allocation group that may change, the
+/// inode-table block, and superblock. A range inside one extent of a full node
+/// takes the budget of a split instead.
 pub(super) fn prepare_extent_mapping_removal<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     fs: &mut Ext4FileSystem,
