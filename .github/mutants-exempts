@@ -1,5 +1,5 @@
 # A mutant that survives goes here, one per line, with the reason it is equivalent behavior:
-#   src/lib.rs: replace == with != in parse # swapping the operand order is the same arithmetic
+#   src/dir/bootstrap.rs: replace | with ^ in create_root_directory_entry # S_IFDIR and 0o755 share no bit
 # A line without a reason is refused, and a line naming a survivor that no longer exists is
 # refused too, so this list can only shrink by a diff that says why.
 src/blockgroup_description/desc.rs: replace | with ^ in Ext4GroupDesc::block_bitmap # the high half is shifted past the 32 bits the low half fills, so the two never share a set bit and `^` composes them as `|` does
