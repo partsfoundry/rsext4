@@ -27,6 +27,9 @@ mod extent_map;
 mod io;
 mod link;
 mod read_plan;
+#[cfg(test)]
+#[cfg(not(miri))]
+mod refused_free_tests;
 mod rename;
 mod write;
 mod xattr;

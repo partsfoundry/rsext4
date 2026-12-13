@@ -3,6 +3,7 @@
 //! keep, which legacy roots a truncate plan descends into, when a run lookup
 //! finds no run, and where a run it finds ends.
 
+use super::super::LegacyBlockReader;
 use super::*;
 use crate::{
     disknode::Ext4Inode,
@@ -286,4 +287,87 @@ fn a_run_lookup_from_a_later_block_stops_at_its_end() {
     // Blocks 1 to 3 continue the run on the device, but the lookup ends at 3.
     assert_eq!((run.logical_start, run.len), (1, 2));
     assert_eq!(run.physical_start.raw(), first.raw() + 1);
+}
+
+/// Writes `pointers` into the pointer block `metadata`, each as `(index, target)`.
+fn write_pointers(
+    device: &mut Jbd2Dev<MemBlockDevice>,
+    metadata: AbsoluteBN,
+    pointers: &[(usize, u32)],
+) {
+    device.read_block(metadata).unwrap();
+    device.buffer_mut().fill(0);
+    for &(index, target) in pointers {
+        let start = index * size_of::<u32>();
+        write_u32_le(
+            target,
+            &mut device.buffer_mut()[start..start + size_of::<u32>()],
+        );
+    }
+    device.write_block(metadata, true).unwrap();
+}
+
+/// A search that starts inside a double-indirect tree descends into the
+/// leaves that reach its range, and only those: a leaf past its end or wholly
+/// below its start holds nothing it can find.
+#[test]
+fn a_search_inside_a_double_indirect_tree_keeps_to_the_bounds_of_its_range() {
+    let (mut device, mut filesystem) = setup_filesystem();
+    let inode_number = InodeNumber::new(12).unwrap();
+    let double_base = DIRECT_BLOCKS as u64 + POINTERS;
+    let root = filesystem.alloc_block(&mut device).unwrap();
+    let low_leaf = filesystem.alloc_block(&mut device).unwrap();
+    let high_leaf = filesystem.alloc_block(&mut device).unwrap();
+    let low_data = filesystem.alloc_block(&mut device).unwrap();
+    let high_data = filesystem.alloc_block(&mut device).unwrap();
+    write_pointers(
+        &mut device,
+        root,
+        &[
+            (0, low_leaf.to_u32().unwrap()),
+            (2, high_leaf.to_u32().unwrap()),
+        ],
+    );
+    write_pointers(&mut device, low_leaf, &[(5, low_data.to_u32().unwrap())]);
+    write_pointers(&mut device, high_leaf, &[(0, high_data.to_u32().unwrap())]);
+    let mut inode = file_inode();
+    inode.i_block[DOUBLE_INDIRECT_SLOT] = root.to_u32().unwrap();
+
+    let mut found = |start: u64, end: u64| {
+        let mut reader = LegacyBlockReader::new(&filesystem, &mut device, inode_number).unwrap();
+        reader.has_pointer_in_range(&inode, start, end).unwrap()
+    };
+    let low = double_base + 5;
+    let high = double_base + 2 * POINTERS;
+    // The low block is in range, the high leaf is past its end.
+    assert!(found(double_base + 1, low + 1));
+    // The low block is the end, which is not in range, and the high leaf is
+    // past it.
+    assert!(!found(double_base + 1, low));
+    // The high block is the first of the high leaf, past the low one.
+    assert!(found(low + 1, u64::MAX));
+    assert!(found(low + 1, high + 1));
+    // The high block is the end, and the low block is below the start.
+    assert!(!found(low + 1, high));
+}
+
+/// A leaf that a search reaches is checked block by block: a pointer in range
+/// that names a pointer block already on the path is a cycle, not a block found.
+#[test]
+fn a_search_refuses_a_pointer_in_its_range_that_names_a_block_on_its_path() {
+    let (mut device, mut filesystem) = setup_filesystem();
+    let inode_number = InodeNumber::new(12).unwrap();
+    let double_base = DIRECT_BLOCKS as u64 + POINTERS;
+    let root = filesystem.alloc_block(&mut device).unwrap();
+    let leaf = filesystem.alloc_block(&mut device).unwrap();
+    write_pointers(&mut device, root, &[(0, leaf.to_u32().unwrap())]);
+    write_pointers(&mut device, leaf, &[(5, root.to_u32().unwrap())]);
+    let mut inode = file_inode();
+    inode.i_block[DOUBLE_INDIRECT_SLOT] = root.to_u32().unwrap();
+
+    let mut reader = LegacyBlockReader::new(&filesystem, &mut device, inode_number).unwrap();
+    let error = reader
+        .has_pointer_in_range(&inode, double_base + 1, u64::MAX)
+        .unwrap_err();
+    assert_eq!(operation(error), named("indirect:cycle"));
 }

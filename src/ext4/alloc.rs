@@ -376,6 +376,20 @@ impl Ext4FileSystem {
     }
 
     /// Frees one data block given its absolute physical block number.
+    ///
+    /// A block whose bit is already clear in its group's bitmap is refused as
+    /// `Corrupted` with the operation `free_block:already_free`, and no free
+    /// count changes. Such a free means a block is mapped twice, or a removal
+    /// path lost track of what it freed; accepting it would let the next
+    /// allocation hand the block to a second owner. The refusal comes after
+    /// any earlier change of the caller's operation, so the crate's callers
+    /// run it inside a metadata transaction, which a failure rolls back.
+    ///
+    /// The check reads only the bitmap. A block mapped twice that was freed
+    /// through one mapping, allocated again to another owner and then freed
+    /// through the stale mapping has its bit set at the second free, so that
+    /// free succeeds and releases the new owner's block; only a map of which
+    /// inode owns each block would catch it.
     pub fn free_block<B: BlockIo>(
         &mut self,
         block_dev: &mut Jbd2Dev<B>,
@@ -398,7 +412,6 @@ impl Ext4FileSystem {
         }
 
         let mut free_ok = Ok(());
-        let mut did_free = true;
 
         if ext4_superblock_has_metadata_csum(&self.superblock) {
             let (uninit, desc) = {
@@ -420,12 +433,10 @@ impl Ext4FileSystem {
         self.bitmap_cache
             .modify(block_dev, cache_key, bitmap_block, |data| {
                 free_ok = match self.block_allocator.free_block(data, block_in_group) {
-                    Ok(()) => Ok(()),
                     Err(err) if err.kind() == Ext4ErrorKind::NotFound => {
-                        did_free = false;
-                        Ok(())
+                        Err(Ext4Error::corrupted().with_operation("free_block:already_free"))
                     }
-                    Err(err) => Err(err),
+                    result => result,
                 };
             })?;
 
@@ -443,10 +454,6 @@ impl Ext4FileSystem {
             desc_mut.update_bitmap_checksums(&sb, Some(&updated_data), None);
         }
         free_ok?;
-
-        if !did_free {
-            return Ok(());
-        }
         block_dev.hold_freed_block(global_block);
 
         let desc = self
