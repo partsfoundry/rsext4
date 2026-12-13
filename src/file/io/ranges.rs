@@ -58,6 +58,9 @@ pub fn operate_inode_range<B: BlockIo>(
 }
 
 /// Releases complete blocks inside a byte range while preserving file size.
+///
+/// An extent file whose extent maps a block of its own extent tree is refused as
+/// corrupt (`inode:owned_block_kind_overlap`) before anything changes.
 pub fn punch_hole_inode<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     fs: &mut Ext4FileSystem,
