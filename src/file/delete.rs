@@ -280,14 +280,14 @@ fn overlaps_a_sorted_node(run: BlockRun, sorted: &[AbsoluteBN]) -> bool {
     sorted.get(index).is_some_and(|node| node.raw() < run.end())
 }
 
-/// Refuses a stepped reap whose extent maps a block that is also one of its
-/// extent-tree nodes.
+/// Refuses a removal of extent mappings (a stepped reap, a truncate or a punch)
+/// whose extent maps a block that is also one of its extent-tree nodes.
 ///
 /// The planned path runs this check over the runs it gathers. A file too large
 /// to plan loses its mappings in steps instead, and its tree may hold any
 /// number of nodes, so the check holds no more than [`REAP_RUN_LIMIT`] of them
 /// at once: one walk gathers the next nodes in tree order, and a second checks
-/// every extent against them, before any step frees a block. The memory it
+/// every extent against them, before any block is freed. The memory it
 /// holds stays fixed however large the file is; a tree of more nodes than the
 /// limit costs two more walks for each further [`REAP_RUN_LIMIT`] nodes.
 pub(crate) fn refuse_extent_own_tree_overlap<B: BlockIo>(
