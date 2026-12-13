@@ -838,3 +838,97 @@ fn a_block_mapped_twice_across_steps_is_refused() {
         "the step holding the second mapping changed nothing"
     );
 }
+
+/// A step that does not fit the credits is retried with half its edit limit,
+/// not with the smallest limit. The whole range of the fixture needs eight
+/// credits; six let a first step of six edits fail, and the retry with three
+/// takes the blocks at 7, 6 and 5. A retry of one edit would take block 7 alone.
+#[test]
+fn a_step_that_does_not_fit_is_retried_with_half_its_edit_limit() {
+    let mut f = fixture();
+    assert_eq!(f.mapping_chunk(0, 8, 6).unwrap(), chunk(4, &[2, 3]));
+}
+
+/// A range with no blocks is done before the inode is read, so even an inode
+/// that uses extents is not refused for it.
+#[test]
+fn an_empty_range_is_removed_without_reading_the_inode_format() {
+    let mut f = fixture();
+    let mut inode = f.inode;
+    inode.i_flags |= Ext4Inode::EXT4_EXTENTS_FL;
+    let allocated = f.allocated();
+    remove_legacy_mapping_with_restarts(
+        &mut f.journal,
+        &mut f.fs,
+        f.inode_num,
+        &mut inode,
+        3..3,
+        LegacyStepLimits {
+            credit_limit: usize::MAX,
+            allocated_blocks: allocated,
+        },
+    )
+    .expect("an empty range removes nothing");
+}
+
+/// A step plans only a legacy inode: one that uses extents holds no pointers,
+/// and a fast symlink keeps its target in the words a pointer would use.
+#[test]
+fn a_step_refuses_an_extent_inode_and_a_fast_symlink() {
+    let mut f = fixture();
+    let mut extent = f.inode;
+    extent.i_flags |= Ext4Inode::EXT4_EXTENTS_FL;
+    let mut symlink = f.inode;
+    symlink.i_mode = Ext4Inode::S_IFLNK;
+    symlink.i_size_lo = 8;
+    symlink.i_blocks_lo = 0;
+    for inode in [extent, symlink] {
+        let result = crate::indirect::plan_legacy_inode_range_removal_step(
+            &f.fs,
+            &mut f.journal,
+            f.inode_num,
+            &inode,
+            0..8,
+            64,
+            0,
+        );
+        match result {
+            Ok(_) => panic!("the inode has no legacy mapping to remove"),
+            Err(error) => assert_eq!(operation(error), "indirect:truncate_format"),
+        }
+    }
+}
+
+/// A step always plans the highest block of its range, so it makes progress
+/// even when it may make no edit at all. The highest block is a direct block,
+/// a block of a single-indirect leaf, and a block of a double-indirect leaf in
+/// turn; each is the only block of its range.
+#[test]
+fn a_step_with_no_edit_budget_still_plans_the_top_block_of_its_range() {
+    let double = u64::from(DOUBLE_INDIRECT_START);
+    // (blocks mapped on top of the fixture's, range, blocks the step frees)
+    let cases: [(&[u32], core::ops::Range<u64>, usize); 3] = [
+        (&[], 7..8, 1),
+        // The data block and the single-indirect root it empties.
+        (&[12], 12..13, 2),
+        // The data block, its leaf and the double-indirect root.
+        (&[DOUBLE_INDIRECT_START], double..double + 1, 3),
+    ];
+    for (mapped, range, freed) in cases {
+        let mut f = fixture();
+        f.map_legacy(mapped.iter().copied());
+        let allocated = f.allocated();
+        let step = crate::indirect::plan_legacy_inode_range_removal_step(
+            &f.fs,
+            &mut f.journal,
+            f.inode_num,
+            &f.inode,
+            range.clone(),
+            0,
+            allocated,
+        )
+        .expect("plan a step");
+        assert!(step.complete, "range {range:?} is not complete");
+        assert_eq!(step.plan.freed_blocks(), freed, "range {range:?}");
+    }
+}
