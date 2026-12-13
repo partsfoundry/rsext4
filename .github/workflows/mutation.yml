@@ -22,9 +22,14 @@ jobs:
       # images copied sparsely, nextest, no debug information and a timeout of three times the
       # unmutated run, a local sample of 100 mutants took 10.4 seconds a mutant instead of 22.0,
       # and caught and missed the same mutants. That projects to about 16 seconds a mutant on a
-      # hosted runner. A hundred make shards of about 29 minutes: 11,553 mutants make 116 shards,
-      # inside the 256 a matrix holds, about 56 runner-hours and 7.3 hours at eight at once.
+      # hosted runner. Run 48971552546 measured it at about 26 seconds a mutant, with a shard of
+      # 100 taking 39 to 50 minutes and four of 39 finished shards (2, 12, 24 and 35) passing the
+      # 60-minute job limit, since a mutant that survives runs the whole suite at 5 minutes (60
+      # seconds of build and 300 of test). Fifty a shard halves each shard and keeps the same
+      # runner-hours: 11,553 mutants make 232 shards, inside the 256 a matrix holds, about 83
+      # runner-hours and 10.4 hours at eight at once. The shard count must stay at or under 256,
+      # so raise this figure again before the crate passes about 12,800 mutants.
       # nextest runs no doctests, and this crate has none.
-      mutants-per-shard: 100
+      mutants-per-shard: 50
       test-tool: nextest
       max-parallel: 8
