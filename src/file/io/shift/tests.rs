@@ -362,13 +362,102 @@ fn a_shift_can_write_a_dirty_bitmap_out_of_a_full_cache() {
 #[test]
 fn a_shift_has_a_write_out_credit_only_when_the_cache_can_be_full() {
     let (_, mut fs, _) = numbered_file(1);
-    let plan = ShiftedExtentPlan {
-        mappings: Vec::new(),
-        released_data: vec![(AbsoluteBN::new(1), 1)],
-        old_external_blocks: Vec::new(),
+    let (group, _) = fs
+        .block_allocator
+        .global_to_group(AbsoluteBN::new(1))
+        .unwrap();
+    let footprint = ShiftedExtentFootprint {
+        mappings: 0,
+        released_data_blocks: 1,
+        released_groups: vec![group],
+        old_nodes: 0,
     };
-    let credits = |fs: &Ext4FileSystem| shifted_extent_transaction_credits(fs, &plan).unwrap();
+    let credits = |fs: &Ext4FileSystem| shifted_extent_transaction_credits(fs, &footprint).unwrap();
     assert_eq!(credits(&fs), TransactionCredits::metadata(4));
     fs.bitmap_cache = crate::cache::bitmap::BitmapCache::new(1);
     assert_eq!(credits(&fs), TransactionCredits::metadata(5));
+}
+
+/// A leaf node that holds `extent` alone, with room for a checksum tail.
+fn leaf(extent: Ext4Extent) -> ExtentNode {
+    ExtentNode::Leaf {
+        header: Ext4ExtentHeader {
+            eh_magic: Ext4ExtentHeader::EXT4_EXT_MAGIC,
+            eh_entries: 1,
+            eh_max: ((BLOCK_SIZE - Ext4ExtentHeader::disk_size() - 4) / Ext4Extent::disk_size())
+                as u16,
+            eh_depth: 0,
+            eh_generation: 0,
+        },
+        entries: vec![extent],
+    }
+}
+
+#[test]
+fn a_shift_refuses_leaves_that_overlap_across_their_boundary() {
+    let (mut dev, mut fs, file) = numbered_file(8);
+    let mut inode = fs.get_inode_by_num(&mut dev, file).unwrap();
+    let data = ExtentTree::with_filesystem(&mut inode, &fs, file)
+        .find_extent(&mut dev, 0)
+        .unwrap()
+        .unwrap()
+        .start_block();
+    let first_leaf = fs.alloc_block(&mut dev).unwrap();
+    let second_leaf = fs.alloc_block(&mut dev).unwrap();
+    // The first leaf maps blocks 0 to 5 and the second maps block 4 again,
+    // elsewhere on the device, though each leaf is in order on its own. A
+    // lookup past block 5 never finds the second, while a walk counts it.
+    let hidden = fs.alloc_block(&mut dev).unwrap();
+    let root = ExtentNode::Index {
+        header: Ext4ExtentHeader {
+            eh_magic: Ext4ExtentHeader::EXT4_EXT_MAGIC,
+            eh_entries: 2,
+            eh_max: 4,
+            eh_depth: 1,
+            eh_generation: 0,
+        },
+        entries: [(0, first_leaf), (4, second_leaf)]
+            .into_iter()
+            .map(|(key, leaf)| Ext4ExtentIdx {
+                ei_block: key,
+                ei_leaf_lo: leaf.raw() as u32,
+                ei_leaf_hi: (leaf.raw() >> 32) as u16,
+                ei_unused: 0,
+            })
+            .collect(),
+    };
+    {
+        let mut tree = ExtentTree::with_filesystem(&mut inode, &fs, file);
+        tree.write_node_to_block(&mut dev, first_leaf, &leaf(Ext4Extent::new(0, data, 6)))
+            .unwrap();
+        tree.write_node_to_block(
+            &mut dev,
+            second_leaf,
+            &leaf(Ext4Extent::new(4, hidden.raw(), 1)),
+        )
+        .unwrap();
+        tree.store_root_to_inode(&root).unwrap();
+    }
+    let root_words = inode.i_block;
+    fs.modify_inode(&mut dev, file, |inode| {
+        inode.i_block = root_words;
+        inode.i_blocks_lo += 2 * (BLOCK_SIZE / 512) as u32;
+    })
+    .unwrap();
+
+    let before = fs.get_inode_by_num(&mut dev, file).unwrap();
+    assert_eq!(
+        operation(collapse_range_inode(
+            &mut dev,
+            &mut fs,
+            file,
+            4 * BLOCK,
+            BLOCK
+        )),
+        "extent:overlap_or_order"
+    );
+    // Nothing changed: the inode still names the overlapping tree.
+    let after = fs.get_inode_by_num(&mut dev, file).unwrap();
+    assert_eq!(after.i_block, before.i_block);
+    assert_eq!(after.i_blocks_lo, before.i_blocks_lo);
 }

@@ -18,17 +18,37 @@ pub(super) fn extent_allocation_groups(
         insert_shifted_extent_group(fs, &mut groups, block)?;
     }
     for (start, count) in data_ranges.iter().copied() {
-        if count == 0 {
-            continue;
-        }
-        let (first_group, _) = fs.block_allocator.global_to_group(start)?;
-        let last = start.checked_add(count - 1)?;
-        let (last_group, _) = fs.block_allocator.global_to_group(last)?;
-        for raw_group in first_group.raw()..=last_group.raw() {
-            insert_group_once(fs, &mut groups, BGIndex::new(raw_group))?;
-        }
+        add_allocation_groups_for_range(fs, &mut groups, start, count)?;
     }
     Ok(groups)
+}
+
+/// Adds the groups that hold `count` blocks from `start` to `groups`.
+pub(super) fn add_allocation_groups_for_range(
+    fs: &Ext4FileSystem,
+    groups: &mut Vec<BGIndex>,
+    start: AbsoluteBN,
+    count: u32,
+) -> Ext4Result<()> {
+    if count == 0 {
+        return Ok(());
+    }
+    let (first_group, _) = fs.block_allocator.global_to_group(start)?;
+    let last = start.checked_add(count - 1)?;
+    let (last_group, _) = fs.block_allocator.global_to_group(last)?;
+    for raw_group in first_group.raw()..=last_group.raw() {
+        insert_group_once(fs, groups, BGIndex::new(raw_group))?;
+    }
+    Ok(())
+}
+
+/// Adds the group that holds `block` to `groups`.
+pub(super) fn add_allocation_group(
+    fs: &Ext4FileSystem,
+    groups: &mut Vec<BGIndex>,
+    block: AbsoluteBN,
+) -> Ext4Result<()> {
+    insert_shifted_extent_group(fs, groups, block)
 }
 
 fn insert_shifted_extent_group(

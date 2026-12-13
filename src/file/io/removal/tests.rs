@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use super::*;
 use crate::{
     Clock, DeviceCapabilities, DeviceGeometry, Ext4Timestamp, MkfsOptions, SectorId,
-    mkfs_with_options,
+    endian::DiskFormat, mkfs_with_options,
 };
 
 const BLOCK: usize = 1024;
@@ -186,6 +186,23 @@ impl Fixture {
             (segments, chunk.plan.splits, chunk.next_logical)
         }))
     }
+
+    /// The plan of a range these fixtures remove in one transaction.
+    fn plan(&mut self, start: u64, end: u64) -> ExtentRemovalPlan {
+        match prepare_extent_mapping_removal(
+            &mut self.journal,
+            &mut self.fs,
+            self.number,
+            &self.inode,
+            start,
+            end,
+        )
+        .unwrap()
+        {
+            ExtentRemoval::AtOnce(plan) => plan,
+            ExtentRemoval::InSteps { .. } => panic!("the range was planned in steps"),
+        }
+    }
 }
 
 #[test]
@@ -289,9 +306,7 @@ fn a_step_inside_an_extent_with_room_is_charged_as_any_other() {
     let credits = TransactionCredits::metadata(4);
     let cost = f.journal.transaction_credit_cost(credits).unwrap();
     assert!(f.step_within(200, 300, cost).unwrap().is_some());
-    let plan =
-        prepare_extent_mapping_removal(&mut f.journal, &mut f.fs, f.number, &f.inode, 200, 300)
-            .unwrap();
+    let plan = f.plan(200, 300);
     assert!(!plan.splits);
     assert_eq!(plan.credits, credits);
 }
@@ -308,15 +323,7 @@ fn a_full_bitmap_cache_adds_a_credit_for_each_group() {
             extent_removal_split_credits(&f.fs, 0, 1),
             Ok(TransactionCredits::metadata(split + each))
         );
-        let plan = prepare_extent_mapping_removal(
-            &mut f.journal,
-            &mut f.fs,
-            f.number,
-            &f.inode,
-            700,
-            1100,
-        )
-        .unwrap();
+        let plan = f.plan(700, 1100);
         assert_eq!(plan.credits, TransactionCredits::metadata(each + 2));
         let (group, _) =
             f.fs.block_allocator
@@ -332,13 +339,8 @@ fn a_full_bitmap_cache_adds_a_credit_for_each_group() {
 #[test]
 fn a_range_inside_an_extent_is_planned_with_both_of_its_groups() {
     let mut f = full_fixture();
-    let number = f.number;
-    let mut plan = |start, end| {
-        prepare_extent_mapping_removal(&mut f.journal, &mut f.fs, number, &f.inode, start, end)
-            .unwrap()
-    };
-    let inside = plan(200, 700);
-    let [head, tail] = [plan(100, 700), plan(200, 1100)];
+    let inside = f.plan(200, 700);
+    let (head, tail) = (f.plan(100, 700), f.plan(200, 1100));
     assert!(inside.splits && !head.splits && !tail.splits);
     let split = extent_split_transaction_credits(&f.fs, 0).unwrap();
     assert_eq!(inside.credits, TransactionCredits::metadata(split + 4));
@@ -407,15 +409,7 @@ fn a_removal_that_splits_nothing_leaves_held_blocks_to_the_next_commit() {
     let mut f = fixture();
     // Every free block is one that the first removal holds.
     for (start, end, held) in [(700, 1100, 400), (600, 700, 500)] {
-        let plan = prepare_extent_mapping_removal(
-            &mut f.journal,
-            &mut f.fs,
-            f.number,
-            &f.inode,
-            start,
-            end,
-        )
-        .unwrap();
+        let plan = f.plan(start, end);
         commit_extent_mapping_removal(
             &mut f.journal,
             &mut f.fs,
@@ -430,6 +424,118 @@ fn a_removal_that_splits_nothing_leaves_held_blocks_to_the_next_commit() {
         )
         .unwrap();
         assert_eq!(f.journal.held_freed_block_count(), held);
+    }
+}
+
+/// A range that needs more segments than one plan holds makes no plan, so the
+/// removal takes bounded steps instead.
+#[test]
+fn a_range_of_more_segments_than_a_plan_holds_makes_no_plan() {
+    let mut f = full_fixture();
+    // The long extent, then the three one-block extents past the group
+    // boundary, are four segments.
+    let plan = |f: &mut Fixture, limit| {
+        bounded_extent_mapping_removal_plan(
+            &mut f.journal,
+            &mut f.fs,
+            f.number,
+            &f.inode,
+            0,
+            12000,
+            limit,
+        )
+        .unwrap()
+    };
+    assert!(plan(&mut f, 3).is_none());
+    let plan = plan(&mut f, 4).expect("four segments fit a plan of four");
+    assert_eq!(plan.segments.len(), 4);
+}
+
+/// A file whose mappings outnumber a plan holds is removed in steps even when
+/// the whole range would fit one transaction.
+#[test]
+fn a_range_of_more_mappings_than_a_plan_holds_is_removed_in_steps() {
+    let mut f = fixture();
+    let per_leaf = (BLOCK - Ext4ExtentHeader::disk_size()) / Ext4Extent::disk_size();
+    let leaf_count = REMOVAL_PLAN_SEGMENT_LIMIT.div_ceil(per_leaf) + 1;
+    let mut inode = f.inode;
+    let mut tree = ExtentTree::with_filesystem(&mut inode, &f.fs, f.number);
+    let mut leaves = Vec::new();
+    for leaf in 0..leaf_count {
+        let first = leaf * per_leaf;
+        let entries = (0..per_leaf)
+            .map(|index| Ext4Extent::new((first + index) as u32, 5000 + (first + index) as u64, 1))
+            .collect();
+        let block = AbsoluteBN::new(2000 + first as u64);
+        tree.write_node_to_block(
+            &mut f.journal,
+            block,
+            &ExtentNode::Leaf {
+                header: Ext4ExtentHeader {
+                    eh_magic: Ext4ExtentHeader::EXT4_EXT_MAGIC,
+                    eh_entries: per_leaf as u16,
+                    eh_max: per_leaf as u16,
+                    eh_depth: 0,
+                    eh_generation: 0,
+                },
+                entries,
+            },
+        )
+        .unwrap();
+        leaves.push((first, block));
+    }
+    tree.store_root_to_inode(&ExtentNode::Index {
+        header: Ext4ExtentHeader {
+            eh_magic: Ext4ExtentHeader::EXT4_EXT_MAGIC,
+            eh_entries: 1,
+            eh_max: 4,
+            eh_depth: 2,
+            eh_generation: 0,
+        },
+        entries: alloc::vec![Ext4ExtentIdx {
+            ei_block: 0,
+            ei_leaf_lo: 1999,
+            ei_leaf_hi: 0,
+            ei_unused: 0,
+        }],
+    })
+    .unwrap();
+    // The root is inline and holds at most four entries, so the leaves hang
+    // from one index block of the first external level.
+    tree.write_node_to_block(
+        &mut f.journal,
+        AbsoluteBN::new(1999),
+        &ExtentNode::Index {
+            header: Ext4ExtentHeader {
+                eh_magic: Ext4ExtentHeader::EXT4_EXT_MAGIC,
+                eh_entries: leaf_count as u16,
+                eh_max: ((BLOCK - Ext4ExtentHeader::disk_size()) / Ext4ExtentIdx::disk_size())
+                    as u16,
+                eh_depth: 1,
+                eh_generation: 0,
+            },
+            entries: leaves
+                .iter()
+                .map(|(first, block)| Ext4ExtentIdx {
+                    ei_block: *first as u32,
+                    ei_leaf_lo: block.raw() as u32,
+                    ei_leaf_hi: (block.raw() >> 32) as u16,
+                    ei_unused: 0,
+                })
+                .collect(),
+        },
+    )
+    .unwrap();
+    f.inode = inode;
+    let mappings = (leaf_count * per_leaf) as u64;
+    assert!(mappings > REMOVAL_PLAN_SEGMENT_LIMIT as u64);
+    match prepare_extent_mapping_removal(&mut f.journal, &mut f.fs, f.number, &f.inode, 0, mappings)
+        .unwrap()
+    {
+        ExtentRemoval::InSteps { .. } => {}
+        ExtentRemoval::AtOnce(plan) => {
+            panic!("{} segments were planned at once", plan.segments.len())
+        }
     }
 }
 

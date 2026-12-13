@@ -1,6 +1,6 @@
-//! Tests that pin how insertion and unwritten conversion address tree nodes
-//! above 32 bits, keep index keys current, split a full index root and fold a
-//! single leaf back into the inode.
+//! Tests that pin how insertion, unwritten conversion and the freeing of a
+//! tree's nodes address tree nodes above 32 bits, keep index keys current,
+//! split a full index root and fold a single leaf back into the inode.
 
 use alloc::collections::BTreeMap;
 use core::cell::Cell;
@@ -389,4 +389,24 @@ fn a_split_reserves_its_nodes_and_the_groups_it_can_allocate_in() {
             "{groups} groups, depth {depth}"
         );
     }
+}
+
+#[test]
+fn freeing_the_nodes_of_a_tree_above_32_bits_frees_each_leaf_it_points_at() {
+    let (mut dev, mut fs) = high_filesystem(false);
+    let mut inode = new_extent_inode();
+    let mut tree = ExtentTree::new(&mut inode, BLOCK_SIZE);
+    for slot in 0..5 {
+        insert_slot(&mut tree, &mut fs, &mut dev, slot, false);
+    }
+    assert_children_lie_above_32_bits(&tree);
+    let free = fs.superblock.free_blocks_count();
+
+    // Each leaf lies above 32 bits; only its whole address names a block the
+    // allocator holds.
+    tree.free_external_nodes(&mut fs, &mut dev).unwrap();
+    assert_eq!(
+        fs.superblock.free_blocks_count(),
+        free + root_entries(&tree).len() as u64
+    );
 }
