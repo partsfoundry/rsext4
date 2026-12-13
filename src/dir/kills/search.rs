@@ -130,3 +130,10 @@ fn a_block_mapped_directory_is_searched_only_up_to_its_size() {
     record(&mut beyond, 0, 14, BLOCK_BYTES as u16, b"beyond");
     assert!(is_not_found(find_in(vec![first, beyond], b"beyond")));
 }
+
+/// A reader that does not override `block_size` reports the block size of its
+/// superblock.
+#[test]
+fn the_default_block_size_is_the_superblock_block_size() {
+    assert_eq!(MemoryDirectory::new(Vec::new()).block_size(), BLOCK_BYTES);
+}
