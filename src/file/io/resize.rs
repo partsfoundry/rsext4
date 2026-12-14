@@ -54,25 +54,11 @@ impl InodeResize {
             return Ok(());
         }
         let inode = fs.get_inode_by_num(device, self.inode)?;
-        let original_size = *self.original_size.get_or_insert(inode.size());
-        if self.target_size < original_size && inode.size() == self.target_size {
-            // Size publication starts a bounded shrink; it is not evidence
-            // that all mappings have been detached. Do not infer intent from
-            // the current link count, which can change while awaiting I/O.
-            commit_published_shrink(device)?;
-            truncate_inode_mapping(
-                device,
-                fs,
-                self.inode,
-                self.target_size,
-                TruncatePurpose::OrphanRecovery,
-            )?;
-            if fs.orphan_contains(device, self.inode)? {
-                finish_orphaned_truncate(device, fs, self.inode)?;
-            }
-        } else {
-            truncate_inode(device, fs, self.inode, self.target_size)?;
-        }
+        self.original_size.get_or_insert(inode.size());
+        // A resize to the current size still finishes a shrink this resize
+        // published and still cleans up mappings past the end, so there is
+        // no separate path for a published shrink: truncate_inode does both.
+        truncate_inode(device, fs, self.inode, self.target_size)?;
         self.complete = true;
         Ok(())
     }
