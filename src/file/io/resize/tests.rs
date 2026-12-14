@@ -799,6 +799,78 @@ fn a_resumed_shrink_whose_size_is_published_removes_blocks_past_it() {
     assert_eq!(m.size(file), BLOCK as u64);
 }
 
+/// Shrinks a two-block file to 500 bytes, failing the write that zeroes the
+/// retained block once the shrink has published its size and orphan record.
+/// The inode then holds the target size and still maps both blocks, and the
+/// resize that started it is unfinished.
+fn shrink_interrupted_after_publishing(m: &mut Mount) -> (InodeNumber, InodeResize) {
+    let file = m.file("/file", false);
+    m.write(file, 0, 0);
+    m.write(file, 1, 0);
+    m.fs.datablock_cache
+        .use_shared_device_cache(&mut m.dev)
+        .expect("shared cache");
+    let tail = m.physical(file, 0);
+    m.fail_write.set(Some(tail));
+    let mut resize = InodeResize::new(file, 500);
+    assert_eq!(
+        resize.resume(&mut m.dev, &mut m.fs).unwrap_err().kind(),
+        Ext4ErrorKind::Io
+    );
+    assert_eq!(
+        m.fail_write.get(),
+        None,
+        "the tail zeroing must have failed"
+    );
+    assert_eq!(m.size(file), 500);
+    assert_eq!(m.mapped(file), [0, 1]);
+    assert!(m.pending(file));
+    assert!(m.orphaned(file));
+    (file, resize)
+}
+
+/// A resume after a published shrink that was interrupted finishes it: the
+/// block past the size goes, the size and the orphan list are as a finished
+/// shrink leaves them, and no block is freed twice.
+#[test]
+fn a_resume_after_an_interrupted_published_shrink_finishes_it() {
+    let mut m = mount();
+    let (file, mut resize) = shrink_interrupted_after_publishing(&mut m);
+    let free = m.fs.superblock.free_blocks_count();
+    resize.resume(&mut m.dev, &mut m.fs).expect("resume");
+    assert_eq!(m.mapped(file), [0]);
+    assert_eq!(m.size(file), 500);
+    assert_eq!(m.fs.superblock.free_blocks_count(), free + 1);
+    assert!(!m.pending(file));
+    assert!(!m.orphaned(file));
+    assert_eq!(m.fs.superblock.s_last_orphan, 0);
+    assert!(m.contents(file) == [0x5a; 500]);
+}
+
+/// Mount-time orphan recovery finishes the same interrupted shrink, so the
+/// resume that follows has nothing left to do and frees nothing again.
+#[test]
+fn a_resume_after_a_remount_of_an_interrupted_published_shrink_frees_nothing() {
+    let mut m = mount();
+    let (file, mut resize) = shrink_interrupted_after_publishing(&mut m);
+    let mut m = m.power_loss();
+    // The remount finished the shrink through its orphan record.
+    assert_eq!(m.size(file), 500);
+    assert_eq!(m.mapped(file), [0]);
+    assert!(!m.pending(file));
+    assert!(!m.orphaned(file));
+    assert_eq!(m.fs.superblock.s_last_orphan, 0);
+    let free = m.fs.superblock.free_blocks_count();
+    resize.resume(&mut m.dev, &mut m.fs).expect("resume");
+    assert_eq!(m.mapped(file), [0]);
+    assert_eq!(m.size(file), 500);
+    assert_eq!(m.fs.superblock.free_blocks_count(), free);
+    assert!(!m.pending(file));
+    assert!(!m.orphaned(file));
+    assert_eq!(m.fs.superblock.s_last_orphan, 0);
+    assert!(m.contents(file) == [0x5a; 500]);
+}
+
 #[test]
 fn a_legacy_shrink_into_a_block_finishes_its_published_intent() {
     let mut m = mount();
