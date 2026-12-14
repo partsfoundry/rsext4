@@ -1,5 +1,9 @@
-# One `uses:` from outside this repository must carry a full commit SHA. Local `./` actions are in
-# this tree and exempt. Dependabot bumps the SHA and the comment together.
+# One `uses:` from outside this repository carries a full commit SHA and the release in a trailing
+# comment (`@<SHA> # v3`). Local `./` actions are in this tree and exempt. Dependabot bumps the SHA
+# and the comment together.
+# Each ecosystem waits 7 days after a release before proposing it (`cooldown`); security updates
+# never wait. Our own workflows and actions (`partsfoundry/*`, `nifeos/*`) are exempt. Cargo
+# matches only a crate's name, which does not say where the crate comes from, so every crate waits.
 version: 2
 updates:
   - package-ecosystem: cargo
@@ -7,6 +11,8 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: deps
     groups:
@@ -20,6 +26,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+      exclude:
+        - "partsfoundry/*"
+        - "nifeos/*"
     commit-message:
       prefix: ci
     groups:
