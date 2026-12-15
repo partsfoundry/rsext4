@@ -17,6 +17,28 @@ as a routine step.
   names the upstream issue and pull request for each fix and says whether upstream has merged it.
 - Never push to rcore-os/tgoskits. An upstream pull request comes from a fork of tgoskits.
 
+## Five upstream pull requests at a time
+
+`rcore-os/tgoskits` sets GitHub's limit on how many pull requests a user without write access may
+have open at once. The limit was measured on 2026-12-15 as five. A sixth is refused when it is
+created, and a slot frees only when one is merged or closed. `gh pr create` reports that refusal as
+`GraphQL: ... does not have the correct permissions to execute CreatePullRequest`, which is the limit
+and not a credential problem ([cli/cli#14874](https://github.com/cli/cli/issues/14874)); the
+repository's web compare page names the limit instead.
+
+- The setting cannot be read from here:
+  `GET /repos/rcore-os/tgoskits/interaction-limits/pulls/creation-cap` answers 403 without admin
+  rights, so whether a draft counts towards it is unknown. Do not hold upstream work in a draft to
+  stay under five. Marking a draft ready counts it, and is refused while the limit is reached, so a
+  slot given back that way costs closing another pull request.
+- A stack costs one slot per branch. Three pull requests for one change that merges front to back
+  leave two slots for everything else; keep a stack to two links, and open the next link after the
+  first merges.
+- A pull request the review bot blocks costs a slot too. A large fix whose upstream issue the
+  maintainer has not accepted is refused for that reason alone, so five of them waiting on one
+  maintainer leave nothing else open. Confirm the issue is accepted before the branch takes a slot.
+- The limit is per repository. Work in this fork, and in any other repository, is unaffected.
+
 ## Merging upstream `dev`
 
 The fork's history is a subtree split of `fs/rsext4`, so upstream's commits are merged in as they
