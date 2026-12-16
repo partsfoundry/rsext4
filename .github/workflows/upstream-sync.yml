@@ -39,8 +39,8 @@ jobs:
       - name: the app credentials exist
         run: |
           missing=""
-          [ -n "$APP_ID" ] || missing="$missing NIFE_SMELTER_APP_ID"
-          [ -n "$APP_KEY" ] || missing="$missing NIFE_SMELTER_PRIVATE_KEY"
+          [ -n "$APP_ID" ] || missing="$missing SMELTER_APP_ID"
+          [ -n "$APP_KEY" ] || missing="$missing SMELTER_PRIVATE_KEY"
           if [ -n "$missing" ]; then
             echo "missing secret(s):$missing"
             echo "Create them as organization secrets (the app ID and private key), visible to this"
@@ -48,14 +48,14 @@ jobs:
             exit 1
           fi
         env:
-          APP_ID: ${{ secrets.NIFE_SMELTER_APP_ID }}
-          APP_KEY: ${{ secrets.NIFE_SMELTER_PRIVATE_KEY }}
+          APP_ID: ${{ secrets.SMELTER_APP_ID }}
+          APP_KEY: ${{ secrets.SMELTER_PRIVATE_KEY }}
       - name: mint an installation token
         id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.NIFE_SMELTER_APP_ID }}
-          private-key: ${{ secrets.NIFE_SMELTER_PRIVATE_KEY }}
+          app-id: ${{ secrets.SMELTER_APP_ID }}
+          private-key: ${{ secrets.SMELTER_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
