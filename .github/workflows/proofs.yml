@@ -16,6 +16,6 @@ jobs:
   # Kani, the falsification replay and, for a crate that depends on loom, its loom models. A crate
   # whose models need a preemption bound passes `loom-max-preemptions: <n>` under `with:`.
   proofs:
-    uses: partsfoundry/crate-workflows/.github/workflows/proofs.yml@dc458f3a3b15f7528e00cbfdd2e0fca4b011e891 # v25
+    uses: partsfoundry/crate-workflows/.github/workflows/proofs.yml@ec196a00c673373b5742e5a981f18b3d9901b2f1 # v28
     with:
       exact-falsification-patches: true

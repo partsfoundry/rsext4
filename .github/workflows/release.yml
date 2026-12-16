@@ -20,13 +20,16 @@ jobs:
   release:
     permissions:
       contents: read
+      # The release gate dispatches mutation.yml when the tagged commit has no run of it, and waits
+      # for that run; the dispatch is an Actions write on this repository.
+      actions: write
       id-token: write
-    uses: partsfoundry/crate-workflows/.github/workflows/release.yml@dc458f3a3b15f7528e00cbfdd2e0fca4b011e891 # v25
+    uses: partsfoundry/crate-workflows/.github/workflows/release.yml@ec196a00c673373b5742e5a981f18b3d9901b2f1 # v28
     with:
       version: ${{ inputs.version }}
       dry-run: ${{ inputs.dry-run }}
       publish: ${{ inputs.publish }}
     secrets:
-      NIFE_SMELTER_APP_ID: ${{ secrets.NIFE_SMELTER_APP_ID }}
-      NIFE_SMELTER_PRIVATE_KEY: ${{ secrets.NIFE_SMELTER_PRIVATE_KEY }}
+      SMELTER_APP_ID: ${{ secrets.SMELTER_APP_ID }}
+      SMELTER_PRIVATE_KEY: ${{ secrets.SMELTER_PRIVATE_KEY }}
       CRATES_IO_FIRST_PUBLISH_TOKEN: ${{ secrets.CRATES_IO_FIRST_PUBLISH_TOKEN }}

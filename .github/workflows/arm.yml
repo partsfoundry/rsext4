@@ -13,7 +13,7 @@ jobs:
     concurrency:
       group: arm-${{ github.event.pull_request.number }}
       cancel-in-progress: false
-    uses: partsfoundry/crate-workflows/.github/workflows/arm.yml@dc458f3a3b15f7528e00cbfdd2e0fca4b011e891 # v25
+    uses: partsfoundry/crate-workflows/.github/workflows/arm.yml@ec196a00c673373b5742e5a981f18b3d9901b2f1 # v28
     with:
       # The paths our own apps may change here: the changelog and the caller workflows, whose pins
       # the helper checks name our own commits.
@@ -21,5 +21,5 @@ jobs:
         CHANGELOG.md
         .github/workflows/*.yml
     secrets:
-      NIFE_SMELTER_APP_ID: ${{ secrets.NIFE_SMELTER_APP_ID }}
-      NIFE_SMELTER_PRIVATE_KEY: ${{ secrets.NIFE_SMELTER_PRIVATE_KEY }}
+      SMELTER_APP_ID: ${{ secrets.SMELTER_APP_ID }}
+      SMELTER_PRIVATE_KEY: ${{ secrets.SMELTER_PRIVATE_KEY }}
