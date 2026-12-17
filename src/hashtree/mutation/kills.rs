@@ -396,18 +396,31 @@ fn an_index_with_one_entry_cannot_be_split() {
 // ---- directories on a mounted filesystem ----
 
 mod mounted {
+    use core::cell::Cell;
+    use std::rc::Rc;
+
     use super::*;
     use crate::{
         BLOCK_SIZE, DeviceCapabilities, DeviceGeometry, Ext4Timestamp, SectorId, dir, mkdir,
         mkfile, mkfs, runtime::Clock,
     };
 
+    pub(super) type Fault = Rc<Cell<Option<u64>>>;
+
     pub(super) struct MemoryDevice {
         bytes: Vec<u8>,
+        fail_block: Fault,
     }
 
     impl BlockIo for MemoryDevice {
         fn write(&mut self, buffer: &[u8], sector: SectorId, _count: u32) -> Ext4Result<()> {
+            if let Some(block) = self.fail_block.get() {
+                let count = (buffer.len() / BLOCK_SIZE) as u64;
+                let first = sector.raw();
+                if block >= first && block < first + count {
+                    return Err(Ext4Error::io());
+                }
+            }
             let start = sector.as_usize()? * BLOCK_SIZE;
             let end = start + buffer.len();
             self.bytes
@@ -451,11 +464,24 @@ mod mounted {
     pub(super) fn mounted() -> Mounted {
         let device = MemoryDevice {
             bytes: vec![0; 16 * 1024 * BLOCK_SIZE],
+            fail_block: Rc::new(Cell::new(None)),
         };
         let mut journal = Jbd2Dev::initial_jbd2dev(0, device, true);
         mkfs(&mut journal).expect("mkfs");
         let filesystem = Ext4FileSystem::mount(&mut journal).expect("mount");
         (journal, filesystem)
+    }
+
+    fn mounted_with_fault() -> (Mounted, Fault) {
+        let fail_block = Rc::new(Cell::new(None));
+        let device = MemoryDevice {
+            bytes: vec![0; 16 * 1024 * BLOCK_SIZE],
+            fail_block: Rc::clone(&fail_block),
+        };
+        let mut journal = Jbd2Dev::initial_jbd2dev(0, device, false);
+        mkfs(&mut journal).expect("mkfs");
+        let filesystem = Ext4FileSystem::mount(&mut journal).expect("mount");
+        ((journal, filesystem), fail_block)
     }
 
     fn ascii_name(index: usize) -> alloc::string::String {
@@ -976,5 +1002,85 @@ mod mounted {
         assert_eq!(read_u16_le(&right[10..12]), 1);
         assert_eq!(read_u32_le(&right[12..16]), 2);
         assert_checksummed(&m, ino, &inode, &right);
+    }
+
+    fn split_progress(target_relation: i8) -> DirectoryInsertion {
+        let (mut m, fail_block) = mounted_with_fault();
+        mkdir(&mut m.0, &mut m.1, "/d").expect("mkdir");
+        fill(&mut m, (0..16).map(ascii_name));
+        let (ino, mut inode) = directory(&mut m);
+        let root = read_logical(&mut m, ino, &mut inode, 0);
+        let left_block = read_u32_le(&root[36..40]);
+        let separator = read_u32_le(&root[40..44]);
+        let right_block = read_u32_le(&root[44..48]);
+        let hash_version = root[28];
+        let old_leaf_data = read_logical(&mut m, ino, &mut inode, left_block);
+        let old_leaf_block = resolve_inode_block(&m.1, &mut m.0, ino, &mut inode, left_block)
+            .expect("map")
+            .expect("mapped");
+        let has_checksum = ext4_superblock_has_metadata_csum(&m.1.superblock);
+        let manager = HashTreeManager::new(m.1.superblock.s_hash_seed);
+        let mut entries =
+            parse_leaf_entries(&old_leaf_data, has_checksum, hash_version, &manager).expect("leaf");
+        entries.sort_by_key(|entry| entry.hash);
+        let split = linux_leaf_split_point(&entries, BLOCK_SIZE).expect("split point");
+        let hash2 = entries[split].hash;
+        let target_hash = match target_relation {
+            -1 => hash2 - 1,
+            0 => hash2,
+            1 => hash2 + 1,
+            _ => unreachable!(),
+        };
+        fail_block.set(Some(old_leaf_block.raw()));
+        let frame = super::super::super::lookup::HashTreeFrame {
+            source_block: 0,
+            entries: vec![
+                Ext4DxEntry {
+                    hash: 0,
+                    block: left_block,
+                },
+                Ext4DxEntry {
+                    hash: separator,
+                    block: right_block,
+                },
+            ],
+            selected: 0,
+        };
+        let path = super::super::super::lookup::HashTreePath {
+            frames: vec![frame],
+        };
+        let mut parent_inode = inode;
+        let mut progress = DirectoryInsertion::NotInstalled;
+        let child_name = FileName::new(b"split-child").expect("name");
+        let result = split_leaf_and_insert(
+            &mut m.1,
+            &mut m.0,
+            &mut progress,
+            LeafSplitRequest {
+                manager: &manager,
+                parent_ino: ino,
+                parent_inode: &mut parent_inode,
+                hash_version,
+                target_hash,
+                child_ino: InodeNumber::new(99).expect("inode"),
+                child_name,
+                file_type: Ext4DirEntry2::EXT4_FT_REG_FILE,
+                path,
+                old_leaf_block,
+                old_leaf_data,
+            },
+        );
+        assert_eq!(
+            result.expect_err("the old leaf write fails").kind(),
+            crate::Ext4ErrorKind::Io
+        );
+        progress
+    }
+
+    #[test]
+    fn a_split_marks_installed_only_when_the_old_leaf_received_the_entry() {
+        assert_eq!(split_progress(-1), DirectoryInsertion::Installed);
+        assert_eq!(split_progress(0), DirectoryInsertion::Unknown);
+        assert_eq!(split_progress(1), DirectoryInsertion::Unknown);
     }
 }
