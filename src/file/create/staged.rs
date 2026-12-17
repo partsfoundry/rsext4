@@ -39,24 +39,54 @@ pub(super) fn takes_several_transactions<B: BlockIo>(
 }
 
 /// Creates a regular file with its initial data in several transactions.
-pub(super) fn create_file_in_stages<B: BlockIo>(
+pub(super) fn create_file_in_stages<'a, B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     fs: &mut Ext4FileSystem,
-    request: CreateEntryRequest<'_>,
+    request: CreateEntryRequest<'a>,
     data: &[u8],
     file_type: u8,
-) -> Ext4Result<Ext4Inode> {
-    let number = create_orphan(device, fs, request, file_type)?;
-    let published = write_initial_data(device, fs, number, data)
-        .and_then(|()| publish_orphan(device, fs, request, number, data.len(), file_type));
-    match published {
-        Ok(inode) => Ok(inode),
+) -> NamespaceOutcome<CreateEffect<'a>, Ext4Inode> {
+    let number = match create_orphan(device, fs, request, file_type) {
+        Ok(number) => number,
+        Err(error) => {
+            return NamespaceOutcome {
+                effect: CreateEffect::NotInstalled,
+                completion: Err(error),
+            };
+        }
+    };
+    if let Err(error) = write_initial_data(device, fs, number, data) {
         // Where the inode cannot be freed now it stays on the orphan list for
         // the next mount to free.
-        Err(error) => Err(error_after_cleanup(
-            error,
-            reap_unlinked_inode(fs, device, number),
-        )),
+        return NamespaceOutcome {
+            effect: CreateEffect::NotInstalled,
+            completion: Err(error_after_cleanup(
+                error,
+                reap_unlinked_inode(fs, device, number),
+            )),
+        };
+    }
+    let published = publish_orphan(device, fs, request, number, data.len(), file_type);
+    match published {
+        NamespaceOutcome {
+            effect,
+            completion: Ok(inode),
+        } => NamespaceOutcome {
+            effect,
+            completion: Ok(inode),
+        },
+        NamespaceOutcome {
+            effect,
+            completion: Err(error),
+        } => NamespaceOutcome {
+            effect,
+            // Where the inode cannot be freed now it stays on the orphan list
+            // for the next mount to free.
+            completion: Err(error_after_cleanup(
+                error,
+                reap_unlinked_inode(fs, device, number),
+            )),
+        },
     }
 }
 
@@ -68,6 +98,7 @@ fn create_orphan<B: BlockIo>(
 ) -> Ext4Result<InodeNumber> {
     let counters_before = fs.group_counter_snapshot();
     fs.with_metadata_transaction(device, CREATE_TRANSACTION_CREDITS, |fs, device| {
+        let mut progress = CreateProgress::default();
         let created = create_inode_at_inner(
             device,
             fs,
@@ -75,6 +106,7 @@ fn create_orphan<B: BlockIo>(
             CreateInodePayload::Empty,
             file_type,
             Publication::Orphan,
+            &mut progress,
         )?;
         fs.inodetable_cache.flush(device, created.number)?;
         fs.flush_changed_group_metadata(device, &counters_before)?;
@@ -108,27 +140,53 @@ fn write_initial_data<B: BlockIo>(
     Ok(())
 }
 
-fn publish_orphan<B: BlockIo>(
+fn publish_orphan<'a, B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     fs: &mut Ext4FileSystem,
-    request: CreateEntryRequest<'_>,
+    request: CreateEntryRequest<'a>,
     number: InodeNumber,
     size: usize,
     file_type: u8,
-) -> Ext4Result<Ext4Inode> {
-    let mut parent = fs.get_inode_by_num(device, request.parent)?;
-    let bound = credits::publication_credits(fs, &parent)?;
-    let credits = credits::credits_within_journal(device, bound, CREATE_TRANSACTION_CREDITS)?;
+) -> NamespaceOutcome<CreateEffect<'a>, Ext4Inode> {
+    let prepared = fs
+        .get_inode_by_num(device, request.parent)
+        .and_then(|parent| {
+            let bound = credits::publication_credits(fs, &parent)?;
+            let credits =
+                credits::credits_within_journal(device, bound, CREATE_TRANSACTION_CREDITS)?;
+            Ok((parent, credits))
+        });
+    let (mut parent, credits) = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            return NamespaceOutcome {
+                effect: CreateEffect::NotInstalled,
+                completion: Err(error),
+            };
+        }
+    };
     let counters_before = fs.group_counter_snapshot();
-    fs.with_allocating_transaction(device, credits, 0, |fs, device| {
-        insert_dir_entry_raw(
+    let mut progress = CreateProgress::default();
+    let completion = fs.with_allocating_transaction(device, credits, 0, |fs, device| {
+        let child = fs.get_inode_by_num(device, number)?;
+        progress.entry = Some(CreatedEntry::capture(
+            request.parent,
+            &parent,
+            request.name,
+            number,
+            &child,
+        ));
+        insert_dir_entry_tracked(
             fs,
             device,
             request.parent,
             &mut parent,
-            number,
-            request.name,
-            file_type,
+            DirectoryEntryToInsert {
+                inode: number,
+                name: request.name,
+                file_type,
+            },
+            &mut progress.insertion,
         )?;
         let predecessor = fs.remove_orphan(device, number)?;
         fs.modify_inode(device, number, |inode| {
@@ -144,5 +202,6 @@ fn publish_orphan<B: BlockIo>(
         fs.flush_changed_group_metadata(device, &counters_before)?;
         fs.sync_superblock(device)?;
         fs.get_inode_by_num(device, number)
-    })
+    });
+    progress.finish(device, completion)
 }

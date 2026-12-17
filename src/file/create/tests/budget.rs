@@ -436,7 +436,9 @@ impl FullDirectory {
                     name,
                     target,
                 };
-                crate::file::link_inode_at(fs, device, request).map(drop)
+                crate::file::link_inode_at_with_effect(fs, device, request)
+                    .completion
+                    .map(drop)
             }
         }
     }

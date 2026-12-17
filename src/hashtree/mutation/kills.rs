@@ -606,14 +606,18 @@ mod mounted {
             .expect("lookup")
             .expect("exists")
             .0;
+        let mut progress = DirectoryInsertion::default();
         make_indexed_directory(
             &mut m.1,
             &mut m.0,
             ino,
             inode,
-            child,
-            FileName::new(b"zz").expect("name"),
-            Ext4DirEntry2::EXT4_FT_REG_FILE,
+            DirectoryEntryToInsert {
+                inode: child,
+                name: FileName::new(b"zz").expect("name"),
+                file_type: Ext4DirEntry2::EXT4_FT_REG_FILE,
+            },
+            &mut progress,
         )
     }
 

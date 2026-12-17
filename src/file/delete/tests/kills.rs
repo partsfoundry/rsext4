@@ -745,25 +745,32 @@ mod mounted {
         let (root, _) = lookup(&mut fs, &mut dev, "/");
         // The parent must be a directory.
         assert_eq!(
-            unlink_empty_directory_at(&mut fs, &mut dev, f, name("x"))
+            unlink_empty_directory_at_with_effect(&mut fs, &mut dev, f, name("x"))
+                .into_unlink_result()
                 .unwrap_err()
                 .kind(),
             Ext4ErrorKind::NotDirectory
         );
         // The target must be a directory.
         assert_eq!(
-            operation(unlink_empty_directory_at(&mut fs, &mut dev, d, name("f"))),
+            operation(
+                unlink_empty_directory_at_with_effect(&mut fs, &mut dev, d, name("f"))
+                    .into_unlink_result()
+            ),
             "rmdir:target"
         );
         // The target must be empty.
         assert_eq!(
-            unlink_empty_directory_at(&mut fs, &mut dev, root, name("d"))
+            unlink_empty_directory_at_with_effect(&mut fs, &mut dev, root, name("d"))
+                .into_unlink_result()
                 .unwrap_err()
                 .kind(),
             Ext4ErrorKind::NotEmpty
         );
         // An empty directory goes and needs a reap.
-        let outcome = unlink_empty_directory_at(&mut fs, &mut dev, root, name("e")).unwrap();
+        let outcome = unlink_empty_directory_at_with_effect(&mut fs, &mut dev, root, name("e"))
+            .into_unlink_result()
+            .unwrap();
         assert!(outcome.requires_reap());
     }
 
@@ -786,7 +793,9 @@ mod mounted {
         let (root, _) = lookup(&mut fs, &mut dev, "/");
         let (number, _) = lookup(&mut fs, &mut dev, "/e");
         set_directory_count(&mut fs, number, 0x1_0005);
-        let outcome = unlink_empty_directory_at(&mut fs, &mut dev, root, name("e")).unwrap();
+        let outcome = unlink_empty_directory_at_with_effect(&mut fs, &mut dev, root, name("e"))
+            .into_unlink_result()
+            .unwrap();
         reap_unlinked_inode(&mut fs, &mut dev, outcome.inode).unwrap();
         assert_eq!(directory_count(&mut fs, number), 0x1_0004);
         let reaped = fs.get_inode_by_num(&mut dev, number).unwrap();
