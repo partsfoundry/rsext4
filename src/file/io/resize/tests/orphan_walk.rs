@@ -141,7 +141,8 @@ fn removing_a_name_needs_no_bitmap_credits() {
     });
     needs(4, |fs, dev, _| {
         let root = fs.root_inode;
-        crate::file::unlink_empty_directory_at(fs, dev, root, FileName::new(b"dir")?)
+        crate::file::unlink_empty_directory_at_with_effect(fs, dev, root, FileName::new(b"dir")?)
+            .into_unlink_result()
             .map(|outcome| assert!(outcome.requires_reap()))
     });
     needs(5, |fs, dev, _| {

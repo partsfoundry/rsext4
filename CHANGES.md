@@ -2,7 +2,7 @@
 
 This repository modifies `rsext4` as published by rcore-os/tgoskits under `fs/rsext4`. It started
 from tag `rsext4-v0.9.2` (commit `bd0153f7d336e3106ea6fd78b3a7ef2fe256d906`) and tracks the `dev`
-branch at commit `246a04a8f68250957ba7b41a8480c153b9772678`, the commit `.github/fork-upstream.toml`
+branch at commit `fd74f8efbafefbc613ace37e5f2978985b8ea938`, the commit `.github/fork-upstream.toml`
 names; AGENTS.md says how the fork merges a later one. The Apache License,
 Version 2.0, section 4(b), asks that modified files carry a prominent notice that they were
 changed. This file is that notice: it lists every file the fork changes or adds, and why. A file

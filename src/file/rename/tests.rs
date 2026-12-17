@@ -361,7 +361,7 @@ fn a_reserved_name_on_either_side_is_refused() {
     mkdir(&mut dev, &mut fs, "/a").unwrap();
     let (a, _) = lookup(&mut fs, &mut dev, "/a");
     for (old, new) in [(&b".."[..], &b"z"[..]), (b"z", b".")] {
-        let refused = rename_inode_at(
+        let refused = rename_inode_at_with_effect(
             &mut fs,
             &mut dev,
             RenameEntryRequest {
@@ -371,7 +371,8 @@ fn a_reserved_name_on_either_side_is_refused() {
                 new_name: FileName::new(new).unwrap(),
                 options: RenameOptions::REPLACE,
             },
-        );
+        )
+        .into_rename_result();
         assert_eq!(operation(refused), "rename:reserved_name");
     }
 }

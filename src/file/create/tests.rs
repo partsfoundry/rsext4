@@ -230,3 +230,29 @@ fn a_file_made_with_the_symbolic_link_type_is_a_link_open_to_everyone() {
     let inode = fs.get_inode_by_num(&mut dev, link).unwrap();
     assert_eq!(inode.i_mode, Ext4Inode::S_IFLNK | 0o777);
 }
+
+#[test]
+fn finish_keeps_unknown_evidence_when_completion_succeeds_without_installation() {
+    let (dev, _fs) = mounted();
+    let entry = CreatedEntry {
+        parent: InodeNumber::new(2).unwrap(),
+        parent_generation: 7,
+        name: FileName::new(b"entry").unwrap(),
+        inode: InodeNumber::new(12).unwrap(),
+        generation: 9,
+        uid: 1,
+        gid: 2,
+    };
+    for insertion in [
+        DirectoryInsertion::NotInstalled,
+        DirectoryInsertion::Unknown,
+    ] {
+        let outcome = CreateProgress {
+            entry: Some(entry),
+            insertion,
+        }
+        .finish(&dev, Ok(Ext4Inode::default()));
+        assert!(outcome.completion.is_ok());
+        assert_eq!(outcome.effect, CreateEffect::Unknown(entry));
+    }
+}
