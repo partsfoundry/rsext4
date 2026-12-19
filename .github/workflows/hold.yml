@@ -2,8 +2,15 @@ name: architect hold
 on:
   pull_request:
     types: [opened, reopened, synchronize, edited, labeled, unlabeled]
-  # A crate repository has no merge queue, so nothing else reruns the check once a `Held on`
-  # target merges; the reusable workflow's rerun job does, every 15 minutes.
+  # The hold is a required check, so a queued entry waits for it as well, and it must read the
+  # entry's pull request: a merge group names none in the event, and the queue's ref
+  # (gh-readonly-queue/<base>/pr-<N>-<sha>) carries the number, so a `needs-architect` label added
+  # while an entry waits holds it here rather than surfacing only at that pull request's next run.
+  # A pull request whose hold was red never entered the queue.
+  merge_group:
+  # Nothing reruns the check when a `Held on` target merges: the merge queue runs only after every
+  # required check passes, so the reusable workflow's rerun job turns the hold green, every 15
+  # minutes.
   schedule:
     - cron: '*/15 * * * *'
   workflow_dispatch:
