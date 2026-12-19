@@ -2,6 +2,12 @@ name: proofs
 on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
+  # A merge queue builds each entry on the current main and asks the required checks to report on
+  # that commit, so Kani and the falsification replays run again there. A workflow without this
+  # trigger starts no run for an entry, which then waits for checks that never arrive;
+  # `checks_requested` is the only activity type a merge group has.
+  merge_group:
+    types: [checks_requested]
   # The push on main is what the release gate reads. A pull request's runs are recorded at the
   # pull request's head SHA, never at the merge commit a release dispatches at, so without this
   # trigger no release can pass the gate.
