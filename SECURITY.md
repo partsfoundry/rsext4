@@ -12,6 +12,5 @@ human reviewing the design and the outcomes.
 
 ## Supported versions
 
-One line: the newest release. The shared workflows fail a call at an older template release, and
- Dependabot keeps the crate's own dependencies weekly, so a fix lands as a version bump you can
-take.
+The current commit of `main`. The fork is not published to crates.io, so a fix lands on `main` and
+you take it by moving the commit you pin.

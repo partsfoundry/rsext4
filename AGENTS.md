@@ -2,9 +2,8 @@
 
 This repository is a fork of `rsext4` from rcore-os/tgoskits (`fs/rsext4`). Read
 [CONTRIBUTING.md](CONTRIBUTING.md) for what the gates ask of a change and [CHANGES.md](CHANGES.md)
-for every file the fork changes and where each fix stands upstream. This file holds the two rules
-that keep the fork and upstream in step: fork work comes first, and upstream `dev` is merged in
-as a routine step.
+for every file the fork changes and where each fix stands upstream. This file holds the rules for
+working in the fork: fork work comes first, and upstream `dev` is merged in as a routine step.
 
 ## Fork work comes first
 
@@ -115,3 +114,8 @@ naming the conflicting files when it is not. Steps 3 to 6 are always done by han
 
 6. Open the pull request against `main`. Its description names the upstream commit, the
    conflicts and how each was resolved, and the gate results.
+
+## The fork is not published
+
+The fork is not published to crates.io: `Cargo.toml` sets `publish = false`, and the repository
+carries no release workflow. Users pin a commit of this repository.

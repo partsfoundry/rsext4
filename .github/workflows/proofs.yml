@@ -8,13 +8,11 @@ on:
   # `checks_requested` is the only activity type a merge group has.
   merge_group:
     types: [checks_requested]
-  # The push on main is what the release gate reads. A pull request's runs are recorded at the
-  # pull request's head SHA, never at the merge commit a release dispatches at, so without this
-  # trigger no release can pass the gate.
+  # The push on main runs these jobs at the merged commit, which is the result the README's badge
+  # reports.
   push:
     branches: [main]
-  # For a push event GitHub lost: a dispatch on main runs the same jobs at the same commit, and the
-  # release gate accepts it there and on no other branch.
+  # For a push event GitHub lost: a dispatch on main runs the same jobs at the same commit.
   workflow_dispatch:
 permissions:
   contents: read

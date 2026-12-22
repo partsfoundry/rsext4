@@ -9,6 +9,7 @@ repository = "https://github.com/partsfoundry/rsext4"
 keywords = ["ext4", "filesystem", "rust"]
 categories = ["filesystem"]
 license = "Apache-2.0"
+publish = false
 
 [dependencies]
 bitflags = "2.11"
