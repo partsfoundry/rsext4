@@ -8,13 +8,11 @@ on:
   # activity type a merge group has.
   merge_group:
     types: [checks_requested]
-  # The push on main is what the release gate reads. A pull request's runs are recorded at the
-  # pull request's head SHA, never at the merge commit a release dispatches at, so without this
-  # trigger no release can pass the gate.
+  # The push on main runs these jobs at the merged commit, which is the result the README's badge
+  # reports.
   push:
     branches: [main]
-  # For a push event GitHub lost: a dispatch on main runs the same jobs at the same commit, and the
-  # release gate accepts it there and on no other branch.
+  # For a push event GitHub lost: a dispatch on main runs the same jobs at the same commit.
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,6 +25,8 @@ jobs:
     with:
       # Bare-metal targets the crate builds for, space-separated; empty for a host-only crate.
       targets: aarch64-unknown-none-softfloat riscv64imac-unknown-none-elf x86_64-unknown-none
+      # The fork is not published to crates.io, so the manifest carries publish = false on purpose.
+      allow-unpublished: true
       # The weekly upstream sync (upstream-sync.yml) opens its pull requests as this app, from
       # upstream-sync/<commit>. They merge thousands of upstream lines and always reach
       # mutation-diff's 20-minute cap, so mutation-diff passes them without mutating; the weekly
@@ -68,6 +68,7 @@ jobs:
         run: grep -m1 -w crc32 /proc/cpuinfo
       - run: rustup toolchain install stable --profile minimal
       - name: fixed inputs at every alignment
+        shell: bash
         run: |
           cargo +stable test --lib aarch64_hardware_crc_matches_software -- --nocapture 2>&1 | tee lib.log
           grep -q 'aarch64_hardware_crc_matches_software_for_unaligned_slices ... ok' lib.log
