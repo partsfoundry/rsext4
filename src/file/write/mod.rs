@@ -32,18 +32,14 @@ fn apply_write_metadata<B: BlockIo>(
     fs: &mut Ext4FileSystem,
     inode_num: InodeNumber,
 ) -> Ext4Result<Ext4Inode> {
-    let inode = fs.get_inode_by_num(device, inode_num)?;
-    fs.with_metadata_transaction(device, 1, |fs, device| {
-        let mut updated = inode;
-        fs.finalize_inode_update(
-            device,
-            inode_num,
-            &mut updated,
-            Ext4InodeMetadataUpdate::write_access(),
-        )?;
-        fs.inodetable_cache.flush(device, inode_num)?;
-        Ok(updated)
-    })
+    let mut inode = fs.get_inode_by_num(device, inode_num)?;
+    fs.finalize_inode_update(
+        device,
+        inode_num,
+        &mut inode,
+        Ext4InodeMetadataUpdate::write_access(),
+    )?;
+    Ok(inode)
 }
 
 /// Writes `data` into inode `inode_num` starting at byte `offset`.
