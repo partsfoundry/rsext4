@@ -343,3 +343,20 @@ fn cancelled_detached_write_on_preallocated_range_preserves_metadata_and_setid()
     assert_eq!(after.mtime, fixed_mtime);
     assert_eq!(after.ctime, fixed_ctime);
 }
+
+#[test]
+fn a_mapped_block_overwrite_succeeds_when_a_checkpoint_is_due() {
+    let (mut mount, _ticks) = shared_counting_mount();
+    let number = another_file(&mut mount, b"checkpoint-overwrite");
+    mount.write_inode(number, 0, &[0x5a; 4096]).unwrap();
+    mount.sync().unwrap();
+    mount.enable_background_writeback().unwrap();
+    let second = another_file(&mut mount, b"checkpoint-second");
+    mount.write_inode(second, 0, &[0x5b; 4096]).unwrap();
+    let mut receipt = mount.prepare_sync().unwrap().execute();
+    mount.finish_sync(&mut receipt).unwrap();
+    mount.set_pending_checkpoint_bytes_maximum(0);
+    assert!(mount.writeback_checkpoint_needed().unwrap());
+    mount.write_inode(number, 0, &[0x5c; 4096]).unwrap();
+    assert_contents(&mut mount, number, &[0x5c; 4096]);
+}
