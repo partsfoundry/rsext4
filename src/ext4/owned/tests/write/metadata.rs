@@ -264,6 +264,47 @@ fn a_failed_legacy_write_that_changed_a_mapped_block_clears_setid_and_advances_t
 }
 
 #[test]
+fn a_legacy_write_over_mapped_and_missing_blocks_advances_times_once() {
+    let (mut mount, ticks) = shared_counting_mount();
+    let number = another_file(&mut mount, b"legacy-mapped-missing");
+    mount
+        .filesystem
+        .modify_inode(&mut mount.device, number, |inode| {
+            inode.i_flags &= !Ext4Inode::EXT4_EXTENTS_FL;
+            inode.i_block = [0; 15];
+        })
+        .unwrap();
+    mount.write_inode(number, 0, &[0x11; 4096]).unwrap();
+
+    let fixed_atime = Ext4Timestamp::new(1_111_000_000, 111);
+    let fixed_mtime = Ext4Timestamp::new(1_222_000_000, 222);
+    let fixed_ctime = Ext4Timestamp::new(1_333_000_000, 333);
+    mount
+        .update_inode_metadata(
+            number,
+            InodeMetadataUpdate {
+                permissions: Some(FilePermissions::new(0o6777).unwrap()),
+                atime: Some(fixed_atime),
+                mtime: Some(fixed_mtime),
+                ctime: Some(Ext4TimeSpec::Set(fixed_ctime)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let mut new = alloc::vec![0x91; 4096];
+    new.extend(alloc::vec![0x92; 4096]);
+    let ticks_before = ticks.load(Ordering::SeqCst);
+    mount.write_inode(number, 0, &new).unwrap();
+    assert_eq!(ticks.load(Ordering::SeqCst), ticks_before + 1);
+    let after = mount.inode(number).unwrap();
+    assert_eq!(after.mode & 0o7777, 0o777);
+    assert_eq!(after.mtime, Ext4Timestamp::new(ticks_before, 0));
+    assert_eq!(after.ctime, Ext4Timestamp::new(ticks_before, 0));
+    assert_contents(&mut mount, number, &new);
+}
+
+#[test]
 fn cancelled_detached_write_on_preallocated_range_preserves_metadata_and_setid() {
     let (mut mount, number) = shared_file();
     mount
