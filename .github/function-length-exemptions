@@ -18,7 +18,7 @@ src/extents_tree/remove.rs remove_extent::leaf_step 116 upstream code, less its 
 src/file/create.rs create_inode_at_inner 235 upstream code, plus the orphan publication of fix 36
 src/file/io/preallocate.rs preallocate_inode_with_policy 108 upstream code, plus the bounds of fixes 24 and 43, the freed-block handling of fix 28, the credit and data-block counting of fix 36, the EOF-tail zeroing of fix 41 and the allocation-error precedence of fix 42
 src/file/io/resize.rs truncate_inode_mapping 165 upstream code, with the same-size removal of fix 31, the size check of fix 43, and the bounded legacy step choice of fix 51
-src/file/write/unwritten/prepare.rs prepare_unwritten_write 110 upstream code, plus a line of fix 28; the fork moved the split of one run into its own function and a line of upstream's preallocation metadata policy
+src/file/write/unwritten/prepare.rs prepare_unwritten_write 110 upstream code, plus a line of fix 28, less the split of one run, which the fork moved into its own function
 src/file/xattr.rs persist_xattrs 143 upstream code, plus 3 lines of fix 28
 src/file/xattr.rs parse_xattrs 103 upstream code, unchanged
 src/file/xattr.rs failed_split_store_inode_publish_restores_inline_value_and_allocation 122 upstream code, unchanged
