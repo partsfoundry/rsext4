@@ -88,7 +88,8 @@ cargo build --lib --target x86_64-unknown-none
 Some tests format images with `mke2fs` and check them with `e2fsck`, so they need e2fsprogs 1.47
 or newer on the path. Most Linux distributions ship it as the `e2fsprogs` package; on macOS,
 `brew install e2fsprogs` installs it outside the default path. The fuzz targets are in `fuzz/`, and [fuzz/README.md](fuzz/README.md)
-says how to build their seed corpus and run them.
+says how to build their seed corpus and run them. The stand-alone fixture in [fixtures/lock-provider/README.md](fixtures/lock-provider/README.md)
+depends only on `rsext4`, and its README gives the commands to link and run the stand-alone program.
 
 ### Running the proofs
 
