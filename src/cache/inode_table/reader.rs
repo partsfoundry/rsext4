@@ -4,14 +4,15 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 // The mount owner may allocate or clone an entire map. Readers only try
 // once and can fall back to serialized lookup after a miss.
-#[cfg(all(feature = "std", not(target_os = "none")))]
+#[cfg(all(any(feature = "std", test), not(target_os = "none")))]
 use hosted::Mutex;
-#[cfg(not(all(feature = "std", not(target_os = "none"))))]
+#[cfg(not(all(any(feature = "std", test), not(target_os = "none"))))]
 use spinning_top::Spinlock as Mutex;
 
-// The `std` feature selects the standard library mutex on a host; a build without it,
-// or a bare-metal target, uses `spinning_top`; a standalone build has no kernel synchronization provider.
-#[cfg(all(feature = "std", not(target_os = "none")))]
+// The `std` feature, or the crate's own unit tests on a host, select the standard library mutex;
+// a build without either, or a bare-metal target, uses `spinning_top`, since a standalone
+// build has no kernel synchronization provider.
+#[cfg(all(any(feature = "std", test), not(target_os = "none")))]
 mod hosted {
     extern crate std;
 
