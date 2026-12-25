@@ -27,6 +27,8 @@ extend-ignore-re = ["lazy initialisation\\)", "value it\\n/// +sanitises across 
 [default.extend-words]
 # mke2fs, the e2fsprogs program that formats an ext4 image, which the tests and the fuzz seeds run.
 mke = "mke"
+# The RISC-V supervisor interrupt-enable register, in fixtures/lock-provider/src/startup.rs.
+sie = "sie"
 
 [files]
 # Generated and captured files are not prose anybody wrote.
