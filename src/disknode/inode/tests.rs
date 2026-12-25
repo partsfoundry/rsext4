@@ -216,10 +216,7 @@ fn setid_bits_are_cleared_by_content_changes_and_chown() {
     let all = Ext4Inode::S_IFREG | Ext4Inode::S_ISUID | Ext4Inode::S_ISGID | 0o644;
     let mut inode = with_mode(all);
     inode.clear_setid_bits_for_content_change();
-    assert_eq!(
-        inode.i_mode,
-        Ext4Inode::S_IFREG | Ext4Inode::S_ISGID | 0o644
-    );
+    assert_eq!(inode.i_mode, Ext4Inode::S_IFREG | 0o644);
 
     let mut executable = with_mode(all | Ext4Inode::S_IXGRP);
     executable.clear_setid_bits_for_content_change();

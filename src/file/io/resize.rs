@@ -69,9 +69,9 @@ impl InodeResize {
 /// A truncate to the current size keeps the contents and frees every block
 /// the file maps past its end, such as blocks preallocated there without
 /// extending it. Like any other truncate, one that frees a block updates the
-/// modification and change times and clears the set-user-ID bit, and the
-/// set-group-ID bit of an executable file. One that finds no block past the end
-/// changes nothing on disk, those included, and starts no transaction.
+/// modification and change times and clears the set-user-ID and set-group-ID
+/// bits. One that finds no block past the end changes nothing on disk, those
+/// included, and starts no transaction.
 /// An extent file whose extent maps a block of its own extent tree is refused as
 /// corrupt (`inode:owned_block_kind_overlap`) before anything changes.
 pub fn truncate_inode<B: BlockIo>(
