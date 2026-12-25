@@ -15,6 +15,12 @@ Run the host build:
 cargo run --manifest-path fixtures/lock-provider/Cargo.toml --release --no-default-features --features host
 ```
 
+Add the two bare-metal targets:
+
+```sh
+rustup target add x86_64-unknown-none riscv64imac-unknown-none-elf
+```
+
 Build the x86_64 final link:
 
 ```sh
@@ -35,7 +41,10 @@ Run the riscv64 image under `qemu-system-riscv64`:
 sh fixtures/lock-provider/run-riscv-qemu.sh
 ```
 
-From this directory, `sh run-riscv-qemu.sh` runs the same script.
+From this directory, `sh run-riscv-qemu.sh` runs the same script. The riscv64 run needs
+`qemu-system-riscv64` with its OpenSBI firmware; `QEMU_SYSTEM_RISCV64` names the emulator program
+or its absolute path (default `qemu-system-riscv64`), and `QEMU_TIMEOUT_SECONDS` sets the timeout
+in seconds (default 30).
 
 The x86_64 build proves the final link only. The host build and the riscv64 QEMU run prove the
 format, mount and inode read.
