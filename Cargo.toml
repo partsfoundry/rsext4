@@ -13,12 +13,15 @@ publish = false
 
 [dependencies]
 bitflags = "2.11"
-spinning_top = { version = "0.4", default-features = false }
 thiserror = { version = "2", default-features = false }
+
+[target.'cfg(target_os = "none")'.dependencies]
+spinning_top = { version = "0.4", default-features = false }
 
 [features]
 default = ["USE_MULTILEVEL_CACHE"]
-host-test = []
+host-test = ["std"]
+std = []
 USE_MULTILEVEL_CACHE = [] #启用多级缓存
 
 # `cfg(kani)` is set by the Kani model checker, which proves this crate's harnesses.

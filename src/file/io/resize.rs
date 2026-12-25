@@ -495,6 +495,10 @@ fn remove_legacy_blocks_past_end<B: BlockIo>(
     )
 }
 
+/// Resizes the file resolved from `path` to exactly `truncate_size` bytes.
+///
+/// Returns `NotFound` when the path cannot be resolved; all mapping and
+/// durability errors from [`truncate_inode`] propagate unchanged.
 pub fn truncate<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     fs: &mut Ext4FileSystem,
