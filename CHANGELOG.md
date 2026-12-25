@@ -28,6 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so two extents that partly overlapped freed their shared blocks twice. The unlink still
   commits, and the inode stays on the orphan list for `e2fsck`.
 
+### Fixed
+
+- A write through `write_inode` that changes a mapped block in place now clears the file's set-user-ID
+  and set-group-ID bits and advances its modification and change times before the first such write. A
+  later block that fails therefore no longer leaves new bytes under the old bits. A detached write
+  keeps the old behavior.
+
 ## [0.9.2](https://github.com/rcore-os/tgoskits/compare/rsext4-v0.9.1...rsext4-v0.9.2) - 2026-09-21
 
 ### Other

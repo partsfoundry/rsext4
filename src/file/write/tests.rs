@@ -10,7 +10,10 @@ use core::cell::{Cell, RefCell};
 use super::*;
 use crate::{
     BLOCK_SIZE, DeviceCapabilities, DeviceGeometry, Ext4Timestamp, SectorId,
-    dir::get_inode_with_num, mkfile, mkfs, runtime::Clock,
+    dir::get_inode_with_num,
+    metadata::{Ext4MetadataReason, Ext4ModeUpdate},
+    mkfile, mkfs,
+    runtime::Clock,
 };
 
 const BLOCK: u64 = BLOCK_SIZE as u64;
@@ -24,10 +27,15 @@ struct MemoryDevice {
     bytes: Vec<u8>,
     written: Rc<RefCell<Vec<u64>>>,
     failing_read: Rc<Cell<Option<u64>>>,
+    failing_write: Rc<RefCell<Option<Vec<u8>>>>,
+    ticks: Rc<Cell<i64>>,
 }
 
 impl BlockIo for MemoryDevice {
     fn write(&mut self, buffer: &[u8], sector: SectorId, _count: u32) -> Ext4Result<()> {
+        if self.failing_write.borrow().as_deref() == Some(buffer) {
+            return Err(Ext4Error::io().with_operation("test:write_refused"));
+        }
         let start = sector.as_usize()? * BLOCK_SIZE;
         self.bytes
             .get_mut(start..start + buffer.len())
@@ -76,7 +84,9 @@ impl BlockIo for MemoryDevice {
 
 impl Clock for MemoryDevice {
     fn now(&self) -> Ext4Result<Ext4Timestamp> {
-        Ok(Ext4Timestamp::new(1_700_000_000, 0))
+        let seconds = self.ticks.get();
+        self.ticks.set(seconds + 1);
+        Ok(Ext4Timestamp::new(seconds, 0))
     }
 }
 
@@ -88,6 +98,8 @@ struct Mounted {
     file: InodeNumber,
     written: Rc<RefCell<Vec<u64>>>,
     failing_read: Rc<Cell<Option<u64>>>,
+    failing_write: Rc<RefCell<Option<Vec<u8>>>>,
+    ticks: Rc<Cell<i64>>,
 }
 
 /// A mounted filesystem with "/f" holding `blocks` blocks, block n filled
@@ -95,10 +107,14 @@ struct Mounted {
 fn written(blocks: u8) -> Mounted {
     let written = Rc::new(RefCell::new(Vec::new()));
     let failing_read = Rc::new(Cell::new(None));
+    let failing_write = Rc::new(RefCell::new(None));
+    let ticks = Rc::new(Cell::new(1_700_000_000));
     let device = MemoryDevice {
         bytes: vec![0; 16 * 1024 * BLOCK_SIZE],
         written: written.clone(),
         failing_read: failing_read.clone(),
+        failing_write: failing_write.clone(),
+        ticks: ticks.clone(),
     };
     let mut dev = Jbd2Dev::initial_jbd2dev(0, device, true);
     mkfs(&mut dev).expect("mkfs");
@@ -114,6 +130,8 @@ fn written(blocks: u8) -> Mounted {
         file,
         written,
         failing_read,
+        failing_write,
+        ticks,
     }
 }
 
@@ -161,6 +179,8 @@ impl Mounted {
             file,
             written,
             failing_read,
+            failing_write,
+            ticks,
         } = self;
         fs.umount(&mut dev).expect("umount");
         let mut dev = Jbd2Dev::initial_jbd2dev(0, dev.into_inner(), true);
@@ -171,7 +191,44 @@ impl Mounted {
             file,
             written,
             failing_read,
+            failing_write,
+            ticks,
         }
+    }
+
+    fn seed_metadata(&mut self) {
+        let mut inode = self.fs.get_inode_by_num(&mut self.dev, self.file).unwrap();
+        self.fs
+            .finalize_inode_update(
+                &mut self.dev,
+                self.file,
+                &mut inode,
+                Ext4InodeMetadataUpdate {
+                    reason: Ext4MetadataReason::Chmod,
+                    mode: Some(Ext4ModeUpdate::Replace(
+                        Ext4Inode::S_IFREG | Ext4Inode::S_ISUID | Ext4Inode::S_ISGID | 0o777,
+                    )),
+                    mtime: Some(Ext4TimeSpec::Set(Ext4Timestamp::new(1_222_000_000, 0))),
+                    ctime: Some(Ext4TimeSpec::Set(Ext4Timestamp::new(1_333_000_000, 0))),
+                    ..Default::default()
+                },
+            )
+            .expect("seed");
+    }
+
+    fn assert_write_metadata_applied_once(&mut self, ticks_before: i64) {
+        assert_eq!(self.ticks.get(), ticks_before + 1);
+        let inode = self.fs.get_inode_by_num(&mut self.dev, self.file).unwrap();
+        let inode_size = self.fs.inode_disk_size();
+        assert_eq!(inode.i_mode & 0o7777, 0o777);
+        assert_eq!(
+            inode.mtime_ts(inode_size),
+            Ext4Timestamp::new(ticks_before, 0)
+        );
+        assert_eq!(
+            inode.ctime_ts(inode_size),
+            Ext4Timestamp::new(ticks_before, 0)
+        );
     }
 }
 
@@ -364,4 +421,90 @@ fn an_unaligned_overwrite_that_starts_past_the_second_block_writes_every_block()
     let mut wanted = pattern(0, 4);
     wanted[2 * BLOCK_SIZE + 100..3 * BLOCK_SIZE + 100].fill(9);
     assert_eq!(mounted.contents(), wanted);
+}
+
+#[test]
+fn a_failed_write_over_a_hole_clears_setid_and_advances_times_once() {
+    let mut mounted = written(0);
+    mounted.write(0, &pattern(0, 1)).expect("write block 0");
+    mounted
+        .write(2 * BLOCK, &pattern(2, 1))
+        .expect("write block 2");
+    mounted.seed_metadata();
+    *mounted.failing_write.borrow_mut() = Some(vec![0xe1; BLOCK_SIZE]);
+    let ticks_before = mounted.ticks.get();
+    let mut data = vec![0xc0; BLOCK_SIZE];
+    data.extend(vec![0xe1; BLOCK_SIZE]);
+    data.extend(vec![0xc2; BLOCK_SIZE]);
+    let error = mounted.write(0, &data).expect_err("block 1 fails");
+    assert_eq!(error.kind(), Ext4ErrorKind::Io);
+    mounted.assert_write_metadata_applied_once(ticks_before);
+    let mut wanted = vec![0xc0; BLOCK_SIZE];
+    wanted.extend(vec![0; BLOCK_SIZE]);
+    wanted.extend(pattern(2, 1));
+    assert_eq!(mounted.contents(), wanted);
+}
+
+#[test]
+fn a_failed_write_without_a_hole_clears_setid_and_advances_times_once() {
+    let mut mounted = written(1);
+    mkfile(
+        &mut mounted.dev,
+        &mut mounted.fs,
+        "/g",
+        Some(&[1; BLOCK_SIZE]),
+        None,
+    )
+    .expect("mkfile /g");
+    mounted
+        .write(BLOCK, &pattern(10, 1))
+        .expect("write block 1");
+    mkfile(
+        &mut mounted.dev,
+        &mut mounted.fs,
+        "/h",
+        Some(&[2; BLOCK_SIZE]),
+        None,
+    )
+    .expect("mkfile /h");
+    mounted
+        .write(2 * BLOCK, &pattern(20, 1))
+        .expect("write block 2");
+    mounted
+        .fs
+        .datablock_cache
+        .use_shared_device_cache(&mut mounted.dev)
+        .expect("shared cache");
+    mounted.seed_metadata();
+    *mounted.failing_write.borrow_mut() = Some(vec![0xe2; BLOCK_SIZE]);
+    let ticks_before = mounted.ticks.get();
+    let mut data = vec![0xd0; BLOCK_SIZE];
+    data.extend(vec![0xe2; BLOCK_SIZE]);
+    data.extend(vec![0xd2; BLOCK_SIZE]);
+    let error = mounted.write(0, &data).expect_err("block 1 fails");
+    assert_eq!(error.kind(), Ext4ErrorKind::Io);
+    mounted.assert_write_metadata_applied_once(ticks_before);
+    let mut wanted = vec![0xd0; BLOCK_SIZE];
+    wanted.extend(pattern(10, 1));
+    wanted.extend(pattern(20, 1));
+    assert_eq!(mounted.contents(), wanted);
+}
+
+#[test]
+fn a_write_over_mapped_blocks_and_a_hole_advances_times_once() {
+    let mut mounted = written(0);
+    mounted.write(0, &pattern(0, 1)).expect("write block 0");
+    mounted
+        .write(2 * BLOCK, &pattern(2, 1))
+        .expect("write block 2");
+    mounted.seed_metadata();
+    let ticks_before = mounted.ticks.get();
+    mounted.write(0, &pattern(10, 3)).expect("write over hole");
+    mounted.assert_write_metadata_applied_once(ticks_before);
+    mounted.seed_metadata();
+    let ticks_before = mounted.ticks.get();
+    mounted
+        .write(0, &pattern(10, 3))
+        .expect("write over mapped blocks");
+    mounted.assert_write_metadata_applied_once(ticks_before);
 }

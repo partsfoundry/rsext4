@@ -15,9 +15,12 @@ const CREDITS_PER_GROUP: usize = 3;
 /// The write is a sequence of steps, each of which fits one handle and leaves
 /// the file complete up to its size: a step allocates its missing blocks,
 /// writes their bytes to the device before the handle can commit, and grows
-/// the size to cover them. A step that fails changes no metadata. The steps
-/// before it stay, so the file keeps a valid beginning of the write and the
-/// caller may repeat it. A write that fits one handle is one step.
+/// the size to cover them. A step that fails before it writes a mapped block
+/// in place changes no metadata; a step that attempts such a write applies the
+/// write metadata first, so a failure from there leaves the set-ID bits cleared
+/// and the times advanced once for that step. The steps before it stay, so the
+/// file keeps a valid beginning of the write and the caller may repeat it. A
+/// write that fits one handle is one step.
 pub(super) fn write_legacy_inode_data<B: BlockIo>(
     device: &mut Jbd2Dev<B>,
     fs: &mut Ext4FileSystem,
@@ -83,16 +86,30 @@ fn write_step<B: BlockIo>(
 
     // Bytes of mapped blocks need no handle: no metadata depends on them, and
     // a handle that fails would restore the cache to older bytes.
+    let mut write_metadata_applied = false;
     let mut missing = Vec::new();
     for lbn in range.clone() {
         let logical = u32::try_from(lbn).map_err(|_| Ext4Error::file_too_large())?;
         match resolve_inode_block(fs, device, inode_num, &mut inode, logical)? {
-            Some(physical) => write_inode_block_data(device, fs, physical, lbn, write, false)?,
+            Some(physical) => {
+                if !write_metadata_applied {
+                    inode = apply_write_metadata(device, fs, inode_num)?;
+                    write_metadata_applied = true;
+                }
+                write_inode_block_data(device, fs, physical, lbn, write, false)?;
+            }
             None => missing.push(logical),
         }
     }
     if missing.is_empty() {
-        return set_size(device, fs, inode_num, &mut inode, size);
+        return set_size(
+            device,
+            fs,
+            inode_num,
+            &mut inode,
+            size,
+            write_metadata_applied,
+        );
     }
 
     let credits = step_credits(fs, &range)?;
@@ -109,7 +126,14 @@ fn write_step<B: BlockIo>(
             }
         }
         run.write(device, fs, write)?;
-        set_size(device, fs, inode_num, &mut inode, size)?;
+        set_size(
+            device,
+            fs,
+            inode_num,
+            &mut inode,
+            size,
+            write_metadata_applied,
+        )?;
         fs.flush_split_metadata(device, inode_num, &counters_before)
     })
 }
@@ -120,15 +144,16 @@ fn set_size<B: BlockIo>(
     inode_num: InodeNumber,
     inode: &mut Ext4Inode,
     size: u64,
+    write_metadata_applied: bool,
 ) -> Ext4Result<()> {
     inode.i_size_lo = size as u32;
     inode.i_size_high = (size >> 32) as u32;
-    fs.finalize_inode_update(
-        device,
-        inode_num,
-        inode,
-        Ext4InodeMetadataUpdate::write_access(),
-    )
+    let update = if write_metadata_applied {
+        Ext4InodeMetadataUpdate::preserve_write_metadata()
+    } else {
+        Ext4InodeMetadataUpdate::write_access()
+    };
+    fs.finalize_inode_update(device, inode_num, inode, update)
 }
 
 /// New blocks that are contiguous in the file and on the device.
