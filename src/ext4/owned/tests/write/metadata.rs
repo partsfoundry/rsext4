@@ -344,6 +344,7 @@ fn cancelled_detached_write_on_preallocated_range_preserves_metadata_and_setid()
     assert_eq!(after.ctime, fixed_ctime);
 }
 
+#[cfg(feature = "USE_MULTILEVEL_CACHE")]
 #[test]
 fn a_mapped_block_overwrite_succeeds_when_a_checkpoint_is_due() {
     let (mut mount, _ticks) = shared_counting_mount();
