@@ -12,11 +12,27 @@ pub(crate) fn uart_write(bytes: &[u8]) {
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn uart_write(bytes: &[u8]) {
     for &byte in bytes {
-        // SAFETY: the x86_64 serial port's line status register at 0x3f8 + 5 reports the
-        // transmit-holding-empty bit, and the transmit register is at 0x3f8.
+        // SAFETY: the fixture runs in ring 0 with no other user of COM1, so it may read the line
+        // status port 0x3fd and write the transmit port 0x3f8. Neither access touches memory.
         unsafe {
-            while core::ptr::read_volatile(0x3fd as *const u8) & 0x20 == 0 {}
-            core::ptr::write_volatile(0x3f8 as *mut u8, byte);
+            loop {
+                let status: u8;
+                core::arch::asm!(
+                    "in al, dx",
+                    in("dx") 0x3fdu16,
+                    out("al") status,
+                    options(nomem, nostack, preserves_flags),
+                );
+                if status & 0x20 != 0 {
+                    break;
+                }
+            }
+            core::arch::asm!(
+                "out dx, al",
+                in("dx") 0x3f8u16,
+                in("al") byte,
+                options(nomem, nostack, preserves_flags),
+            );
         }
     }
 }
