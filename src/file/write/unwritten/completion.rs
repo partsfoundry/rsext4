@@ -9,14 +9,18 @@ impl CompletedUnwrittenWrite {
         fs: &mut Ext4FileSystem,
         write_end: u64,
     ) -> Ext4Result<()> {
-        let mut prepared = self.prepared;
-        if let Err(error) = self.result {
+        let Self {
+            mut prepared,
+            result,
+            write_metadata_applied,
+        } = self;
+        if let Err(error) = result {
             let cleanup =
                 free_unwritten_finish_reservation(device, &mut prepared.finish_reservation);
             return Err(error_after_cleanup(error, cleanup));
         }
         let inode = prepared.inode;
-        prepared.finish_at_inode(device, fs, inode, write_end)
+        prepared.finish_at_inode(device, fs, inode, write_end, write_metadata_applied)
     }
 }
 
@@ -31,7 +35,8 @@ impl PreparedUnwrittenWrite {
         // while data I/O owns only content exclusion. Never restore those
         // fields from the inode snapshot captured before data submission.
         let inode = fs.get_inode_by_num(device, self.target.number)?;
-        self.finish_at_inode(device, fs, inode, write_end)
+        // A detached write applies its write metadata at completion.
+        self.finish_at_inode(device, fs, inode, write_end, false)
     }
 
     fn finish_at_inode<B: BlockIo>(
@@ -40,9 +45,9 @@ impl PreparedUnwrittenWrite {
         fs: &mut Ext4FileSystem,
         mut inode: Ext4Inode,
         write_end: u64,
+        write_metadata_applied: bool,
     ) -> Ext4Result<()> {
         let inode_num = self.target.number;
-        let old_size = inode.size();
         let prepared_inode = inode;
         let Some(finish_credits) = self.leaf_snapshots.len().checked_add(1) else {
             let cleanup = free_unwritten_finish_reservation(device, &mut self.finish_reservation);
@@ -52,12 +57,24 @@ impl PreparedUnwrittenWrite {
         let finish = match self.finish_reservation.take() {
             Some(reserved) => device.with_reserved_transaction(reserved, |device| {
                 finish_prepared_unwritten(
-                    device, fs, inode_num, &mut inode, prepared, old_size, write_end,
+                    device,
+                    fs,
+                    inode_num,
+                    &mut inode,
+                    prepared,
+                    write_end,
+                    write_metadata_applied,
                 )
             }),
             None => device.with_transaction_handle(finish_credits, |device| {
                 finish_prepared_unwritten(
-                    device, fs, inode_num, &mut inode, prepared, old_size, write_end,
+                    device,
+                    fs,
+                    inode_num,
+                    &mut inode,
+                    prepared,
+                    write_end,
+                    write_metadata_applied,
                 )
             }),
         };
@@ -99,9 +116,10 @@ fn finish_prepared_unwritten<B: BlockIo>(
     inode_num: InodeNumber,
     inode: &mut Ext4Inode,
     prepared: &[PreparedUnwrittenRun],
-    old_size: u64,
     write_end: u64,
+    write_metadata_applied: bool,
 ) -> Ext4Result<()> {
+    let old_size = inode.size();
     for run in prepared {
         ExtentTree::with_filesystem(inode, fs, inode_num).finish_unwritten_write(
             device,
@@ -113,12 +131,14 @@ fn finish_prepared_unwritten<B: BlockIo>(
         inode.i_size_lo = write_end as u32;
         inode.i_size_high = (write_end >> 32) as u32;
     }
-    fs.finalize_inode_update(
-        device,
-        inode_num,
-        inode,
-        Ext4InodeMetadataUpdate::write_access(),
-    )?;
+    // A serialized write that applied the metadata before an in-place write
+    // preserves it here; otherwise completion applies it once.
+    let update = if write_metadata_applied {
+        Ext4InodeMetadataUpdate::preserve_write_metadata()
+    } else {
+        Ext4InodeMetadataUpdate::write_access()
+    };
+    fs.finalize_inode_update(device, inode_num, inode, update)?;
     // A leaf committed without the inode would hold a written extent past the
     // end of the file.
     fs.inodetable_cache.flush(device, inode_num)

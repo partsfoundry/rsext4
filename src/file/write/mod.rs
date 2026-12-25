@@ -27,6 +27,25 @@ struct WriteTarget {
     logical: core::ops::RangeInclusive<u32>,
 }
 
+fn apply_write_metadata<B: BlockIo>(
+    device: &mut Jbd2Dev<B>,
+    fs: &mut Ext4FileSystem,
+    inode_num: InodeNumber,
+) -> Ext4Result<Ext4Inode> {
+    let inode = fs.get_inode_by_num(device, inode_num)?;
+    fs.with_metadata_transaction(device, 1, |fs, device| {
+        let mut updated = inode;
+        fs.finalize_inode_update(
+            device,
+            inode_num,
+            &mut updated,
+            Ext4InodeMetadataUpdate::write_access(),
+        )?;
+        fs.inodetable_cache.flush(device, inode_num)?;
+        Ok(updated)
+    })
+}
+
 /// Writes `data` into inode `inode_num` starting at byte `offset`.
 ///
 /// Empty input is a no-op. Non-empty writes allocate mappings and grow the
@@ -108,6 +127,7 @@ pub fn write_inode_data<B: BlockIo>(
     } else {
         None
     };
+    inode = apply_write_metadata(device, fs, inode_num)?;
 
     let mut lbn = start_lbn;
     while lbn <= end_lbn {
@@ -142,7 +162,7 @@ pub fn write_inode_data<B: BlockIo>(
         device,
         inode_num,
         &mut inode,
-        Ext4InodeMetadataUpdate::write_access(),
+        Ext4InodeMetadataUpdate::preserve_write_metadata(),
     )?;
 
     Ok(())

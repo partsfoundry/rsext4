@@ -9,10 +9,12 @@ impl PreparedUnwrittenWrite {
         fs: &mut Ext4FileSystem,
         write: &WriteSlice<'_>,
     ) -> CompletedUnwrittenWrite {
-        let result = self.write_data(device, fs, write);
+        let mut write_metadata_applied = false;
+        let result = self.write_data(device, fs, write, &mut write_metadata_applied);
         CompletedUnwrittenWrite {
             prepared: self,
             result,
+            write_metadata_applied,
         }
     }
 
@@ -21,6 +23,7 @@ impl PreparedUnwrittenWrite {
         device: &mut Jbd2Dev<B>,
         fs: &mut Ext4FileSystem,
         write: &WriteSlice<'_>,
+        write_metadata_applied: &mut bool,
     ) -> Ext4Result<()> {
         let inode_num = self.target.number;
         let inode = &mut self.inode;
@@ -78,6 +81,10 @@ impl PreparedUnwrittenWrite {
                     }
                 }
             };
+            if !*write_metadata_applied {
+                *inode = apply_write_metadata(device, fs, inode_num)?;
+                *write_metadata_applied = true;
+            }
             write_inode_block_data(device, fs, physical, u64::from(lbn), write, false)?;
             lbn += 1;
         }

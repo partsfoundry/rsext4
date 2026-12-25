@@ -39,6 +39,7 @@ impl PreparedUnwrittenWrite {
 struct CompletedUnwrittenWrite {
     prepared: PreparedUnwrittenWrite,
     result: Ext4Result<()>,
+    write_metadata_applied: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

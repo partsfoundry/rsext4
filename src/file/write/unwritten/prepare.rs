@@ -23,10 +23,10 @@ pub(super) fn prepare_unwritten_write<B: BlockIo>(
         .checked_mul(block_bytes)
         .ok_or_else(Ext4Error::file_too_large)?;
 
-    // Fill every hole with an unwritten mapping first. Keep logical timestamps
-    // and set-id bits untouched during preparation so a cancelled or failed
-    // data transfer leaves them unchanged; completion applies the write policy
-    // once after data I/O succeeds.
+    // Fill every hole with an unwritten mapping first. Preparation keeps the
+    // bits and times unchanged. A serialized write applies the write metadata
+    // before its first in-place write; otherwise completion applies it once
+    // after the data succeeds. A detached write applies it at completion.
     crate::file::io::preallocate_inode_with_policy(
         device,
         fs,
