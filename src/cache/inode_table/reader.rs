@@ -4,13 +4,14 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 // The mount owner may allocate or clone an entire map. Readers only try
 // once and can fall back to serialized lookup after a miss.
-#[cfg(not(target_os = "none"))]
+#[cfg(feature = "std")]
 use hosted::Mutex;
-#[cfg(target_os = "none")]
+#[cfg(not(feature = "std"))]
 use spinning_top::Spinlock as Mutex;
 
-// Standalone tools and fuzzers have no kernel synchronization provider.
-#[cfg(not(target_os = "none"))]
+// The `std` feature selects the standard library mutex; a build without it uses
+// `spinning_top`, since a standalone build has no kernel synchronization provider.
+#[cfg(feature = "std")]
 mod hosted {
     extern crate std;
 
