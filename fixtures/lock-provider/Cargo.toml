@@ -1,0 +1,25 @@
+[workspace]
+
+[package]
+name = "rsext4-lock-provider-fixture"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[features]
+default = []
+host = []
+
+[[bin]]
+name = "rsext4-lock-provider-fixture"
+path = "src/main.rs"
+
+[dependencies]
+rsext4 = { path = "../..", default-features = false }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
