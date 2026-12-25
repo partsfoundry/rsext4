@@ -28,8 +28,24 @@ pub extern "C" fn fixture_main() -> ! {
 }
 
 #[cfg(not(feature = "host"))]
+use core::fmt::Write as _;
+
+#[cfg(not(feature = "host"))]
+struct SerialWriter;
+
+#[cfg(not(feature = "host"))]
+impl core::fmt::Write for SerialWriter {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        platform::uart_write(s.as_bytes());
+        Ok(())
+    }
+}
+
+#[cfg(not(feature = "host"))]
 #[panic_handler]
-fn fixture_panic(_panic_info: &core::panic::PanicInfo<'_>) -> ! {
+fn fixture_panic(panic_info: &core::panic::PanicInfo<'_>) -> ! {
     platform::uart_write(b"RSEXT4_LOCK_PROVIDER_MOUNT_AND_INODE_READ_FAILED\n");
+    let mut writer = SerialWriter;
+    let _ = writeln!(writer, "{panic_info}");
     platform::qemu_exit(false)
 }
