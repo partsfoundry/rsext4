@@ -1,8 +1,8 @@
 //! Tests that pin what preallocation reserves: the last logical block an
 //! extent can map, the last one `i_blocks` can count without `huge_file`, the
 //! longest run it asks for at once, a run that the free
-//! space cuts short, the size it publishes, and an inode it leaves alone when
-//! nothing is reserved.
+//! space cuts short, the size it publishes, and the times it advances once
+//! when nothing is reserved.
 
 use alloc::{boxed::Box, collections::BTreeMap, rc::Rc, vec::Vec};
 use core::cell::Cell;
@@ -247,17 +247,15 @@ fn a_reservation_past_four_gibibytes_publishes_the_full_size() {
 }
 
 #[test]
-fn a_range_that_is_already_mapped_inside_the_size_leaves_the_inode_alone() {
+fn a_range_that_is_already_mapped_inside_the_size_keeps_the_size_and_advances_the_times() {
     let (mut dev, mut fs, file) = small();
     write_file(&mut dev, &mut fs, "/f", 0, &[7; 2 * BLOCK_SIZE]).expect("write");
     let before = fs.get_inode_by_num(&mut dev, file).unwrap();
     reserve(&mut dev, &mut fs, file, 0, 2).expect("reserve");
     let after = fs.get_inode_by_num(&mut dev, file).unwrap();
     assert_eq!(after.size(), before.size());
-    assert_eq!(
-        (after.i_mtime, after.i_ctime),
-        (before.i_mtime, before.i_ctime)
-    );
+    assert_eq!(after.i_mtime, before.i_mtime + 1);
+    assert_eq!(after.i_ctime, before.i_ctime + 1);
 }
 
 #[test]

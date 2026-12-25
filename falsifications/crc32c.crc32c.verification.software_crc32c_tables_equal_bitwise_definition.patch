@@ -9,7 +9,7 @@ diff --git a/src/crc32c/crc32c.rs b/src/crc32c/crc32c.rs
 index 73948e061f..3950e0711e 100644
 --- a/src/crc32c/crc32c.rs
 +++ b/src/crc32c/crc32c.rs
-@@ -70,7 +70,7 @@ fn crc32c_update(mut crc: u32, data: &[u8]) -> u32 {
+@@ -75,7 +75,7 @@ fn crc32c_update(mut crc: u32, data: &[u8]) -> u32 {
              ^ CRC32C_TABLES[3][((word >> 32) & 0xff) as usize]
              ^ CRC32C_TABLES[2][((word >> 40) & 0xff) as usize]
              ^ CRC32C_TABLES[1][((word >> 48) & 0xff) as usize]

@@ -51,3 +51,9 @@ src/ext4/grow/step.rs DMA upstream code, unchanged
 src/file/delete.rs VFS upstream code, unchanged
 src/ext4/owned/directory.rs ABI upstream code, unchanged
 src/file/xattr_extent.rs FIEMAP upstream code, unchanged
+src/dir/name.rs NUL upstream code, unchanged
+src/disknode/inode.rs NFS upstream code, unchanged
+src/disknode/inode.rs ACL upstream code, unchanged
+src/disknode/inode_flags.rs AFS upstream code, unchanged
+src/file/xattr.rs GNU upstream code, unchanged
+src/superblock/types.rs RAID upstream code, unchanged

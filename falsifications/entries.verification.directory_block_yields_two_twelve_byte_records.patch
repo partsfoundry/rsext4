@@ -1,0 +1,18 @@
+Falsifies `rsext4::entries::verification::directory_block_yields_two_twelve_byte_records`.
+
+The defect: the walk advances by twice the record length, so it skips the second record.
+
+Expected to fail: the `expect` that the second record parses.
+
+diff --git a/src/entries/iterator.rs b/src/entries/iterator.rs
+--- a/src/entries/iterator.rs
++++ b/src/entries/iterator.rs
+@@ -86,7 +86,7 @@ impl<'a> Iterator for DirEntryIterator<'a> {
+ 
+             let entry_offset = self.offset;
+             let entry_data = &remaining[..rec_len as usize];
+-            self.offset += rec_len as usize;
++            self.offset += rec_len as usize * 2;
+ 
+             if let Some(entry_info) = Ext4DirEntryInfo::parse_from_bytes(entry_data) {
+                 return Some((entry_info, entry_offset));
