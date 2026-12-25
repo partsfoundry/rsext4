@@ -69,6 +69,8 @@ fn directory_block_walk_ends_inside_its_block() {
     kani::cover!(two_twelve_byte_records, "two_twelve_byte_records");
 }
 
+/// Falsification: replayable
+/// `falsifications/entries.verification.directory_block_yields_two_twelve_byte_records.patch`
 /// **A 24-byte block holding two valid 12-byte records yields exactly offsets 0 and 12, then
 /// stops.** The two records each have a non-zero inode and a one-byte name, and neither record is
 /// skipped nor repeated.

@@ -9,7 +9,7 @@ diff --git a/src/entries/iterator.rs b/src/entries/iterator.rs
 index e07e7af..075889b 100644
 --- a/src/entries/iterator.rs
 +++ b/src/entries/iterator.rs
-@@ -77,7 +77,7 @@ impl<'a> Iterator for DirEntryIterator<'a> {
+@@ -80,7 +80,7 @@ impl<'a> Iterator for DirEntryIterator<'a> {
              }
  
              let rec_len = u16::from_le_bytes([remaining[4], remaining[5]]);
