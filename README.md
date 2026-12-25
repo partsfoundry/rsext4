@@ -58,13 +58,15 @@ unsafe { rsext4::crc32c::enable_hardware_crc32c() };
 
 ## What is proven
 
-Eight Kani harnesses prove the on-disk parsers, each for every input up to the bound it states:
+Nine Kani harnesses prove the on-disk parsers, each for every input up to the bound it states:
 
 - decoding a superblock, a group descriptor, an extent header, extent or extent index, or a
   directory entry never panics and reads only inside the slice it receives;
 - the group descriptor decode accepts exactly the record sizes ext4 defines;
 - an extent tree node holds no more entries than fit after its header;
 - a directory block walk ends, and every entry it yields lies inside its record and its block;
+- a 24-byte directory block that holds two 12-byte records, each with a nonzero inode number and
+  a one-byte name, yields both, at offsets 0 and 12, and then ends;
 - the one-byte step of the software CRC32C, and every entry of its slicing tables, equal the
   bitwise definition.
 
@@ -88,7 +90,8 @@ cargo build --lib --target x86_64-unknown-none
 Some tests format images with `mke2fs` and check them with `e2fsck`, so they need e2fsprogs 1.47
 or newer on the path. Most Linux distributions ship it as the `e2fsprogs` package; on macOS,
 `brew install e2fsprogs` installs it outside the default path. The fuzz targets are in `fuzz/`, and [fuzz/README.md](fuzz/README.md)
-says how to build their seed corpus and run them.
+says how to build their seed corpus and run them. The stand-alone fixture in [fixtures/lock-provider/README.md](fixtures/lock-provider/README.md)
+depends only on `rsext4`, and its README gives the commands to link and run the stand-alone program.
 
 ### Running the proofs
 
@@ -100,10 +103,11 @@ needs network access, and `cargo install` compiles Kani from source. Then run ev
 cargo kani
 ```
 
-The eight harnesses take about three and a half minutes on a shared 80-core x86_64 host. Three of
-them take almost all of it: `superblock_decode_reads_only_its_record` (about 80 seconds),
-`extent_node_parse_is_total` (about 56) and `directory_block_walk_ends_inside_its_block` (about
-40). The other five take a few seconds each. To run one harness, give its full path, because
+The nine harnesses take about five minutes on a shared 80-core x86_64 host. Four of them take
+most of it: `superblock_decode_reads_only_its_record` (about 132 seconds),
+`extent_node_parse_is_total` (about 88), `directory_block_walk_ends_inside_its_block` (about 60)
+and `directory_block_yields_two_twelve_byte_records` (about 13). The other five take a few seconds
+each. To run one harness, give its full path, because
 `--exact` refuses a bare name:
 
 ```sh
@@ -117,7 +121,7 @@ A passing run prints lines that look alarming and mean nothing. They are the `us
 feature` warning, the `Found the following unsupported constructs` warning, checks marked
 `unreachable`, and many `aborting path on assume(false)` lines, which are paths Kani discards on
 purpose. The answer is the last line,
-`Complete - 8 successfully verified harnesses, 0 failures, 8 total.`, and `cargo kani` exits 0.
+`Complete - 9 successfully verified harnesses, 0 failures, 9 total.`, and `cargo kani` exits 0.
 
 ### Running one falsification patch
 
@@ -207,6 +211,10 @@ match filesystem.freeze()? {
   path checks its extents against the tree's nodes but not against each other. A block two of
   its extents share meets the `free_block` refusal at its second free, after earlier steps have
   committed, and the inode stays orphaned with part of its blocks freed.
+- A write that changes a mapped block in place and then fails on a later block returns the error. It
+  leaves the file's set-user-ID and set-group-ID bits and its times unchanged, though the earlier
+  block holds the new bytes ([issue 254](https://github.com/partsfoundry/rsext4/issues/254)). A
+  caller that must not leave those bits on changed content clears them itself after a failed write.
 - `ExtentTree::remove_extent` frees blocks without a metadata transaction of its own. If it fails
   part way, including at a refused free, the blocks it freed before the failure stay freed. The
   crate's own truncate, punch and collapse call it inside a transaction; a caller that uses it

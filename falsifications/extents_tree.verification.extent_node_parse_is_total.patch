@@ -11,7 +11,7 @@ diff --git a/src/extents_tree/parse.rs b/src/extents_tree/parse.rs
 index e146568264..c6d9ee36fb 100644
 --- a/src/extents_tree/parse.rs
 +++ b/src/extents_tree/parse.rs
-@@ -50,7 +50,8 @@ impl<'a> ExtentTree<'a> {
+@@ -63,7 +63,8 @@ impl<'a> ExtentTree<'a> {
          let max = header.eh_max as usize;
          let entry_size = Ext4Extent::disk_size();
          let capacity = bytes.len().saturating_sub(hdr_size) / entry_size;
@@ -21,7 +21,7 @@ index e146568264..c6d9ee36fb 100644
              return Err(Ext4Error::corrupted().with_operation("extent:header_geometry"));
          }
          if header.eh_depth > 0 && entries == 0 {
-@@ -64,9 +65,6 @@ impl<'a> ExtentTree<'a> {
+@@ -77,9 +78,6 @@ impl<'a> ExtentTree<'a> {
              let mut vec = Vec::with_capacity(entries);
              let et_size = Ext4Extent::disk_size();
              for _ in 0..entries {

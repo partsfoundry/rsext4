@@ -153,3 +153,38 @@ jobs:
             reader=$wrapper
           fi
           python3 -I debugfs-compare/compare.py "$reader" "$RUNNER_TEMP/debugfs-compare"
+  # A stand-alone program that depends only on rsext4: it must final-link for both bare-metal
+  # targets, and format, mount and read an inode on the host and under QEMU on riscv64.
+  lock-provider-fixture:
+    name: lock provider fixture (link and mount)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy --target x86_64-unknown-none --target riscv64imac-unknown-none-elf
+      - name: fixture checks
+        run: |
+          cargo +stable fmt --manifest-path fixtures/lock-provider/Cargo.toml --all -- --check
+          cargo +stable clippy --manifest-path fixtures/lock-provider/Cargo.toml --all-targets --features host -- -D warnings
+          cargo +stable clippy --manifest-path fixtures/lock-provider/Cargo.toml --target x86_64-unknown-none --no-default-features -- -D warnings
+          cargo +stable clippy --manifest-path fixtures/lock-provider/Cargo.toml --target riscv64imac-unknown-none-elf --no-default-features -- -D warnings
+      - name: host run
+        run: cargo +stable run --manifest-path fixtures/lock-provider/Cargo.toml --release --no-default-features --features host
+      - name: x86_64 final link
+        env:
+          RUSTFLAGS: -C link-arg=-T${{ github.workspace }}/fixtures/lock-provider/linker-x86_64.ld -C link-arg=--gc-sections -C relocation-model=static
+        run: cargo +stable build --manifest-path fixtures/lock-provider/Cargo.toml --release --target x86_64-unknown-none --no-default-features
+      - name: riscv64 final link
+        env:
+          RUSTFLAGS: -C link-arg=-T${{ github.workspace }}/fixtures/lock-provider/linker-riscv64.ld -C link-arg=--gc-sections -C relocation-model=static
+        run: cargo +stable build --manifest-path fixtures/lock-provider/Cargo.toml --release --target riscv64imac-unknown-none-elf --no-default-features
+      - name: QEMU run
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -q -y --no-install-recommends qemu-system-misc opensbi
+          if ! command -v qemu-system-riscv64 >/dev/null 2>&1; then
+            sudo apt-get install -q -y --no-install-recommends qemu-system-riscv
+          fi
+          sh fixtures/lock-provider/run-riscv-qemu.sh

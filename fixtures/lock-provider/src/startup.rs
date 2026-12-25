@@ -1,0 +1,43 @@
+#[cfg(target_arch = "riscv64")]
+core::arch::global_asm!(
+    ".section .text.entry",
+    ".globl _start",
+    "_start:",
+    ".option push",
+    ".option norelax",
+    "la gp, __global_pointer$",
+    ".option pop",
+    "la sp, __stack_top",
+    "la t0, __bss_start",
+    "la t1, __bss_end",
+    "1:",
+    "bgeu t0, t1, 2f",
+    "sd zero, 0(t0)",
+    "addi t0, t0, 8",
+    "j 1b",
+    "2:",
+    "csrw sie, zero",
+    "li t0, 2",
+    "csrrc zero, sstatus, t0",
+    "call fixture_main",
+    "3:",
+    "j 3b",
+);
+
+#[cfg(target_arch = "x86_64")]
+core::arch::global_asm!(
+    ".section .text.entry",
+    ".globl _start",
+    "_start:",
+    "lea rsp, [rip + __stack_top]",
+    "lea rdi, [rip + __bss_start]",
+    "lea rcx, [rip + __bss_end]",
+    "sub rcx, rdi",
+    "xor eax, eax",
+    "rep stosb",
+    "call fixture_main",
+    "1:",
+    "cli",
+    "hlt",
+    "jmp 1b",
+);

@@ -194,6 +194,7 @@ where
             .growth_capacity(&mut self.device, target_bytes)
     }
 
+    /// Returns the current mount options.
     pub const fn options(&self) -> MountOptions {
         self.options
     }
@@ -231,10 +232,12 @@ where
         Ok(())
     }
 
+    /// Returns the inode number of the filesystem root directory.
     pub fn root_inode(&self) -> InodeNumber {
         self.filesystem.root_inode
     }
 
+    /// Returns a snapshot of filesystem space and inode usage statistics.
     pub fn statfs(&self) -> FileSystemStats {
         self.filesystem.statfs()
     }
@@ -273,6 +276,10 @@ where
         self.device.set_pending_checkpoint_bytes_maximum(bytes);
     }
 
+    /// Flushes pending filesystem state to the backing device.
+    ///
+    /// A writable mount synchronizes journaled metadata and data; a read-only
+    /// mount flushes the device without issuing filesystem writes.
     pub fn sync(&mut self) -> Ext4Result<()> {
         self.ensure_mounted("sync:unmounted")?;
         if self.options.readonly {
