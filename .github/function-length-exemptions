@@ -16,8 +16,9 @@ src/extents_tree/insert.rs ExtentTree::insert_recursive 152 upstream code, plus 
 src/extents_tree/remove.rs ExtentTree::remove_extent 461 upstream code, plus 2 lines of fix 2a, which upstream pull request 2827 adds to the same function
 src/extents_tree/remove.rs remove_extent::leaf_step 116 upstream code, less its insert of a split that fix 38 moves
 src/file/create.rs create_inode_at_inner 235 upstream code, plus the orphan publication of fix 36
+src/file/io/preallocate.rs preallocate_inode_with_policy 108 upstream code, plus the bounds of fixes 24 and 43, the freed-block handling of fix 28, the credit and data-block counting of fix 36, the EOF-tail zeroing of fix 41 and the allocation-error precedence of fix 42
 src/file/io/resize.rs truncate_inode_mapping 165 upstream code, with the same-size removal of fix 31, the size check of fix 43, and the bounded legacy step choice of fix 51
-src/file/write/unwritten/prepare.rs prepare_unwritten_write 109 upstream code, plus a line of fix 28; the fork moved the split of one run into its own function
+src/file/write/unwritten/prepare.rs prepare_unwritten_write 110 upstream code, plus a line of fix 28; the fork moved the split of one run into its own function and a line of upstream's preallocation metadata policy
 src/file/xattr.rs persist_xattrs 143 upstream code, plus 3 lines of fix 28
 src/file/xattr.rs parse_xattrs 103 upstream code, unchanged
 src/file/xattr.rs failed_split_store_inode_publish_restores_inline_value_and_allocation 122 upstream code, unchanged
@@ -45,6 +46,8 @@ tests/file_operations.rs failed_legacy_truncate_bitmap_write_restores_mapping_an
 tests/filesystem_growth.rs growth_round_trip 195 upstream code, unchanged
 tests/filesystem_growth.rs interrupted_growth_round_trip 298 upstream code, unchanged but for its image copies, which go through copy_image, its directory name and the share of the cuts it takes
 tests/integration_test.rs owned_mount_injects_clock_separately_from_block_io 132 upstream code, unchanged
+tests/integration_test.rs owned_preallocate_and_zero_range_advance_clock_once_and_clear_setid 141 upstream code, unchanged
+tests/integration_test.rs owned_zero_range_mid_operation_failure_persists_cleared_setid_and_timestamps 120 upstream code, unchanged
 tests/linux_image_repro.rs linux_indexed_directory_lookup_uses_on_disk_htree_root 166 upstream code, unchanged
 tests/linux_image_repro.rs failed_linear_to_htree_conversion_restores_linear_directory 175 upstream code, unchanged
 tests/linux_image_repro.rs indexed_delete_and_rename_keep_linux_htree_layout 195 upstream code, unchanged
