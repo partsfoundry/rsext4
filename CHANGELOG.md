@@ -30,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A reap, truncate, unlink or rename that walks an orphan list longer than the inode cache no longer
+  fails with `NoSpace` at `jbd2:handle_credits` when the inode cache holds dirty inodes, because the
+  reads the filesystem itself makes no longer write another cached inode out, and a changed inode is
+  written through when the cache is full of dirty ones. `InodeCache::get_or_load` keeps its behavior.
 - A write through `write_inode` that changes a mapped block in place now clears the file's set-user-ID
   and set-group-ID bits and advances its modification and change times before the first such write. A
   later block that fails therefore no longer leaves new bytes under the old bits. A detached write
