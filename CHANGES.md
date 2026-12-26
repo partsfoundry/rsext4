@@ -131,5 +131,6 @@ These are not meant for upstream.
 | `AGENTS.md` | added: the rules for working in the fork, among them how upstream `dev` is merged |
 | `.gitignore` | a last line un-ignores `AGENTS.md`, which upstream ignores and the fork tracks |
 | `LICENSE-APACHE` | added: a copy of upstream's `LICENSE`, the Apache License, Version 2.0, under the name the shared crate workflows read; `LICENSE` stays as upstream's |
+| `README.md` (BUGS), `src/file/io/shift/tests.rs` (the replacement node-count test and its `MemoryDevice`) | the shared 32-bit test job, which a later `crate-workflows` pin brings, compiles the tests with a 32-bit `usize`, which cannot hold the 4 KiB five-level extent count (426,797,252,072); the test checks the 1 KiB boundary that fits and keeps the 4 KiB boundary under `target_pointer_width = "64"`, and `MemoryDevice` takes its block size from the mounted filesystem so that a 1 KiB image can mount; the README BUGS bullet records the crate's need for 64-bit atomics on bare-metal 32-bit targets; upstream does not run its tests on a 32-bit target |
 
 The repository's topics are `rust`, `no-std` and `filesystem`. The shared settings also give every crate repository `formal-verification` and `kani`, which apply here now that the crate carries Kani harnesses.

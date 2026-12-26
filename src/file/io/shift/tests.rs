@@ -5,18 +5,19 @@ use alloc::{vec, vec::Vec};
 
 use super::*;
 use crate::{
-    BLOCK_SIZE, DeviceCapabilities, DeviceGeometry, Ext4ErrorKind, Ext4Timestamp, SectorId,
-    dir::get_inode_with_num, error::ErrorContext, metadata::Ext4InodeMetadataUpdate, mkdir, mkfile,
-    mkfs, read_file, runtime::Clock, truncate_inode,
+    BLOCK_SIZE, DeviceCapabilities, DeviceGeometry, Ext4ErrorKind, Ext4Timestamp, MkfsOptions,
+    SectorId, dir::get_inode_with_num, error::ErrorContext, metadata::Ext4InodeMetadataUpdate,
+    mkdir, mkfile, mkfs_with_options, read_file, runtime::Clock, truncate_inode,
 };
 
 struct MemoryDevice {
     bytes: Vec<u8>,
+    block_size: usize,
 }
 
 impl BlockIo for MemoryDevice {
     fn write(&mut self, buffer: &[u8], sector: SectorId, _count: u32) -> Ext4Result<()> {
-        let start = sector.as_usize()? * BLOCK_SIZE;
+        let start = sector.as_usize()? * self.block_size;
         self.bytes
             .get_mut(start..start + buffer.len())
             .ok_or_else(Ext4Error::io)?
@@ -25,7 +26,7 @@ impl BlockIo for MemoryDevice {
     }
 
     fn read(&mut self, buffer: &mut [u8], sector: SectorId, _count: u32) -> Ext4Result<()> {
-        let start = sector.as_usize()? * BLOCK_SIZE;
+        let start = sector.as_usize()? * self.block_size;
         buffer.copy_from_slice(
             self.bytes
                 .get(start..start + buffer.len())
@@ -35,7 +36,10 @@ impl BlockIo for MemoryDevice {
     }
 
     fn geometry(&self) -> DeviceGeometry {
-        DeviceGeometry::new(BLOCK_SIZE as u32, (self.bytes.len() / BLOCK_SIZE) as u64)
+        DeviceGeometry::new(
+            self.block_size as u32,
+            (self.bytes.len() / self.block_size) as u64,
+        )
     }
 
     fn capabilities(&self) -> DeviceCapabilities {
@@ -61,11 +65,27 @@ type Device = Jbd2Dev<MemoryDevice>;
 const BLOCK: u64 = BLOCK_SIZE as u64;
 
 fn mounted() -> (Device, Ext4FileSystem) {
+    mounted_with_block_size(BLOCK_SIZE)
+}
+
+/// A 64 MiB filesystem with blocks of `block_size` bytes.
+fn mounted_with_block_size(block_size: usize) -> (Device, Ext4FileSystem) {
     let device = MemoryDevice {
-        bytes: vec![0; 16 * 1024 * BLOCK_SIZE],
+        bytes: vec![0; 64 * 1024 * 1024],
+        block_size,
     };
     let mut journal = Jbd2Dev::initial_jbd2dev(0, device, true);
-    mkfs(&mut journal).expect("mkfs");
+    journal
+        .set_filesystem_block_size(block_size)
+        .expect("block size");
+    mkfs_with_options(
+        &mut journal,
+        MkfsOptions {
+            block_size: block_size as u32,
+            ..MkfsOptions::default()
+        },
+    )
+    .expect("mkfs");
     let filesystem = Ext4FileSystem::mount(&mut journal).expect("mount");
     (journal, filesystem)
 }
@@ -328,15 +348,29 @@ fn replacement_node_counts_follow_the_split_occupancy() {
             "{extents} extents"
         );
     }
-    // The largest count that still fits five levels, and one more.
+    // The 1 KiB five-level count fits a 32-bit `usize`; the 4 KiB one needs a
+    // wider one.
+    let (_dev_1k, fs_1k) = mounted_with_block_size(1024);
     assert_eq!(
-        replacement_extent_metadata_blocks(&fs, 426_797_252_072).unwrap(),
-        2_525_427_532
+        replacement_extent_metadata_blocks(&fs_1k, 395_261_288).unwrap(),
+        9_640_524
     );
     assert_eq!(
-        operation(replacement_extent_metadata_blocks(&fs, 426_797_252_073)),
+        operation(replacement_extent_metadata_blocks(&fs_1k, 395_261_289)),
         "extent:depth_overflow"
     );
+    #[cfg(target_pointer_width = "64")]
+    {
+        // The largest count that still fits five levels, and one more.
+        assert_eq!(
+            replacement_extent_metadata_blocks(&fs, 426_797_252_072).unwrap(),
+            2_525_427_532
+        );
+        assert_eq!(
+            operation(replacement_extent_metadata_blocks(&fs, 426_797_252_073)),
+            "extent:depth_overflow"
+        );
+    }
 }
 
 /// Leaves a dirty inode bitmap in a cache that holds one bitmap, so that the

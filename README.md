@@ -223,6 +223,10 @@ match filesystem.freeze()? {
 - The crate's names, comments and documentation follow upstream's conventions, not those of the
   other crates that share these workflows, because a change written to upstream's conventions can go
   upstream unchanged.
+- The crate needs 64-bit atomic operations: `src/jbd2/journal_map.rs` keeps the journal's last
+  run in two `AtomicU64` values. A bare-metal 32-bit target without them, such as
+  `riscv32imac-unknown-none-elf`, does not build. The crate's tests pass on
+  `i686-unknown-linux-musl`, a 32-bit target that has them.
 
 ## Minimum Rust version
 
