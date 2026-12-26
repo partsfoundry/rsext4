@@ -28,6 +28,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so two extents that partly overlapped freed their shared blocks twice. The unlink still
   commits, and the inode stays on the orphan list for `e2fsck`.
 
+- `InodeMetadataUpdate` has a new public field `ctime: Option<Ext4TimeSpec>`, so a struct literal
+  that names every field no longer compiles without it. `None` advances `ctime` to the filesystem
+  clock when another field is set, and leaves the inode unchanged when all fields are `None`.
+  `Some(Ext4TimeSpec::Omit)` preserves the existing `ctime`. `Some(Ext4TimeSpec::Now)` advances
+  `ctime` even when all other fields are `None`. `Some(Ext4TimeSpec::Set(ts))` stores `ts`
+  explicitly.
+
+- Preallocation and `ZERO_RANGE` now clear the set-ID bits and advance the modification and change
+  times once, before they allocate a block or change any data or size. A call that then fails leaves
+  no changed data under the old bits and times. They do so too when the range is already mapped
+  inside the file size, where they left the bits and times alone before. A content change now
+  clears both the set-user-ID and set-group-ID bits of a regular file. Before, it cleared the
+  set-group-ID bit only on an executable file. Non-regular inodes keep both bits. A write that
+  covers only holes or unwritten blocks now changes the bits and times when it completes, and no
+  longer when it allocates.
+
 ### Fixed
 
 - A write through `write_inode` that changes a mapped block in place now clears the file's set-user-ID
