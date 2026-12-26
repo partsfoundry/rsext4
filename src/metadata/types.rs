@@ -107,6 +107,13 @@ impl Ext4InodeMetadataUpdate {
         }
     }
 
+    pub(crate) fn finish_applied_write() -> Self {
+        Self {
+            clear_suid_sgid_on_write: true,
+            ..Self::preserve_write_metadata()
+        }
+    }
+
     pub(crate) fn truncate_access() -> Self {
         Self {
             reason: Ext4MetadataReason::Truncate,

@@ -7,6 +7,7 @@ use super::*;
 pub(super) struct FileDataWrites {
     requests: Vec<DataWrite>,
     input_length: usize,
+    writes_initialized_block: bool,
 }
 
 enum DataWrite {
@@ -49,6 +50,7 @@ impl FileDataWrites {
         let mut writes = Self {
             requests: Vec::new(),
             input_length,
+            writes_initialized_block: false,
         };
         let mut inode = fs.get_inode_by_num(device, number)?;
         let mut logical = bytes.start / block_bytes;
@@ -65,6 +67,9 @@ impl FileDataWrites {
                 .ok_or_else(Ext4Error::overflow)?;
             if extent_end <= logical {
                 return Err(Ext4Error::corrupted().with_operation("write:empty_extent"));
+            }
+            if !extent.is_unwritten() {
+                writes.writes_initialized_block = true;
             }
             let run_end = extent_end.min(end_logical + 1);
             while logical < run_end {
@@ -121,6 +126,10 @@ impl FileDataWrites {
             }
         }
         Ok(writes)
+    }
+
+    pub(super) fn writes_initialized_block(&self) -> bool {
+        self.writes_initialized_block
     }
 
     fn push_full(
