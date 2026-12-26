@@ -1,5 +1,5 @@
 use super::*;
-use crate::{DeviceCapabilities, DeviceGeometry, SectorId};
+use crate::{DeviceCapabilities, DeviceGeometry, SectorId, endian::DiskFormat};
 
 #[test]
 fn reader_observes_updates_without_owning_the_mutation_or_io_lock() {
@@ -316,6 +316,246 @@ fn populated_cache() -> (InodeCache, Jbd2Dev<MemoryDevice>, InodeNumber) {
         false,
     );
     (cache, device, number)
+}
+
+fn encoded_record(size_lo: u32) -> Vec<u8> {
+    let mut bytes = alloc::vec![0xff; DEFAULT_INODE_SIZE as usize];
+    Ext4Inode {
+        i_size_lo: size_lo,
+        ..Default::default()
+    }
+    .to_disk_bytes(&mut bytes);
+    bytes
+}
+
+fn encoded_device(records: &[(u64, usize, u32)]) -> Jbd2Dev<MemoryDevice> {
+    let mut bytes = alloc::vec![0xff; 8 * BLOCK_SIZE];
+    for &(block, offset, size_lo) in records {
+        let start = block as usize * BLOCK_SIZE + offset;
+        bytes[start..start + DEFAULT_INODE_SIZE as usize]
+            .copy_from_slice(&encoded_record(size_lo));
+    }
+    Jbd2Dev::initial_jbd2dev(
+        0,
+        MemoryDevice {
+            bytes,
+            reader: None,
+        },
+        false,
+    )
+}
+
+fn device_block(device: &mut Jbd2Dev<MemoryDevice>, block: u64) -> Vec<u8> {
+    let mut bytes = alloc::vec![0; BLOCK_SIZE];
+    device
+        .read_blocks(&mut bytes, AbsoluteBN::new(block), 1)
+        .expect("read block");
+    bytes
+}
+
+#[test]
+fn a_load_without_writeback_replaces_only_clean_records() {
+    let size = DEFAULT_INODE_SIZE as usize;
+    let [first, second, third, fourth] =
+        [1, 2, 3, 4].map(|number| InodeNumber::new(number).unwrap());
+    let mut device = encoded_device(&[
+        (0, 0, 11),
+        (1, 0, 22),
+        (2, 0, 33),
+        (3, 0, 44),
+    ]);
+    let original: Vec<Vec<u8>> = (0..4)
+        .map(|block| device_block(&mut device, block))
+        .collect();
+    let mut cache = InodeCache::new(2, size);
+    cache
+        .get_or_load(&mut device, first, AbsoluteBN::new(0), 0)
+        .expect("load first");
+    cache
+        .get_or_load(&mut device, second, AbsoluteBN::new(1), 0)
+        .expect("load second");
+    cache.get_mut(first).expect("touch first");
+    {
+        let mut entries = cache.cache.entries.lock();
+        let cached = entries.get_mut(&first).expect("first cached");
+        cached.inode.i_size_lo = 0x5a5a_5a5a;
+        alloc::sync::Arc::make_mut(&mut cached.raw_inode).fill(0x5a);
+        cached.mark_dirty();
+    }
+
+    let third_record = cache
+        .read_without_writeback(&mut device, third, AbsoluteBN::new(2), 0)
+        .expect("load third");
+    assert_eq!(third_record.inode.i_size_lo, 33);
+    assert!(!third_record.dirty);
+    assert!(cache.get(first).expect("dirty first stays").dirty);
+    assert_eq!(cache.get(first).unwrap().inode.i_size_lo, 0x5a5a_5a5a);
+    assert!(cache.get(second).is_none());
+    assert!(cache.get(third).is_some());
+    assert_eq!(cache.stats().total_entries, 2);
+    assert_eq!(cache.stats().dirty_entries, 1);
+    for (block, bytes) in original.iter().enumerate() {
+        assert_eq!(&device_block(&mut device, block as u64), bytes);
+    }
+
+    cache.mark_dirty(third);
+    let fourth_record = cache
+        .read_without_writeback(&mut device, fourth, AbsoluteBN::new(3), 0)
+        .expect("load fourth");
+    assert_eq!(fourth_record.inode.i_size_lo, 44);
+    assert!(cache.get(fourth).is_none());
+    assert!(cache.get(first).expect("first dirty").dirty);
+    assert!(cache.get(third).expect("third dirty").dirty);
+    assert_eq!(cache.stats().total_entries, 2);
+    assert_eq!(cache.stats().dirty_entries, 2);
+
+    let resident = cache
+        .read_without_writeback(&mut device, first, AbsoluteBN::new(0), 0)
+        .expect("resident dirty record");
+    assert_eq!(resident.inode.i_size_lo, 0x5a5a_5a5a);
+    assert!(resident.dirty);
+    assert!(resident.raw_inode().iter().all(|byte| *byte == 0x5a));
+    for (block, bytes) in original.iter().enumerate() {
+        assert_eq!(&device_block(&mut device, block as u64), bytes);
+    }
+
+    // Two clean records: the least recently used one is replaced.
+    let mut device = encoded_device(&[(0, 0, 11), (1, 0, 22), (2, 0, 33)]);
+    let mut cache = InodeCache::new(2, size);
+    cache
+        .read_without_writeback(&mut device, first, AbsoluteBN::new(0), 0)
+        .expect("load first");
+    cache
+        .read_without_writeback(&mut device, second, AbsoluteBN::new(1), 0)
+        .expect("load second");
+    cache.get_mut(first).expect("touch first");
+    cache
+        .read_without_writeback(&mut device, third, AbsoluteBN::new(2), 0)
+        .expect("load third");
+    assert!(cache.get(first).is_some());
+    assert!(cache.get(second).is_none());
+    assert!(cache.get(third).is_some());
+    assert_eq!(cache.stats().total_entries, 2);
+    assert_eq!(cache.stats().dirty_entries, 0);
+}
+
+#[test]
+fn modify_when_the_cache_is_full_of_dirty_inodes_writes_through() {
+    let size = DEFAULT_INODE_SIZE as usize;
+    let first = InodeNumber::new(1).unwrap();
+    let second = InodeNumber::new(2).unwrap();
+    let mut device = encoded_device(&[(1, 128, 22)]);
+    let mut cache = InodeCache::new(1, size);
+    cache
+        .initialize_zeroed(&mut device, first, AbsoluteBN::new(0), 0)
+        .expect("install first");
+    cache.mark_dirty(first);
+    let first_block = device_block(&mut device, 0);
+    assert_eq!(first_block, alloc::vec![0xff; BLOCK_SIZE]);
+
+    cache
+        .modify(
+            &mut device,
+            second,
+            AbsoluteBN::new(1),
+            128,
+            |inode, raw| {
+                inode.i_size_lo = 77;
+                raw[4..8].copy_from_slice(&77u32.to_le_bytes());
+                Ok(())
+            },
+        )
+        .expect("modify second");
+    assert!(cache.get(first).expect("first stays").dirty);
+    assert!(cache.get(second).is_none());
+    let second_block = device_block(&mut device, 1);
+    assert_eq!(
+        &second_block[128..128 + size],
+        encoded_record(77).as_slice()
+    );
+    assert!(second_block[..128].iter().all(|byte| *byte == 0xff));
+    assert!(second_block[128 + size..].iter().all(|byte| *byte == 0xff));
+    assert_eq!(device_block(&mut device, 0), first_block);
+
+    let before = device_block(&mut device, 1);
+    let cause = Ext4Error::no_space();
+    assert_eq!(
+        cache.modify(
+            &mut device,
+            second,
+            AbsoluteBN::new(1),
+            128,
+            |_, _| Err(cause)
+        ),
+        Err(cause)
+    );
+    assert!(cache.get(first).expect("first stays").dirty);
+    assert!(cache.get(second).is_none());
+    assert_eq!(cache.stats().total_entries, 1);
+    assert_eq!(cache.stats().dirty_entries, 1);
+    assert_eq!(device_block(&mut device, 1), before);
+
+    // A full cache with a clean record replaces it instead.
+    let mut device = encoded_device(&[(0, 0, 11), (1, 128, 22)]);
+    let mut cache = InodeCache::new(1, size);
+    cache
+        .read_without_writeback(&mut device, first, AbsoluteBN::new(0), 0)
+        .expect("load clean first");
+    cache
+        .modify(
+            &mut device,
+            second,
+            AbsoluteBN::new(1),
+            128,
+            |inode, raw| {
+                inode.i_size_lo = 77;
+                raw[4..8].copy_from_slice(&77u32.to_le_bytes());
+                Ok(())
+            },
+        )
+        .expect("modify second");
+    assert!(cache.get(first).is_none());
+    let cached = cache.get(second).expect("second replaces clean record");
+    assert_eq!(cached.inode.i_size_lo, 77);
+    assert_eq!(cached.raw_inode(), encoded_record(77).as_slice());
+    #[cfg(feature = "USE_MULTILEVEL_CACHE")]
+    {
+        assert!(cached.dirty);
+        let block = device_block(&mut device, 1);
+        assert_eq!(&block[128..128 + size], encoded_record(22).as_slice());
+    }
+    #[cfg(not(feature = "USE_MULTILEVEL_CACHE"))]
+    {
+        assert!(!cached.dirty);
+        let block = device_block(&mut device, 1);
+        assert_eq!(&block[128..128 + size], encoded_record(77).as_slice());
+    }
+}
+
+#[test]
+fn initialize_zeroed_when_the_cache_is_full_of_dirty_inodes_writes_through() {
+    let size = DEFAULT_INODE_SIZE as usize;
+    let first = InodeNumber::new(1).unwrap();
+    let second = InodeNumber::new(2).unwrap();
+    let mut device = encoded_device(&[]);
+    let mut cache = InodeCache::new(1, size);
+    cache
+        .initialize_zeroed(&mut device, first, AbsoluteBN::new(0), 0)
+        .expect("install first");
+    cache.mark_dirty(first);
+    let first_block = device_block(&mut device, 0);
+
+    cache
+        .initialize_zeroed(&mut device, second, AbsoluteBN::new(1), 64)
+        .expect("initialize second");
+    assert!(cache.get(first).expect("first stays").dirty);
+    assert!(cache.get(second).is_none());
+    assert_eq!(cache.stats().total_entries, 1);
+    let block = device_block(&mut device, 1);
+    assert!(block[64..64 + size].iter().all(|byte| *byte == 0));
+    assert!(block[..64].iter().all(|byte| *byte == 0xff));
+    assert!(block[64 + size..].iter().all(|byte| *byte == 0xff));
+    assert_eq!(device_block(&mut device, 0), first_block);
 }
 
 #[test]

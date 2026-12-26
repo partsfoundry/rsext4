@@ -20,6 +20,8 @@ use crate::{
 };
 
 #[cfg(feature = "USE_MULTILEVEL_CACHE")]
+mod orphan_inode_cache;
+#[cfg(feature = "USE_MULTILEVEL_CACHE")]
 mod orphan_walk;
 
 const BLOCK: usize = 1024;
@@ -130,6 +132,10 @@ struct Mount {
 }
 
 fn mount() -> Mount {
+    mount_with_inode_size(MkfsOptions::default().inode_size)
+}
+
+fn mount_with_inode_size(inode_size: u16) -> Mount {
     let fail_write = Rc::new(Cell::new(None));
     let writes_before_cut = Rc::new(Cell::new(None));
     let invalid_commit_time = Arc::new(AtomicBool::new(false));
@@ -150,7 +156,7 @@ fn mount() -> Mount {
         &mut dev,
         MkfsOptions {
             block_size: BLOCK as u32,
-            ..MkfsOptions::default()
+            inode_size,
         },
     )
     .expect("mkfs");
