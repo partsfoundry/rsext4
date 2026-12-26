@@ -8,10 +8,7 @@
 
 [default]
 locale = "en-us"
-# The release workflow's two organization secret names, fixed by the shared release workflow. Their
-# first word reads as a misspelling to typos, and the names cannot change here.
 extend-ignore-identifiers-re = [
-    "^[A-Z]+_SMELTER_(APP_ID|PRIVATE_KEY)$",
     # Upstream code, unchanged: names upstream's code uses, kept as written so the fork's fixes
     # apply upstream. `orign_uuid` is in src/tool.rs, `can_recive_size` in src/ext4/mkfs.rs, and
     # `BlcokGroupLayout` in a past entry of upstream's CHANGELOG.md.
