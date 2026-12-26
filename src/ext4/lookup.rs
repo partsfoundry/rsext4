@@ -37,7 +37,7 @@ impl Ext4FileSystem {
         )?;
         let result =
             self.inodetable_cache
-                .get_or_load(block_dev, self.root_inode, block_num, offset)?;
+                .read_without_writeback(block_dev, self.root_inode, block_num, offset)?;
 
         Ok(result.inode)
     }

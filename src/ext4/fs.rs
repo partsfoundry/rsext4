@@ -497,9 +497,11 @@ impl Ext4FileSystem {
         inode_num: InodeNumber,
     ) -> Ext4Result<(Ext4Inode, Vec<u8>)> {
         let (block_num, offset) = self.inode_table_location(inode_num)?;
+        // The orphan walk reads inode records inside a handle that has no
+        // credit for writing dirty inodes out.
         let cached = self
             .inodetable_cache
-            .get_or_load(block_dev, inode_num, block_num, offset)?;
+            .read_without_writeback(block_dev, inode_num, block_num, offset)?;
         Ok((cached.inode, cached.raw_inode().to_vec()))
     }
 
