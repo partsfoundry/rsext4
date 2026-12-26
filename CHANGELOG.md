@@ -30,10 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A write through `write_inode` that changes a mapped block in place now clears the file's set-user-ID
-  and set-group-ID bits and advances its modification and change times before the first such write. A
-  later block that fails therefore no longer leaves new bytes under the old bits. A detached write
-  keeps the old behavior.
+- A write through `write_inode`, or a detached write through `prepare_inode_write`, that changes a
+  mapped block in place now clears the file's set-user-ID and set-group-ID bits and advances its
+  modification and change times before the first such write. A later block that fails therefore no
+  longer leaves new bytes under the old bits. A detached write does this at preparation when it covers
+  an initialized block. If a caller sets the bits again while that write is pending, a successful
+  completion clears them without advancing the times, and a failed write leaves them set. A detached
+  write that covers only unwritten blocks still changes the bits and times at completion.
 
 ## [0.9.2](https://github.com/rcore-os/tgoskits/compare/rsext4-v0.9.1...rsext4-v0.9.2) - 2026-09-21
 

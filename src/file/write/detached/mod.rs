@@ -22,6 +22,7 @@ struct WriteMetadata {
     inode: InodeNumber,
     end: u64,
     unwritten: Option<PreparedUnwrittenWrite>,
+    writes_initialized_block: bool,
 }
 
 impl PreparedFileWrite {
@@ -70,11 +71,16 @@ impl PreparedFileWrite {
         // canonical mapping, never the inode loaded before that operation.
         let writes = FileDataWrites::prepare(device, fs, number, bytes.clone())?;
         device.discard_detached_data_image()?;
+        let writes_initialized_block = writes.writes_initialized_block();
+        if writes_initialized_block {
+            apply_write_metadata(device, fs, number)?;
+        }
         Ok(Self {
             metadata: WriteMetadata {
                 inode: number,
                 end: bytes.end,
                 unwritten,
+                writes_initialized_block,
             },
             writes,
         })
@@ -113,7 +119,12 @@ impl CompletedFileWrite {
         self.result?;
         device.discard_detached_data_image()?;
         if let Some(unwritten) = &mut self.metadata.unwritten {
-            return unwritten.finish_detached(device, fs, self.metadata.end);
+            return unwritten.finish_detached(
+                device,
+                fs,
+                self.metadata.end,
+                self.metadata.writes_initialized_block,
+            );
         }
         let number = self.metadata.inode;
         let mut inode = fs.get_inode_by_num(device, number)?;
@@ -121,11 +132,11 @@ impl CompletedFileWrite {
             inode.i_size_lo = self.metadata.end as u32;
             inode.i_size_high = (self.metadata.end >> 32) as u32;
         }
-        fs.finalize_inode_update(
-            device,
-            number,
-            &mut inode,
-            Ext4InodeMetadataUpdate::write_access(),
-        )
+        let update = if self.metadata.writes_initialized_block {
+            Ext4InodeMetadataUpdate::finish_applied_write()
+        } else {
+            Ext4InodeMetadataUpdate::write_access()
+        };
+        fs.finalize_inode_update(device, number, &mut inode, update)
     }
 }
