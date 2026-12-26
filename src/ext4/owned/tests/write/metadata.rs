@@ -560,6 +560,43 @@ fn a_cancelled_detached_write_over_a_mapped_block_keeps_the_write_metadata() {
     assert_eq!(after.ctime, Ext4Timestamp::new(ticks_before, 0));
 }
 
+#[test]
+fn setid_bits_set_while_a_detached_write_is_pending_stay_set_when_it_fails() {
+    let (mut mount, _ticks) = shared_counting_mount();
+    let new = alloc::vec![0x91; 4096];
+    for cancel in [false, true] {
+        let name: &[u8] = if cancel {
+            b"pending-cancel"
+        } else {
+            b"pending-fail"
+        };
+        let number = another_file(&mut mount, name);
+        mount.write_inode(number, 0, &[0x21; 4096]).unwrap();
+        let prepared = mount.prepare_inode_write(number, 0, &new).unwrap().unwrap();
+        mount
+            .update_inode_metadata(
+                number,
+                InodeMetadataUpdate {
+                    permissions: Some(FilePermissions::new(0o6777).unwrap()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let (mut completed, kind) = if cancel {
+            (prepared.cancel(), Ext4ErrorKind::Busy)
+        } else {
+            let mapping = mount
+                .inode_extents(number, 0, 4096, FileExtentTarget::Data, 1)
+                .unwrap();
+            super::super::pending_shrink::fail_sector(mapping.extents[0].physical_start / 512);
+            (prepared.execute(), Ext4ErrorKind::Io)
+        };
+        let error = mount.finish_inode_write(&mut completed).unwrap_err();
+        assert_eq!(error.kind(), kind);
+        assert_eq!(mount.inode(number).unwrap().mode & 0o7777, 0o6777);
+    }
+}
+
 #[cfg(feature = "USE_MULTILEVEL_CACHE")]
 #[test]
 fn a_mapped_block_overwrite_succeeds_when_a_checkpoint_is_due() {
