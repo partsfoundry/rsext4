@@ -30,13 +30,17 @@ impl PreparedUnwrittenWrite {
         device: &mut Jbd2Dev<B>,
         fs: &mut Ext4FileSystem,
         write_end: u64,
+        write_metadata_applied: bool,
     ) -> Ext4Result<()> {
         // Namespace operations may change links, orphan pointers and times
         // while data I/O owns only content exclusion. Never restore those
         // fields from the inode snapshot captured before data submission.
         let inode = fs.get_inode_by_num(device, self.target.number)?;
-        // A detached write applies its write metadata at completion.
-        self.finish_at_inode(device, fs, inode, write_end, false)
+        // A detached write which covered an initialized block applied its write
+        // metadata at preparation and clears the set-ID bits again at
+        // completion without advancing the times; one that covered only
+        // unwritten blocks applies the write metadata here.
+        self.finish_at_inode(device, fs, inode, write_end, write_metadata_applied)
     }
 
     fn finish_at_inode<B: BlockIo>(
@@ -131,10 +135,11 @@ fn finish_prepared_unwritten<B: BlockIo>(
         inode.i_size_lo = write_end as u32;
         inode.i_size_high = (write_end >> 32) as u32;
     }
-    // A serialized write that applied the metadata before an in-place write
-    // preserves it here; otherwise completion applies it once.
+    // A serialized or detached write that applied the metadata before an
+    // in-place write finishes it here without advancing the times again;
+    // otherwise completion applies it once.
     let update = if write_metadata_applied {
-        Ext4InodeMetadataUpdate::preserve_write_metadata()
+        Ext4InodeMetadataUpdate::finish_applied_write()
     } else {
         Ext4InodeMetadataUpdate::write_access()
     };

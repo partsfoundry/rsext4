@@ -80,6 +80,9 @@ impl<D: BlockIo> PreparedInodeWrite<'_, D> {
 
     /// Cancels before any data I/O. Publish this error receipt to release the
     /// mapping lease; already allocated unwritten extents remain reachable.
+    /// Cancelling a write that covers an initialized block does not restore the
+    /// set-ID bits or times that preparation changed; cancelling one that
+    /// covers none leaves them unchanged.
     pub fn cancel(self) -> CompletedInodeWrite {
         CompletedInodeWrite {
             mount: self.mount,
@@ -101,6 +104,12 @@ where
     /// legacy writes, private-cache mode, or unsupported endpoint capability.
     /// Those decisions occur before allocation; I/O/allocation failures never
     /// choose fallback. The input borrow remains immutable until I/O finishes.
+    ///
+    /// When the write covers an initialized block, preparation clears the file's
+    /// set-user-ID and set-group-ID bits and advances its modification and
+    /// change times once, and cancelling such a write does not restore them. A
+    /// write that covers only unwritten blocks leaves the bits and times
+    /// unchanged until completion, and cancelling it leaves them unchanged.
     ///
     /// # Errors
     /// Returns mount, mapping, geometry, allocation and journal errors. Journal
@@ -151,6 +160,8 @@ where
     /// journal-progress result retains the receipt for retry without data I/O.
     /// A failed I/O receipt preserves its original cause and never initializes
     /// extents. Namespace link/orphan changes are merged from the current inode.
+    /// Success clears set-user-ID and set-group-ID bits that a caller set while
+    /// the write was pending; a failed or cancelled receipt leaves them set.
     ///
     /// # Errors
     /// Returns the data/metadata failure or rejects a foreign/consumed receipt.
