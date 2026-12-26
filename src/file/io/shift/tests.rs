@@ -348,8 +348,8 @@ fn replacement_node_counts_follow_the_split_occupancy() {
             "{extents} extents"
         );
     }
-    // The 1 KiB five-level count fits a 32-bit `usize`; the 4 KiB one needs a
-    // wider one.
+    // The largest count that still fits five levels, and one more. The 1 KiB
+    // five-level count fits a 32-bit `usize`; the 4 KiB one needs a wider one.
     let (_dev_1k, fs_1k) = mounted_with_block_size(1024);
     assert_eq!(
         replacement_extent_metadata_blocks(&fs_1k, 395_261_288).unwrap(),
@@ -361,7 +361,6 @@ fn replacement_node_counts_follow_the_split_occupancy() {
     );
     #[cfg(target_pointer_width = "64")]
     {
-        // The largest count that still fits five levels, and one more.
         assert_eq!(
             replacement_extent_metadata_blocks(&fs, 426_797_252_072).unwrap(),
             2_525_427_532
