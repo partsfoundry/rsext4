@@ -332,8 +332,7 @@ fn encoded_device(records: &[(u64, usize, u32)]) -> Jbd2Dev<MemoryDevice> {
     let mut bytes = alloc::vec![0xff; 8 * BLOCK_SIZE];
     for &(block, offset, size_lo) in records {
         let start = block as usize * BLOCK_SIZE + offset;
-        bytes[start..start + DEFAULT_INODE_SIZE as usize]
-            .copy_from_slice(&encoded_record(size_lo));
+        bytes[start..start + DEFAULT_INODE_SIZE as usize].copy_from_slice(&encoded_record(size_lo));
     }
     Jbd2Dev::initial_jbd2dev(
         0,
@@ -358,12 +357,7 @@ fn a_load_without_writeback_replaces_only_clean_records() {
     let size = DEFAULT_INODE_SIZE as usize;
     let [first, second, third, fourth] =
         [1, 2, 3, 4].map(|number| InodeNumber::new(number).unwrap());
-    let mut device = encoded_device(&[
-        (0, 0, 11),
-        (1, 0, 22),
-        (2, 0, 33),
-        (3, 0, 44),
-    ]);
+    let mut device = encoded_device(&[(0, 0, 11), (1, 0, 22), (2, 0, 33), (3, 0, 44)]);
     let original: Vec<Vec<u8>> = (0..4)
         .map(|block| device_block(&mut device, block))
         .collect();
@@ -480,13 +474,9 @@ fn modify_when_the_cache_is_full_of_dirty_inodes_writes_through() {
     let before = device_block(&mut device, 1);
     let cause = Ext4Error::no_space();
     assert_eq!(
-        cache.modify(
-            &mut device,
-            second,
-            AbsoluteBN::new(1),
-            128,
-            |_, _| Err(cause)
-        ),
+        cache.modify(&mut device, second, AbsoluteBN::new(1), 128, |_, _| Err(
+            cause
+        )),
         Err(cause)
     );
     assert!(cache.get(first).expect("first stays").dirty);

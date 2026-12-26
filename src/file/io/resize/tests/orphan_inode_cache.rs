@@ -44,7 +44,10 @@ fn long_orphan_list(newest_first: bool) -> (Mount, Vec<InodeNumber>) {
     let stats = m.fs.inodetable_cache.stats();
     assert_eq!(stats.total_entries, INODE_CACHE_MAX);
     assert_eq!(stats.dirty_entries, INODE_CACHE_MAX);
-    assert_eq!(m.fs.superblock.s_last_orphan, orphans[INODE_CACHE_MAX].raw());
+    assert_eq!(
+        m.fs.superblock.s_last_orphan,
+        orphans[INODE_CACHE_MAX].raw()
+    );
     (m, orphans)
 }
 
