@@ -549,6 +549,27 @@ fn initialize_zeroed_when_the_cache_is_full_of_dirty_inodes_writes_through() {
 }
 
 #[test]
+fn a_load_that_replaces_a_dirty_record_writes_it_first() {
+    let size = DEFAULT_INODE_SIZE as usize;
+    let [first, second] = [1, 2].map(|number| InodeNumber::new(number).unwrap());
+    let mut device = encoded_device(&[(1, 128, 22)]);
+    let mut cache = InodeCache::new(1, size);
+    cache
+        .initialize_zeroed(&mut device, first, AbsoluteBN::new(0), 0)
+        .expect("install first");
+    cache.mark_dirty(first);
+
+    let loaded = cache
+        .get_or_load(&mut device, second, AbsoluteBN::new(1), 128)
+        .expect("load second");
+    assert_eq!(loaded.inode.i_size_lo, 22);
+    assert!(cache.get(first).is_none());
+    let block = device_block(&mut device, 0);
+    assert!(block[..size].iter().all(|byte| *byte == 0));
+    assert!(block[size..].iter().all(|byte| *byte == 0xff));
+}
+
+#[test]
 fn a_zeroed_record_may_end_the_table_block_but_not_pass_it() {
     let (mut cache, mut device, _) = populated_cache();
     let number = InodeNumber::new(2).unwrap();
