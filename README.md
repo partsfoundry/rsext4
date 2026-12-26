@@ -213,9 +213,9 @@ match filesystem.freeze()? {
   committed, and the inode stays orphaned with part of its blocks freed.
 - A detached write (`prepare_inode_write`) that covers an initialized block clears the file's
   set-user-ID and set-group-ID bits at preparation, and again when `finish_inode_write` succeeds. If a
-  caller sets the bits while the write is pending and the write then fails, the bits stay set, though
-  an earlier block can hold the new bytes. A caller that sets them in that window clears them itself
-  after a failed write.
+  caller sets the bits while the write is pending and the write then fails or its receipt is discarded,
+  the bits stay set, though an earlier block can hold the new bytes. A caller that sets them in that
+  window clears them itself after a failed or discarded write.
 - `ExtentTree::remove_extent` frees blocks without a metadata transaction of its own. If it fails
   part way, including at a refused free, the blocks it freed before the failure stay freed. The
   crate's own truncate, punch and collapse call it inside a transaction; a caller that uses it
