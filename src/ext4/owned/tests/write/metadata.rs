@@ -344,6 +344,259 @@ fn cancelled_detached_write_on_preallocated_range_preserves_metadata_and_setid()
     assert_eq!(after.ctime, fixed_ctime);
 }
 
+#[test]
+fn a_failed_detached_write_that_changed_a_mapped_block_clears_setid_and_advances_times_once() {
+    let (mut mount, ticks) = shared_counting_mount();
+    let number = another_file(&mut mount, b"detached-failed-mapped");
+    let mut old = alloc::vec![0x21; 4096];
+    old.extend(alloc::vec![0x22; 4096]);
+    old.extend(alloc::vec![0x23; 4096]);
+    mount.write_inode(number, 0, &old).unwrap();
+    mount
+        .operate_inode_range(number, 4096, 4096, RangeOperation::PunchHole)
+        .unwrap();
+    let spacer = another_file(&mut mount, b"detached-spacer");
+    mount.write_inode(spacer, 0, &[0x44; 4096]).unwrap();
+
+    let fixed_atime = Ext4Timestamp::new(1_111_000_000, 111);
+    let fixed_mtime = Ext4Timestamp::new(1_222_000_000, 222);
+    let fixed_ctime = Ext4Timestamp::new(1_333_000_000, 333);
+    mount
+        .update_inode_metadata(
+            number,
+            InodeMetadataUpdate {
+                permissions: Some(FilePermissions::new(0o6777).unwrap()),
+                atime: Some(fixed_atime),
+                mtime: Some(fixed_mtime),
+                ctime: Some(Ext4TimeSpec::Set(fixed_ctime)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let mut new = alloc::vec![0x91; 4096];
+    new.extend(alloc::vec![0x92; 4096]);
+    new.extend(alloc::vec![0x93; 4096]);
+    let ticks_before = ticks.load(Ordering::SeqCst);
+    let prepared = mount.prepare_inode_write(number, 0, &new).unwrap().unwrap();
+    assert_eq!(ticks.load(Ordering::SeqCst), ticks_before + 1);
+    let after_prepare = mount.inode(number).unwrap();
+    assert_eq!(after_prepare.mode & 0o7777, 0o777);
+    assert_eq!(after_prepare.atime, fixed_atime);
+    assert_eq!(after_prepare.mtime, Ext4Timestamp::new(ticks_before, 0));
+    assert_eq!(after_prepare.ctime, Ext4Timestamp::new(ticks_before, 0));
+
+    let mapping = mount
+        .inode_extents(number, 4096, 4096, FileExtentTarget::Data, 1)
+        .unwrap();
+    assert_eq!(mapping.extents.len(), 1);
+    super::super::pending_shrink::fail_sector(mapping.extents[0].physical_start / 512);
+
+    let mut completed = prepared.execute();
+    let error = mount
+        .finish_inode_write(&mut completed)
+        .expect_err("block 1 fails");
+    assert_eq!(error.kind(), Ext4ErrorKind::Io);
+    assert_eq!(ticks.load(Ordering::SeqCst), ticks_before + 1);
+    let after = mount.inode(number).unwrap();
+    assert_eq!(after.mode & 0o7777, 0o777);
+    assert_eq!(after.atime, fixed_atime);
+    assert_eq!(after.mtime, Ext4Timestamp::new(ticks_before, 0));
+    assert_eq!(after.ctime, Ext4Timestamp::new(ticks_before, 0));
+    let mut expected = alloc::vec![0x91; 4096];
+    expected.extend(alloc::vec![0; 4096]);
+    expected.extend(alloc::vec![0x23; 4096]);
+    assert_contents(&mut mount, number, &expected);
+}
+
+#[test]
+fn setid_bits_set_while_a_detached_write_is_pending_are_cleared_on_finish() {
+    let (mut mount, ticks) = shared_counting_mount();
+    let fixed_atime = Ext4Timestamp::new(1_111_000_000, 111);
+    let fixed_mtime = Ext4Timestamp::new(1_222_000_000, 222);
+    let fixed_ctime = Ext4Timestamp::new(1_333_000_000, 333);
+    let mut old = alloc::vec![0x21; 4096];
+    old.extend(alloc::vec![0x22; 4096]);
+    let mut new = alloc::vec![0x91; 4096];
+    new.extend(alloc::vec![0x92; 4096]);
+
+    // Without a hole, the write takes the no-unwritten path at completion.
+    let mapped = another_file(&mut mount, b"detached-mapped");
+    mount.write_inode(mapped, 0, &old).unwrap();
+    mount
+        .update_inode_metadata(
+            mapped,
+            InodeMetadataUpdate {
+                permissions: Some(FilePermissions::new(0o6777).unwrap()),
+                atime: Some(fixed_atime),
+                mtime: Some(fixed_mtime),
+                ctime: Some(Ext4TimeSpec::Set(fixed_ctime)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let ticks_before = ticks.load(Ordering::SeqCst);
+    let prepared = mount.prepare_inode_write(mapped, 0, &new).unwrap().unwrap();
+    assert_eq!(ticks.load(Ordering::SeqCst), ticks_before + 1);
+    let after_prepare = mount.inode(mapped).unwrap();
+    assert_eq!(after_prepare.mode & 0o7777, 0o777);
+    assert_eq!(after_prepare.atime, fixed_atime);
+    assert_eq!(after_prepare.mtime, Ext4Timestamp::new(ticks_before, 0));
+    assert_eq!(after_prepare.ctime, Ext4Timestamp::new(ticks_before, 0));
+    let pending = mount
+        .update_inode_metadata(
+            mapped,
+            InodeMetadataUpdate {
+                permissions: Some(FilePermissions::new(0o6777).unwrap()),
+                ctime: Some(Ext4TimeSpec::Omit),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(pending.mode & 0o7777, 0o6777);
+    assert_eq!(ticks.load(Ordering::SeqCst), ticks_before + 1);
+    let mut completed = prepared.execute();
+    mount.finish_inode_write(&mut completed).unwrap();
+    assert_eq!(ticks.load(Ordering::SeqCst), ticks_before + 1);
+    let after = mount.inode(mapped).unwrap();
+    assert_eq!(after.mode & 0o7777, 0o777);
+    assert_eq!(after.atime, fixed_atime);
+    assert_eq!(after.mtime, Ext4Timestamp::new(ticks_before, 0));
+    assert_eq!(after.ctime, Ext4Timestamp::new(ticks_before, 0));
+    assert_contents(&mut mount, mapped, &new);
+
+    // With a hole, the write takes the finish_detached path at completion.
+    let holed = another_file(&mut mount, b"detached-holed");
+    mount.write_inode(holed, 0, &old).unwrap();
+    mount
+        .operate_inode_range(holed, 4096, 4096, RangeOperation::PunchHole)
+        .unwrap();
+    mount
+        .update_inode_metadata(
+            holed,
+            InodeMetadataUpdate {
+                permissions: Some(FilePermissions::new(0o6777).unwrap()),
+                atime: Some(fixed_atime),
+                mtime: Some(fixed_mtime),
+                ctime: Some(Ext4TimeSpec::Set(fixed_ctime)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let ticks_before = ticks.load(Ordering::SeqCst);
+    let prepared = mount.prepare_inode_write(holed, 0, &new).unwrap().unwrap();
+    assert_eq!(ticks.load(Ordering::SeqCst), ticks_before + 1);
+    let after_prepare = mount.inode(holed).unwrap();
+    assert_eq!(after_prepare.mode & 0o7777, 0o777);
+    assert_eq!(after_prepare.atime, fixed_atime);
+    assert_eq!(after_prepare.mtime, Ext4Timestamp::new(ticks_before, 0));
+    assert_eq!(after_prepare.ctime, Ext4Timestamp::new(ticks_before, 0));
+    let pending = mount
+        .update_inode_metadata(
+            holed,
+            InodeMetadataUpdate {
+                permissions: Some(FilePermissions::new(0o6777).unwrap()),
+                ctime: Some(Ext4TimeSpec::Omit),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(pending.mode & 0o7777, 0o6777);
+    assert_eq!(ticks.load(Ordering::SeqCst), ticks_before + 1);
+    let mut completed = prepared.execute();
+    mount.finish_inode_write(&mut completed).unwrap();
+    assert_eq!(ticks.load(Ordering::SeqCst), ticks_before + 1);
+    let after = mount.inode(holed).unwrap();
+    assert_eq!(after.mode & 0o7777, 0o777);
+    assert_eq!(after.atime, fixed_atime);
+    assert_eq!(after.mtime, Ext4Timestamp::new(ticks_before, 0));
+    assert_eq!(after.ctime, Ext4Timestamp::new(ticks_before, 0));
+    assert_contents(&mut mount, holed, &new);
+}
+
+#[test]
+fn a_cancelled_detached_write_over_a_mapped_block_keeps_the_write_metadata() {
+    let (mut mount, ticks) = shared_counting_mount();
+    let number = another_file(&mut mount, b"detached-cancel-mapped");
+    let mut old = alloc::vec![0x21; 4096];
+    old.extend(alloc::vec![0x22; 4096]);
+    mount.write_inode(number, 0, &old).unwrap();
+    let fixed_atime = Ext4Timestamp::new(1_111_000_000, 111);
+    let fixed_mtime = Ext4Timestamp::new(1_222_000_000, 222);
+    let fixed_ctime = Ext4Timestamp::new(1_333_000_000, 333);
+    mount
+        .update_inode_metadata(
+            number,
+            InodeMetadataUpdate {
+                permissions: Some(FilePermissions::new(0o6777).unwrap()),
+                atime: Some(fixed_atime),
+                mtime: Some(fixed_mtime),
+                ctime: Some(Ext4TimeSpec::Set(fixed_ctime)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut new = alloc::vec![0x91; 4096];
+    new.extend(alloc::vec![0x92; 4096]);
+    let ticks_before = ticks.load(Ordering::SeqCst);
+    let prepared = mount.prepare_inode_write(number, 0, &new).unwrap().unwrap();
+    assert_eq!(ticks.load(Ordering::SeqCst), ticks_before + 1);
+    let after_prepare = mount.inode(number).unwrap();
+    assert_eq!(after_prepare.mode & 0o7777, 0o777);
+    assert_eq!(after_prepare.atime, fixed_atime);
+    assert_eq!(after_prepare.mtime, Ext4Timestamp::new(ticks_before, 0));
+    assert_eq!(after_prepare.ctime, Ext4Timestamp::new(ticks_before, 0));
+
+    let mut cancelled = prepared.cancel();
+    let error = mount
+        .finish_inode_write(&mut cancelled)
+        .expect_err("cancelled write must fail finish");
+    assert_eq!(error.kind(), Ext4ErrorKind::Busy);
+    assert_eq!(ticks.load(Ordering::SeqCst), ticks_before + 1);
+    let after = mount.inode(number).unwrap();
+    assert_eq!(after.mode & 0o7777, 0o777);
+    assert_eq!(after.atime, fixed_atime);
+    assert_eq!(after.mtime, Ext4Timestamp::new(ticks_before, 0));
+    assert_eq!(after.ctime, Ext4Timestamp::new(ticks_before, 0));
+}
+
+#[test]
+fn setid_bits_set_while_a_detached_write_is_pending_stay_set_when_it_fails() {
+    let (mut mount, _ticks) = shared_counting_mount();
+    let new = alloc::vec![0x91; 4096];
+    for cancel in [false, true] {
+        let name: &[u8] = if cancel {
+            b"pending-cancel"
+        } else {
+            b"pending-fail"
+        };
+        let number = another_file(&mut mount, name);
+        mount.write_inode(number, 0, &[0x21; 4096]).unwrap();
+        let prepared = mount.prepare_inode_write(number, 0, &new).unwrap().unwrap();
+        mount
+            .update_inode_metadata(
+                number,
+                InodeMetadataUpdate {
+                    permissions: Some(FilePermissions::new(0o6777).unwrap()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let (mut completed, kind) = if cancel {
+            (prepared.cancel(), Ext4ErrorKind::Busy)
+        } else {
+            let mapping = mount
+                .inode_extents(number, 0, 4096, FileExtentTarget::Data, 1)
+                .unwrap();
+            super::super::pending_shrink::fail_sector(mapping.extents[0].physical_start / 512);
+            (prepared.execute(), Ext4ErrorKind::Io)
+        };
+        let error = mount.finish_inode_write(&mut completed).unwrap_err();
+        assert_eq!(error.kind(), kind);
+        assert_eq!(mount.inode(number).unwrap().mode & 0o7777, 0o6777);
+    }
+}
+
 #[cfg(feature = "USE_MULTILEVEL_CACHE")]
 #[test]
 fn a_mapped_block_overwrite_succeeds_when_a_checkpoint_is_due() {

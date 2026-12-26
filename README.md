@@ -211,11 +211,11 @@ match filesystem.freeze()? {
   path checks its extents against the tree's nodes but not against each other. A block two of
   its extents share meets the `free_block` refusal at its second free, after earlier steps have
   committed, and the inode stays orphaned with part of its blocks freed.
-- A detached write (`prepare_inode_write`) that changes a mapped block in place and then fails on a
-  later block returns the error. It leaves the file's set-user-ID and set-group-ID bits and its times
-  unchanged, though the earlier block holds the new bytes
-  ([issue 254](https://github.com/partsfoundry/rsext4/issues/254)). A caller that must not leave those
-  bits on changed content clears them itself after a failed write.
+- A detached write (`prepare_inode_write`) that covers an initialized block clears the file's
+  set-user-ID and set-group-ID bits at preparation, and again when `finish_inode_write` succeeds. If a
+  caller sets the bits while the write is pending and the write then fails or its receipt is discarded,
+  the bits stay set, though an earlier block can hold the new bytes. A caller that sets them in that
+  window clears them itself after a failed or discarded write.
 - `ExtentTree::remove_extent` frees blocks without a metadata transaction of its own. If it fails
   part way, including at a refused free, the blocks it freed before the failure stay freed. The
   crate's own truncate, punch and collapse call it inside a transaction; a caller that uses it
