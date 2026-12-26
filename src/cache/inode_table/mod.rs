@@ -180,6 +180,49 @@ impl InodeCache {
             .ok_or(Ext4Error::corrupted())
     }
 
+    /// Returns an inode record without ever writing another cached inode out.
+    ///
+    /// This is for a lookup inside a handle that has no credit for writing a
+    /// dirty inode out, so it replaces only clean cached records and leaves an
+    /// all-dirty cache as it is: a record read from disk then takes a free
+    /// slot or the place of the least recently used clean record, and when
+    /// every record is dirty it is returned without being cached.
+    pub(crate) fn read_without_writeback<B: BlockIo>(
+        &mut self,
+        block_dev: &mut Jbd2Dev<B>,
+        inode_num: InodeNumber,
+        block_num: AbsoluteBN,
+        offset: usize,
+    ) -> Ext4Result<CachedInode> {
+        if self.cache.entries.lock().contains_key(&inode_num) {
+            self.touch(inode_num);
+            return self
+                .cache
+                .entries
+                .lock()
+                .get(&inode_num)
+                .cloned()
+                .ok_or(Ext4Error::corrupted());
+        }
+
+        let (inode, raw_inode) = self.load_inode(block_dev, block_num, offset)?;
+        let loaded = CachedInode::new(inode, raw_inode, inode_num, block_num, offset);
+        if self.cache.entries.lock().len() >= self.max_entries {
+            let Some(clean) = self.lru_clean_inode() else {
+                return Ok(loaded);
+            };
+            self.cache.entries.lock().remove(&clean);
+        }
+        self.cache.entries.lock().insert(inode_num, loaded);
+        self.touch(inode_num);
+        self.cache
+            .entries
+            .lock()
+            .get(&inode_num)
+            .cloned()
+            .ok_or(Ext4Error::corrupted())
+    }
+
     fn ensure_loaded<B: BlockIo>(
         &mut self,
         block_dev: &mut Jbd2Dev<B>,
@@ -227,6 +270,11 @@ impl InodeCache {
 
     /// Installs an all-zero record for a newly allocated inode without reading
     /// stale bytes from an inode table that Linux has not initialized yet.
+    ///
+    /// It evicts only clean cached records. When the cache is full of dirty
+    /// records, the zeroed record is written to its table block through the
+    /// active journal handle and is not cached, so the handle needs a credit
+    /// for that block.
     pub(crate) fn initialize_zeroed<B: BlockIo>(
         &mut self,
         block_dev: &mut Jbd2Dev<B>,
@@ -251,7 +299,18 @@ impl InodeCache {
             return Err(Ext4Error::corrupted().with_operation("inode_cache:initialize_range"));
         }
         self.cache.entries.lock().remove(&inode_num);
-        self.make_room(block_dev)?;
+        if self.cache.entries.lock().len() >= self.max_entries {
+            let Some(clean) = self.lru_clean_inode() else {
+                Self::write_inode_bytes_static(
+                    block_dev,
+                    block_num,
+                    offset,
+                    &alloc::vec![0; self.inode_size],
+                )?;
+                return Ok(());
+            };
+            self.cache.entries.lock().remove(&clean);
+        }
 
         let cached = CachedInode::new(
             Ext4Inode::default(),
@@ -269,6 +328,16 @@ impl InodeCache {
             .entries
             .lock()
             .iter()
+            .min_by_key(|(_, cached)| cached.last_access)
+            .map(|(inode_num, _)| *inode_num)
+    }
+
+    fn lru_clean_inode(&self) -> Option<InodeNumber> {
+        self.cache
+            .entries
+            .lock()
+            .iter()
+            .filter(|(_, cached)| !cached.dirty)
             .min_by_key(|(_, cached)| cached.last_access)
             .map(|(inode_num, _)| *inode_num)
     }
@@ -313,7 +382,10 @@ impl InodeCache {
     /// The closure must keep the decoded inode and raw inode bytes consistent.
     /// A closure error does not replace the cached record. When
     /// [`crate::config::USE_MULTILEVEL_CACHE`] is disabled, the updated record
-    /// is written through immediately and left clean.
+    /// is written through immediately and left clean. When the inode is not
+    /// cached and the cache is full of dirty records, the updated record is
+    /// written to its table block through the active journal handle and is not
+    /// cached, so the handle needs a credit for that block.
     pub fn modify<B, F>(
         &mut self,
         block_dev: &mut Jbd2Dev<B>,
@@ -327,7 +399,47 @@ impl InodeCache {
         F: FnOnce(&mut Ext4Inode, &mut [u8]) -> Ext4Result<()>,
     {
         self.invalidate_read(inode_num);
-        self.ensure_loaded(block_dev, inode_num, block_num, offset)?;
+        if !self.cache.entries.lock().contains_key(&inode_num) {
+            let (inode, raw_inode) = self.load_inode(block_dev, block_num, offset)?;
+            let mut cached = CachedInode::new(inode, raw_inode, inode_num, block_num, offset);
+            f(
+                &mut cached.inode,
+                Arc::make_mut(&mut cached.raw_inode).as_mut_slice(),
+            )?;
+            cached.mark_dirty();
+            cached.generation = cached.generation.saturating_add(1);
+            if self.cache.entries.lock().len() >= self.max_entries {
+                let Some(clean) = self.lru_clean_inode() else {
+                    Self::write_inode_bytes_static(
+                        block_dev,
+                        block_num,
+                        offset,
+                        cached.raw_inode(),
+                    )?;
+                    return Ok(());
+                };
+                self.cache.entries.lock().remove(&clean);
+            }
+            self.cache.entries.lock().insert(inode_num, cached);
+            self.touch(inode_num);
+            if !USE_MULTILEVEL_CACHE {
+                let data = self
+                    .cache
+                    .entries
+                    .lock()
+                    .get(&inode_num)
+                    .ok_or(Ext4Error::corrupted())?
+                    .raw_inode()
+                    .to_vec();
+                Self::write_inode_bytes_static(block_dev, block_num, offset, &data)?;
+                let mut entries = self.cache.entries.lock();
+                let cached = entries.get_mut(&inode_num).ok_or(Ext4Error::corrupted())?;
+                cached.dirty = false;
+                cached.generation = cached.generation.saturating_add(1);
+            }
+            return Ok(());
+        }
+
         self.touch(inode_num);
 
         let mut cached = self
