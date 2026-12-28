@@ -32,7 +32,7 @@ rsext4 = "0.3.0"
 
 ```bash
 # 进入 crate 目录
-cd fs/rsext4
+cd components/fs/rsext4
 
 # 代码格式化
 cargo fmt --all
@@ -86,7 +86,7 @@ rsext4::sync::bind_mutex!(unsafe crate::kernel::Rsext4RawMutex);
 `fixtures/lock-provider` 是独立 Cargo workspace，不依赖 `ax-std` 或其他 runtime/business crate。它自带 RISC-V 启动汇编、链接脚本、BSS 初始化、静态 bump allocator、UART 输出和 QEMU test-exit；所有 backend 共用真实内存盘格式化、mount、创建 inode、按 inode number 读取并核对内容的流程。
 
 ```bash
-cd fs/rsext4/fixtures/lock-provider
+cd components/fs/rsext4/fixtures/lock-provider
 # QEMU virt / 0x80200000 / 单 hart：分别执行 0.5 spin、IRQ-save 与原生 MutexOps
 sh run-riscv-qemu.sh lock-api-spin
 sh run-riscv-qemu.sh lock-api-irqsave
@@ -111,7 +111,7 @@ RUSTFLAGS="-C link-arg=-T$PWD/linker-riscv64.ld -C link-arg=--gc-sections -C rel
 另外提供 host 同业务路径的阻塞 mutex 适配：每把锁的 `RawMutex` 对象只有一个 `AtomicBool`，`Mutex`/`Condvar` 等待门在全局对象中共享，不塞入内联锁存储；编译期检查该对象的大小和对齐符合 `MutexStorage`。它不能证明裸机 IRQ 行为。也提供原问题要求的 x86_64 最终链接入口：
 
 ```bash
-cargo run --manifest-path fs/rsext4/fixtures/lock-provider/Cargo.toml \
+cargo run --manifest-path components/fs/rsext4/fixtures/lock-provider/Cargo.toml \
   --release --no-default-features --features host-blocking
 RUSTFLAGS="-C link-arg=-T$PWD/linker-x86_64.ld -C link-arg=--gc-sections -C relocation-model=static" \
   cargo build --release --target x86_64-unknown-none \

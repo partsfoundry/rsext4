@@ -14,7 +14,7 @@ then enters Rust. The guest is single-hart; UART0 reports the result and the
 SiFive test device exits QEMU with success or failure.
 
 ```bash
-cd fs/rsext4/fixtures/lock-provider
+cd components/fs/rsext4/fixtures/lock-provider
 sh run-riscv-qemu.sh lock-api-spin
 sh run-riscv-qemu.sh lock-api-irqsave
 sh run-riscv-qemu.sh native-provider
@@ -55,7 +55,7 @@ bare-metal interrupt behavior.
 
 ```bash
 cargo run \
-  --manifest-path fs/rsext4/fixtures/lock-provider/Cargo.toml \
+  --manifest-path components/fs/rsext4/fixtures/lock-provider/Cargo.toml \
   --release \
   --no-default-features \
   --features host-blocking
@@ -68,7 +68,7 @@ emitting a provider. The command must fail at final link with an unresolved
 mutex interface symbol; `cargo check` or rlib-only output is not sufficient.
 
 ```bash
-cd fs/rsext4/fixtures/lock-provider
+cd components/fs/rsext4/fixtures/lock-provider
 RUSTFLAGS="-C link-arg=-T$PWD/linker-riscv64.ld -C link-arg=--gc-sections -C relocation-model=static" \
   cargo build --release --target riscv64gc-unknown-none-elf \
   --no-default-features --features unbound-link-api
@@ -78,7 +78,7 @@ The x86_64 path is a final-link reproduction entry using its own entry point,
 static allocator and linker script; runtime is not claimed for this target:
 
 ```bash
-cd fs/rsext4/fixtures/lock-provider
+cd components/fs/rsext4/fixtures/lock-provider
 RUSTFLAGS="-C link-arg=-T$PWD/linker-x86_64.ld -C link-arg=--gc-sections -C relocation-model=static" \
   cargo build --release --target x86_64-unknown-none \
   --no-default-features --features lock-api-spin
