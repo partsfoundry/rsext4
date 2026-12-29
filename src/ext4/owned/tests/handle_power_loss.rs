@@ -113,6 +113,14 @@ pub(super) fn cut_at_every_commit<T>(
     (value, commits)
 }
 
+/// Runs `operation` and returns the first sector of each device write it made.
+pub(super) fn written_sectors(operation: impl FnOnce()) -> Vec<u64> {
+    WRITES.set(Some(Vec::new()));
+    operation();
+    let writes = WRITES.take().unwrap();
+    writes.iter().map(|write| write.sector).collect()
+}
+
 /// Runs `operation` and mounts what a power loss at each of its device writes
 /// can leave: every write so far, as on a disk that writes through, and those
 /// writes without any one that no flush covers yet, as on a disk with a
@@ -151,14 +159,11 @@ pub(super) fn cut_at_every_write(
 
 /// The bytes the device holds.
 pub(super) fn device_image(mount: &mut TestMount) -> Vec<u8> {
-    let mut image = alloc::vec![0; 64 * 1024 * 1024];
+    let blocks = mount.device.total_blocks();
+    let mut image = alloc::vec![0; (blocks * BLOCK) as usize];
     mount
         .device
-        .read_blocks_uncached(
-            &mut image,
-            AbsoluteBN::new(0),
-            (64 * 1024 * 1024 / BLOCK) as u32,
-        )
+        .read_blocks_uncached(&mut image, AbsoluteBN::new(0), blocks as u32)
         .unwrap();
     image
 }
