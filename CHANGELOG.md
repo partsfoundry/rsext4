@@ -46,6 +46,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A write that covers part of a block, into a hole or an unwritten extent of a file, no longer shows
+  the old contents of the disk block after a power loss. With the default private data cache, the
+  blocks of such a write stayed in memory while a commit could already mark them written. They now
+  reach the device before that, as the blocks of a write of whole blocks did.
 - A reap, truncate, unlink or rename that walks an orphan list longer than the inode cache no longer
   fails with `NoSpace` at `jbd2:handle_credits` when the inode cache holds dirty inodes. The reads
   the filesystem itself makes no longer write another cached inode out, and a changed inode is

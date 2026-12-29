@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use super::*;
 use crate::{DeviceCapabilities, DeviceGeometry, ForkBlockIo, NoopObserver, SectorId};
 
+mod data_before_extent;
 mod directory;
 mod directory_read;
 mod end_of_file_tail;
@@ -121,7 +122,9 @@ impl BlockIo for MemoryDevice {
     }
 
     fn flush(&mut self) -> Ext4Result<()> {
-        namespace::observe_flush()
+        namespace::observe_flush()?;
+        handle_power_loss::record_flush();
+        Ok(())
     }
 
     fn barrier(&mut self) -> Ext4Result<()> {
