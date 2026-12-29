@@ -6,8 +6,10 @@
 //!
 //! The inputs are random slices of a random buffer, at every alignment and at lengths of every
 //! remainder modulo eight, with random starting accumulators. The seed is printed, and setting
-//! `RSEXT4_CRC32C_SEED` repeats a run. Setting `RSEXT4_REQUIRE_HARDWARE_CRC32C` makes a host
-//! whose CPU lacks the `crc` feature fail instead of skip, which is how CI shows the path ran.
+//! `RSEXT4_CRC32C_SEED` repeats a run. Under Miri the seed is the same on every run unless
+//! `-Zmiri-seed` changes it, and a caller's variables are not visible without
+//! `-Zmiri-env-forward`. Setting `RSEXT4_REQUIRE_HARDWARE_CRC32C` makes a host whose CPU lacks the
+//! `crc` feature fail instead of skip, which is how CI shows the path ran.
 //!
 //! The safety argument holds where std's `crc` detection describes every CPU, which this test can
 //! show only for Linux, Android and macOS, so other hosts do not build it. The hardware path
@@ -19,10 +21,14 @@
     any(target_os = "linux", target_os = "android", target_os = "macos")
 ))]
 
+use std::hash::BuildHasher;
+
 use rsext4::crc32c::{crc32c_append, enable_hardware_crc32c, hardware_crc32c_enabled};
 
-const BUFFER_LEN: usize = 16 * 1024;
-const CASES: usize = 20_000;
+// Miri interprets every byte of both paths, so it gets fewer and shorter inputs. They still reach
+// every alignment and every length modulo eight, which the test asserts.
+const BUFFER_LEN: usize = if cfg!(miri) { 1024 } else { 16 * 1024 };
+const CASES: usize = if cfg!(miri) { 256 } else { 20_000 };
 
 /// SplitMix64: enough to spread inputs, with no dependency.
 struct SplitMix64(u64);
@@ -46,10 +52,9 @@ fn seed() -> u64 {
         let text = text.trim_start_matches("0x");
         return u64::from_str_radix(text, 16).expect("RSEXT4_CRC32C_SEED is hexadecimal");
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap();
-    now.as_secs() ^ u64::from(now.subsec_nanos()).rotate_left(32)
+    // Miri's isolation refuses to read the wall clock. `RandomState` takes its keys from the
+    // operating system, and under Miri from Miri's own seeded generator.
+    std::hash::RandomState::new().hash_one(0)
 }
 
 #[test]
