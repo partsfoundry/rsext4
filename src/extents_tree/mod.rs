@@ -7,13 +7,13 @@ use crate::{blockdev::*, bmalloc::AbsoluteBN, disknode::*, endian::*, error::*, 
 mod convert;
 mod credits;
 mod insert;
-#[cfg(kani)]
-mod kani_proofs;
 #[cfg(test)]
 #[cfg(not(miri))]
 mod kills;
 mod node;
 mod parse;
+#[cfg(kani)]
+mod proofs;
 mod remove;
 mod root;
 mod split;

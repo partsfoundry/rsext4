@@ -86,7 +86,7 @@ Nine Kani harnesses prove the on-disk parsers, each for every input up to the bo
 - the one-byte step of the software CRC32C, and every entry of its slicing tables, equal the
   bitwise definition.
 
-Each harness sits in a `kani_proofs` module beside the code it proves, behind `#[cfg(kani)]`,
+Each harness sits in a `proofs` module beside the code it proves, behind `#[cfg(kani)]`,
 and each has a patch in [falsifications/](falsifications/) that breaks the property and must turn
 the harness red. "Running the proofs" below says how to run them. The bounds are small (24 bytes for the directory and
 extent tree walks, 128 for the group descriptor), so a defect that needs a longer input is not
@@ -127,7 +127,7 @@ each. To run one harness, give its full path, because
 `--exact` refuses a bare name:
 
 ```sh
-cargo kani --harness entries::kani_proofs::directory_entry_parse_is_total --exact
+cargo kani --harness entries::proofs::directory_entry_parse_is_total --exact
 ```
 
 The full path of each harness is its patch's file name in `falsifications/` without `.patch`, with
@@ -145,9 +145,9 @@ Each file in `falsifications/` applies a small defect that turns its harness red
 confirm the proof fails, then undo it with the same patch reversed:
 
 ```sh
-patch -p1 --no-backup-if-mismatch < falsifications/entries.kani_proofs.directory_entry_parse_is_total.patch
-cargo kani --harness entries::kani_proofs::directory_entry_parse_is_total --exact
-patch -R -p1 --no-backup-if-mismatch < falsifications/entries.kani_proofs.directory_entry_parse_is_total.patch
+patch -p1 --no-backup-if-mismatch < falsifications/entries.proofs.directory_entry_parse_is_total.patch
+cargo kani --harness entries::proofs::directory_entry_parse_is_total --exact
+patch -R -p1 --no-backup-if-mismatch < falsifications/entries.proofs.directory_entry_parse_is_total.patch
 ```
 
 The failing run prints a placeholder for the failed slice index.

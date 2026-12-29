@@ -618,7 +618,7 @@ pub fn ext4_crc32c_seed_from_superblock(sb: &Ext4Superblock) -> u32 {
 }
 
 #[cfg(kani)]
-mod kani_proofs;
+mod proofs;
 #[cfg(feature = "verus")]
 mod verification;
 

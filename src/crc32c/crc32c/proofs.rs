@@ -24,7 +24,7 @@ fn crc32c_bitwise(mut crc: u32, data: &[u8]) -> u32 {
 }
 
 /// Falsification: replayable
-/// `falsifications/crc32c.crc32c.kani_proofs.software_crc32c_tail_step_equals_bitwise_definition.patch`
+/// `falsifications/crc32c.crc32c.proofs.software_crc32c_tail_step_equals_bitwise_definition.patch`
 /// **The one-byte step equals the bitwise definition for every seed and every byte**, and
 /// `crc32c_init` and `crc32c_finalize` are the standard initial and final values. A buffer
 /// shorter than eight bytes, and the tail of every longer one, goes through this step.
@@ -39,7 +39,7 @@ fn software_crc32c_tail_step_equals_bitwise_definition() {
 }
 
 /// Falsification: replayable
-/// `falsifications/crc32c.crc32c.kani_proofs.software_crc32c_tables_equal_bitwise_definition.patch`
+/// `falsifications/crc32c.crc32c.proofs.software_crc32c_tables_equal_bitwise_definition.patch`
 /// **Every entry of the eight slicing tables equals the bitwise definition.** An eight-byte round
 /// over a zero seed and a word that is zero but for one arbitrary byte at an arbitrary position
 /// reads exactly one entry of one table, and it equals the bitwise CRC32C of that word.

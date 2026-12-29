@@ -81,7 +81,7 @@ always done by hand.
    - A fix upstream has not merged, and a change listed under "Changes only this fork needs" in
      CHANGES.md, stay, applied to upstream's new code: among them the literal `Cargo.toml` keys and
      version, `spinning_top` in place of `ax-sync`, the Miri gates, the Kani harnesses in
-     `kani_proofs.rs` and their falsification patches, the removed workflows and the added license
+     `proofs.rs` and their falsification patches, the removed workflows and the added license
      file.
    - Anything else takes upstream's version.
    - A new upstream test module gets the Miri gate the other test modules carry, unless it reaches

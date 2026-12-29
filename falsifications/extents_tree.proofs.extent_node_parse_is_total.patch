@@ -1,4 +1,4 @@
-Falsifies `rsext4::extents_tree::kani_proofs::extent_node_parse_is_total`.
+Falsifies `rsext4::extents_tree::proofs::extent_node_parse_is_total`.
 
 The defect: the node parse drops both guards on a leaf entry, the `max > capacity` term of the
 geometry check and the truncated entry test in the leaf loop, so a header that claims more

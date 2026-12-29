@@ -5,7 +5,7 @@ use super::Ext4Superblock;
 use crate::endian::DiskFormat;
 
 /// Falsification: replayable
-/// `falsifications/superblock.kani_proofs.superblock_decode_reads_only_its_record.patch`
+/// `falsifications/superblock.proofs.superblock_decode_reads_only_its_record.patch`
 /// **Decoding a superblock from its 1024 bytes, whatever they hold, does not panic**, so no read
 /// falls past the record: every field read indexes the slice, and an index past its end panics.
 #[kani::proof]

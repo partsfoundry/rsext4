@@ -5,7 +5,7 @@
 use super::{DirEntryIterator, Ext4DirEntryInfo};
 
 /// Falsification: replayable
-/// `falsifications/entries.kani_proofs.directory_entry_parse_is_total.patch`
+/// `falsifications/entries.proofs.directory_entry_parse_is_total.patch`
 /// **`Ext4DirEntryInfo::parse_from_bytes` is total on every slice of up to 24 bytes**, and the
 /// name it returns lies inside the slice, after the eight-byte entry header.
 #[kani::proof]
@@ -31,7 +31,7 @@ fn directory_entry_parse_is_total() {
 }
 
 /// Falsification: replayable
-/// `falsifications/entries.kani_proofs.directory_block_walk_ends_inside_its_block.patch`
+/// `falsifications/entries.proofs.directory_block_walk_ends_inside_its_block.patch`
 /// **Walking a directory block of up to 24 bytes ends**, after at most one step per eight bytes,
 /// and every entry it yields, name included, lies inside the record it was read from, and that
 /// record inside the block.
@@ -70,7 +70,7 @@ fn directory_block_walk_ends_inside_its_block() {
 }
 
 /// Falsification: replayable
-/// `falsifications/entries.kani_proofs.directory_block_yields_two_twelve_byte_records.patch`
+/// `falsifications/entries.proofs.directory_block_yields_two_twelve_byte_records.patch`
 /// **A 24-byte block holding two valid 12-byte records yields exactly offsets 0 and 12, then
 /// stops.** The two records each have a non-zero inode and a one-byte name, and neither record is
 /// skipped nor repeated.

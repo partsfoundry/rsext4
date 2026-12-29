@@ -4,7 +4,7 @@
 use super::*;
 
 /// Falsification: replayable
-/// `falsifications/extents_tree.kani_proofs.extent_node_parse_is_total.patch`
+/// `falsifications/extents_tree.proofs.extent_node_parse_is_total.patch`
 /// **`ExtentTree::parse_node` is total on every slice of up to 24 bytes** (a header and one
 /// entry): it never panics, and a node it accepts holds no more entries than fit in the bytes
 /// after the header, and exactly as many as its header says.

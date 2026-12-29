@@ -5,7 +5,7 @@
 use super::Ext4GroupDesc;
 
 /// Falsification: replayable
-/// `falsifications/blockgroup_description.kani_proofs.group_descriptor_decode_is_total_and_stays_in_its_record.patch`
+/// `falsifications/blockgroup_description.proofs.group_descriptor_decode_is_total_and_stays_in_its_record.patch`
 /// **`Ext4GroupDesc::decode_checked` is total on every slice of up to 128 bytes**: it never
 /// panics, accepts exactly the 32-byte record and the power-of-two records from 64 bytes, and
 /// reads no field of a 32-byte record from past its end (every high half decodes as zero).

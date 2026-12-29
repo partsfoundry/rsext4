@@ -1,4 +1,4 @@
-Falsifies `rsext4::disknode::kani_proofs::extent_records_decode_reads_only_twelve_bytes`.
+Falsifies `rsext4::disknode::proofs::extent_records_decode_reads_only_twelve_bytes`.
 
 The defect: the extent decode reads `ee_start_lo` from bytes 9 to 12, one byte past the
 twelve-byte record.

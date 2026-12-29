@@ -10,7 +10,7 @@ pub use stats::BlockGroupStats;
 pub use table::{BlockGroupDescIter, BlockGroupDescTable, BlockGroupDescTableMut};
 
 #[cfg(kani)]
-mod kani_proofs;
+mod proofs;
 #[cfg(test)]
 #[cfg(not(miri))]
 mod tests;

@@ -6,7 +6,7 @@ mod disk;
 mod features;
 mod geometry;
 #[cfg(kani)]
-mod kani_proofs;
+mod proofs;
 #[cfg(test)]
 #[cfg(not(miri))]
 mod tests;

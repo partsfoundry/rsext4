@@ -29,7 +29,7 @@ No code reinterprets bytes as a struct, and only the aarch64 hardware CRC32C hel
 raw pointer (row 13). A search for `transmute`, `from_raw_parts`, `read_unaligned`,
 `write_unaligned`, `as *const`, `as *mut`, `&*`, `ptr::`, `addr_of`, `MaybeUninit`, `zeroed`,
 `align_to`, `get_unchecked` and `set_len` finds only address
-arithmetic on `as_ptr() as usize` in the Kani harnesses of `src/entries/kani_proofs.rs` and in
+arithmetic on `as_ptr() as usize` in the Kani harnesses of `src/entries/proofs.rs` and in
 `tests/hardware_crc32c_random.rs`, which records the alignment of each slice it checks, and
 pointer comparisons in a test of `src/jbd2/jbd2.rs`; none of them dereferences a pointer. The
 x86_64 hardware CRC32C helper reads its input through `as_chunks` and `from_le_bytes`. The aarch64

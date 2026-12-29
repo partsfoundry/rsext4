@@ -1,4 +1,4 @@
-Falsifies `rsext4::blockgroup_description::kani_proofs::group_descriptor_decode_is_total_and_stays_in_its_record`.
+Falsifies `rsext4::blockgroup_description::proofs::group_descriptor_decode_is_total_and_stays_in_its_record`.
 
 The defect: the record size check accepts any size from 32 bytes, so a record of 33 to 63
 bytes is decoded as a 64-byte one.

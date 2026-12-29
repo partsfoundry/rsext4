@@ -1,4 +1,4 @@
-Falsifies `rsext4::crc32c::crc32c::kani_proofs::software_crc32c_tail_step_equals_bitwise_definition`.
+Falsifies `rsext4::crc32c::crc32c::proofs::software_crc32c_tail_step_equals_bitwise_definition`.
 
 The defect: the one-byte step shifts the accumulator by seven bits instead of eight, so every
 buffer shorter than eight bytes, and the tail of every longer one, gets a wrong checksum.

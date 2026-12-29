@@ -6,7 +6,7 @@ mod disk;
 pub(crate) mod htree_dir;
 mod iterator;
 #[cfg(kani)]
-mod kani_proofs;
+mod proofs;
 #[cfg(feature = "verus")]
 mod verification;
 

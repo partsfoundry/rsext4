@@ -1,4 +1,4 @@
-Falsifies `rsext4::superblock::kani_proofs::superblock_decode_reads_only_its_record`.
+Falsifies `rsext4::superblock::proofs::superblock_decode_reads_only_its_record`.
 
 The defect: the decode reads `s_checksum` from bytes 1024 to 1027, one word past the end of the
 record.

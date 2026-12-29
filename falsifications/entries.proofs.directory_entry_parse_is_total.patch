@@ -1,4 +1,4 @@
-Falsifies `rsext4::entries::kani_proofs::directory_entry_parse_is_total`.
+Falsifies `rsext4::entries::proofs::directory_entry_parse_is_total`.
 
 The defect: the entry parse no longer checks that the name fits in the slice, so a name length
 past the end reads outside it.

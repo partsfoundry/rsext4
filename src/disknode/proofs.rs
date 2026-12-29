@@ -4,7 +4,7 @@
 use super::*;
 
 /// Falsification: replayable
-/// `falsifications/disknode.kani_proofs.extent_records_decode_reads_only_twelve_bytes.patch`
+/// `falsifications/disknode.proofs.extent_records_decode_reads_only_twelve_bytes.patch`
 /// **The extent header, extent and extent index decode from any slice of at least twelve bytes
 /// without panicking, and read only those twelve bytes**: a slice with four more arbitrary bytes
 /// after the same twelve decodes to the same fields.
