@@ -1,5 +1,5 @@
-# Steps 1 and 2 of "Merging upstream dev" in AGENTS.md, every week: split fs/rsext4 out of
-# rcore-os/tgoskits dev and merge it into main. A clean merge becomes a draft pull request on its own
+# Steps 1 and 2 of "Merging upstream dev" in AGENTS.md, every week: split the crate out
+# of rcore-os/tgoskits dev and merge it into main. A clean merge becomes a draft pull request on its own
 # branch, for a person or an agent to finish with steps 3 to 6 (the records and the gates); a merge
 # that conflicts becomes one issue naming the files, and nothing is pushed. The workflow never
 # resolves a conflict and never pushes to tgoskits, which it only reads.
@@ -106,14 +106,9 @@ jobs:
           fi
       - name: split the path
         if: steps.plan.outputs.merge == 'true'
-        env:
-          UPSTREAM_PATH: ${{ steps.tracked.outputs.path }}
-        run: |
-          set -e
-          cd "$RUNNER_TEMP/upstream"
-          git subtree split --prefix="$UPSTREAM_PATH" HEAD -b rsext4-upstream
-          # The split must reproduce the fork's own history, from its oldest commit.
-          git merge-base --is-ancestor 359e66d0136c5b6acf44f0f3aba070b5a3457998 rsext4-upstream
+        # The script reads the path from fork-upstream.toml and checks that the split reproduces the
+        # fork's own history, from its oldest commit.
+        run: .github/split-upstream.sh "$RUNNER_TEMP/upstream" "$UPSTREAM_DEV"
       - name: merge
         id: merge
         if: steps.plan.outputs.merge == 'true'
@@ -150,11 +145,12 @@ jobs:
           BRANCH: ${{ steps.plan.outputs.branch }}
           SHORT: ${{ steps.plan.outputs.short }}
           TRACKED: ${{ steps.tracked.outputs.commit }}
+          UPSTREAM_PATH: ${{ steps.tracked.outputs.path }}
         run: |
           set -e
           git push origin "$BRANCH"
           body="$(printf '%s\n' \
-            "Automated by \`.github/workflows/upstream-sync.yml\`: merges the split of \`fs/rsext4\` at tgoskits \`dev\` $UPSTREAM_DEV, after $TRACKED. The merge had no conflicts." \
+            "Automated by \`.github/workflows/upstream-sync.yml\`: merges the split of \`$UPSTREAM_PATH\` at tgoskits \`dev\` $UPSTREAM_DEV, after $TRACKED. The merge had no conflicts." \
             "" \
             "Draft until steps 3 to 6 of \"Merging upstream dev\" in AGENTS.md are done on this branch: \`.github/fork-upstream.toml\`, CHANGES.md and the exemption files updated, and the gates run.")"
           gh pr create --draft --head "$BRANCH" --base main \
