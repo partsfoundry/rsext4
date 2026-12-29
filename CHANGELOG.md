@@ -49,6 +49,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   covers only holes or unwritten blocks now changes the bits and times when it completes, and no
   longer when it allocates.
 
+### Removed
+
+- `Ext4::freeze`, `Ext4::is_frozen` and `FreezeOutcome`, which no release carried. A read-only
+  remount writes the clean superblock that `freeze` wrote. To empty the journal of a mount that
+  stays writable, call `sync`, then `prepare_sync_for_checkpoint` and `prepare_writeback_checkpoint`,
+  as the README shows. That sequence leaves `RECOVER` set.
+
 ### Fixed
 
 - A write that covers part of a block, into a hole or an unwritten extent of a file, no longer shows

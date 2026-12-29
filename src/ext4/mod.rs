@@ -22,7 +22,6 @@ use crate::{
 };
 
 mod alloc;
-mod freeze;
 mod fs;
 mod geometry;
 mod grow;
@@ -47,9 +46,9 @@ pub use owned::{
     CompletedDirectoryLookup, CompletedInodeRead, CompletedInodeTableRead, CompletedInodeWrite,
     CompletedLiveInodeRead, CreateOutcome, DirectoryBlockRequest, DirectoryCursor, DirectoryEntry,
     DirectoryEntryType, DirectoryLookupOutcome, DirectoryLookupPreparation, DirectoryReadCache,
-    DirectoryReader, Ext4, Ext4Session, FilePermissions, FreezeOutcome, InodeBlockRequest,
-    InodeDataRequest, InodeFlags, InodeInfo, InodeMetadataReader, InodeMetadataUpdate,
-    InodeReadCache, InodeReadPreparation, LiveInodeRead, MutationContext, PreparedDirectoryLookup,
+    DirectoryReader, Ext4, Ext4Session, FilePermissions, InodeBlockRequest, InodeDataRequest,
+    InodeFlags, InodeInfo, InodeMetadataReader, InodeMetadataUpdate, InodeReadCache,
+    InodeReadPreparation, LiveInodeRead, MutationContext, PreparedDirectoryLookup,
     PreparedInodeRead, PreparedInodeTableRead, PreparedInodeWrite, PreparedLiveInodeRead,
     PreparedUnmount, SpecialInodeKind, UnmountReceipt, ValidatedInodeRead, format,
     format_with_entropy,
