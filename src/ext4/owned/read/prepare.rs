@@ -92,9 +92,7 @@ where
         if output_capacity < bytes.len() {
             return Err(Ext4Error::buffer_too_small(output_capacity, bytes.len()));
         }
-        // As in read_inode: a frozen volume keeps its access times, so a read
-        // never undoes a freeze.
-        if bytes.len() != 0 && !self.options.readonly && !self.device.recovery_withdrawn() {
+        if bytes.len() != 0 && !self.options.readonly {
             self.filesystem
                 .touch_inode_atime_if_needed(&mut self.device, bytes.inode())?;
         }
