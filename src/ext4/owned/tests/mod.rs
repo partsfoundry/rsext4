@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use super::*;
 use crate::{DeviceCapabilities, DeviceGeometry, ForkBlockIo, NoopObserver, SectorId};
 
+mod data_before_extent;
 mod directory;
 mod directory_read;
 mod end_of_file_tail;
@@ -25,14 +26,19 @@ mod pending_shrink;
 mod read;
 mod reap_unwritten;
 mod shutdown;
+mod split_faults;
 mod split_power_loss;
 mod write;
 
 type TestMount = Ext4<MemoryDevice, MountedServices<(), NoopObserver>>;
 
 fn mounted_filesystem() -> TestMount {
+    mounted_filesystem_of(64 * 1024 * 1024)
+}
+
+fn mounted_filesystem_of(bytes: usize) -> TestMount {
     let device = MemoryDevice {
-        bytes: Arc::new(Mutex::new(alloc::vec![0; 64 * 1024 * 1024])),
+        bytes: Arc::new(Mutex::new(alloc::vec![0; bytes])),
     };
     let device = format(device, TestClock, MkfsOptions::default()).unwrap();
     Ext4::mount(
@@ -107,9 +113,9 @@ impl BlockIo for MemoryDevice {
     }
 
     fn geometry(&self) -> DeviceGeometry {
-        GEOMETRY
-            .get()
-            .unwrap_or_else(|| DeviceGeometry::new(512, (64 * 1024 * 1024) / 512))
+        GEOMETRY.get().unwrap_or_else(|| {
+            DeviceGeometry::new(512, self.bytes.lock().unwrap().len() as u64 / 512)
+        })
     }
 
     fn capabilities(&self) -> DeviceCapabilities {
@@ -121,7 +127,9 @@ impl BlockIo for MemoryDevice {
     }
 
     fn flush(&mut self) -> Ext4Result<()> {
-        namespace::observe_flush()
+        namespace::observe_flush()?;
+        handle_power_loss::record_flush();
+        Ok(())
     }
 
     fn barrier(&mut self) -> Ext4Result<()> {
