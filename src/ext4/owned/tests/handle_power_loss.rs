@@ -9,7 +9,7 @@ use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
 };
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
 use super::{
     pending_shrink::{fail_sector, install_journal, power_loss},
@@ -32,18 +32,39 @@ const FIRST_FREE_INODE: u32 = 11;
 const SMALL_JOURNAL_BLOCKS: u32 = 96;
 const COMMIT_RECORD: u32 = 2;
 
-/// The sector and the bytes of a device write.
-type DeviceWrite = (u64, Vec<u8>);
+struct DeviceWrite {
+    sector: u64,
+    bytes: Vec<u8>,
+    /// How many device flushes completed before this write.
+    flushes: usize,
+}
+
+impl DeviceWrite {
+    fn apply(&self, image: &mut [u8]) {
+        let start = self.sector as usize * 512;
+        image[start..start + self.bytes.len()].copy_from_slice(&self.bytes);
+    }
+}
 
 std::thread_local! {
     static WRITES: RefCell<Option<Vec<DeviceWrite>>> = const { RefCell::new(None) };
+    static FLUSHES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Counts the device flushes that separate the recorded writes.
+pub(super) fn record_flush() {
+    FLUSHES.set(FLUSHES.get() + 1);
 }
 
 /// Keeps the bytes of every device write while a test records them.
 pub(super) fn record_write(sector: SectorId, buffer: &[u8]) {
     WRITES.with_borrow_mut(|writes| {
         if let Some(writes) = writes {
-            writes.push((sector.raw(), buffer.to_vec()));
+            writes.push(DeviceWrite {
+                sector: sector.raw(),
+                bytes: buffer.to_vec(),
+                flushes: FLUSHES.get(),
+            });
         }
     });
 }
@@ -65,48 +86,97 @@ pub(super) fn cut_at_every_commit<T>(
         let mut baseline = power_loss(mount);
         Baseline::of(&mut baseline)
     };
-    let bytes = Arc::new(Mutex::new(alloc::vec![0; 64 * 1024 * 1024]));
-    mount
-        .device
-        .read_blocks_uncached(
-            &mut bytes.lock().unwrap(),
-            AbsoluteBN::new(0),
-            (64 * 1024 * 1024 / BLOCK) as u32,
-        )
-        .unwrap();
+    let mut image = device_image(mount);
     WRITES.with_borrow_mut(|writes| *writes = Some(Vec::new()));
     let value = operation(mount);
     mount.device.commit().unwrap();
     let writes = WRITES.take().unwrap();
 
     let mut commits = 0;
-    let mut check_cut = |bytes: &Arc<Mutex<Vec<u8>>>| {
-        let copy = bytes.lock().unwrap().clone();
-        let mut cut = Ext4::mount(
-            MemoryDevice {
-                bytes: Arc::new(Mutex::new(copy)),
-            },
-            MountServices::new(TestClock, (), NoopObserver),
-            MountOptions::read_write(),
-        )
-        .unwrap();
+    let mut check_cut = |image: &[u8]| {
+        let mut cut = mount_image(image.to_vec());
         baseline.assert_agrees(&mut cut);
         check(&mut cut);
     };
-    for (sector, written) in &writes {
-        let commit = is_commit_record(written);
+    for write in &writes {
+        let commit = is_commit_record(&write.bytes);
         if commit {
-            check_cut(&bytes);
+            check_cut(&image);
             commits += 1;
         }
-        let start = *sector as usize * 512;
-        bytes.lock().unwrap()[start..start + written.len()].copy_from_slice(written);
+        write.apply(&mut image);
         if commit {
-            check_cut(&bytes);
+            check_cut(&image);
         }
     }
-    check_cut(&bytes);
+    check_cut(&image);
     (value, commits)
+}
+
+/// Runs `operation` and returns the first sector of each device write it made.
+pub(super) fn written_sectors(operation: impl FnOnce()) -> Vec<u64> {
+    WRITES.set(Some(Vec::new()));
+    operation();
+    let writes = WRITES.take().unwrap();
+    writes.iter().map(|write| write.sector).collect()
+}
+
+/// Runs `operation` and mounts what a power loss at each of its device writes
+/// can leave: every write so far, as on a disk that writes through, and those
+/// writes without any one that no flush covers yet, as on a disk with a
+/// volatile cache. Returns how many writes there were.
+pub(super) fn cut_at_every_write(
+    mount: &mut TestMount,
+    operation: impl FnOnce(&mut TestMount),
+    mut check: impl FnMut(&mut TestMount),
+) -> usize {
+    let mut durable = device_image(mount);
+    WRITES.set(Some(Vec::new()));
+    operation(mount);
+    let writes = WRITES.take().unwrap();
+
+    check(&mut mount_image(durable.clone()));
+    let mut flushed = 0;
+    for (last, write) in writes.iter().enumerate() {
+        while writes[flushed].flushes < write.flushes {
+            writes[flushed].apply(&mut durable);
+            flushed += 1;
+        }
+        // Skipping `last` itself would repeat an earlier cut, so that index
+        // stands for the cut that lost nothing.
+        for lost in flushed..=last {
+            let mut image = durable.clone();
+            for (index, unflushed) in writes[flushed..=last].iter().enumerate() {
+                if flushed + index != lost || lost == last {
+                    unflushed.apply(&mut image);
+                }
+            }
+            check(&mut mount_image(image));
+        }
+    }
+    writes.len()
+}
+
+/// The bytes the device holds.
+pub(super) fn device_image(mount: &mut TestMount) -> Vec<u8> {
+    let blocks = mount.device.total_blocks();
+    let mut image = alloc::vec![0; (blocks * BLOCK) as usize];
+    mount
+        .device
+        .read_blocks_uncached(&mut image, AbsoluteBN::new(0), blocks as u32)
+        .unwrap();
+    image
+}
+
+pub(super) fn mount_image(image: Vec<u8>) -> TestMount {
+    Ext4::mount(
+        MemoryDevice {
+            bytes: Arc::new(Mutex::new(image)),
+        },
+        MountServices::new(TestClock, (), NoopObserver),
+        MountOptions::read_write(),
+    )
+    .unwrap()
 }
 
 /// What every state of the filesystem uses besides its files.
@@ -580,7 +650,7 @@ fn assert_no_stale_data(mount: &mut TestMount, number: InodeNumber, allowed: &[u
 }
 
 /// Fills the free blocks with bytes that no file may show.
-fn dirty_free_blocks(mount: &mut TestMount) {
+pub(super) fn dirty_free_blocks(mount: &mut TestMount) {
     let used = used_blocks(mount);
     for block in (0..64 * 1024 * 1024 / BLOCK).filter(|block| !used.contains(block)) {
         mount
@@ -729,8 +799,8 @@ fn a_legacy_write_of_whole_contiguous_blocks_is_one_device_write() {
     result.unwrap();
     let data_writes: Vec<usize> = writes
         .iter()
-        .filter(|(_, bytes)| bytes.iter().all(|byte| *byte == 7))
-        .map(|(_, bytes)| bytes.len())
+        .filter(|write| write.bytes.iter().all(|byte| *byte == 7))
+        .map(|write| write.bytes.len())
         .collect();
     assert_eq!(data_writes, [data.len()]);
 }
