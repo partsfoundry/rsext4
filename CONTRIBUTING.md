@@ -6,11 +6,11 @@ shared workflows are the gate, and a red job names its own fix.
 
 ## Who contributes
 
-This repository is a fork of `rsext4` from rcore-os/tgoskits (`fs/rsext4`), and most of its code
-is upstream's. A change to upstream code follows upstream's own conventions, so it can be submitted
-upstream unchanged. Outside contributions are welcome and are reviewed by what the diff does and what the proofs say.
-Contributors may use any tools they like. Whether to say which is up to the author; the project
-neither requires nor forbids it.
+This repository is a fork of `rsext4` from rcore-os/tgoskits (`components/fs/rsext4`), and most of
+its code is upstream's. A change to upstream code follows upstream's own conventions, so it can be
+submitted upstream unchanged. Outside contributions are welcome and are reviewed by what the diff
+does and what the proofs say. Contributors may use any tools they like. Whether to say which is up
+to the author; the project neither requires nor forbids it.
 
 ## What the gates will ask of a change
 
