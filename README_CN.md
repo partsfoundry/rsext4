@@ -32,7 +32,7 @@ rsext4 = "0.3.0"
 
 ```bash
 # 进入 crate 目录
-cd fs/rsext4
+cd components/fs/rsext4
 
 # 代码格式化
 cargo fmt --all

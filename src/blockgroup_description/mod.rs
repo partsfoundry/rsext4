@@ -9,8 +9,10 @@ pub use desc::Ext4GroupDesc;
 pub use stats::BlockGroupStats;
 pub use table::{BlockGroupDescIter, BlockGroupDescTable, BlockGroupDescTableMut};
 
+#[cfg(kani)]
+mod kani_proofs;
 #[cfg(test)]
 #[cfg(not(miri))]
 mod tests;
-#[cfg(kani)]
+#[cfg(feature = "verus")]
 mod verification;

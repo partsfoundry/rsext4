@@ -1,4 +1,4 @@
-Falsifies `rsext4::entries::verification::directory_block_walk_ends_inside_its_block`.
+Falsifies `rsext4::entries::kani_proofs::directory_block_walk_ends_inside_its_block`.
 
 The defect: the block walk no longer checks that a record fits in what is left of the block, so
 a record length past the end reads outside it.
@@ -6,15 +6,15 @@ a record length past the end reads outside it.
 Expected to fail: the slice index of the record.
 
 diff --git a/src/entries/iterator.rs b/src/entries/iterator.rs
-index e07e7af..075889b 100644
+index 7f5db09..1477b7f 100644
 --- a/src/entries/iterator.rs
 +++ b/src/entries/iterator.rs
-@@ -80,7 +80,7 @@ impl<'a> Iterator for DirEntryIterator<'a> {
+@@ -162,7 +162,7 @@ impl<'a> Iterator for DirEntryIterator<'a> {
              }
  
-             let rec_len = u16::from_le_bytes([remaining[4], remaining[5]]);
+             let rec_len = read_u16_le(&remaining[4..6]);
 -            if rec_len < 8 || rec_len as usize > remaining.len() {
 +            if rec_len < 8 {
-                 return None;
-             }
- 
+                 #[cfg(verus_only)]
+                 proof! {
+                     let old_data = old(self).data@;

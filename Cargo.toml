@@ -22,9 +22,11 @@ host-test = ["std"]
 std = []
 USE_MULTILEVEL_CACHE = [] #启用多级缓存
 
-# `cfg(kani)` is set by the Kani model checker, which proves this crate's harnesses.
+# `cfg(kani)` is set by the Kani model checker, which proves this crate's harnesses. `cfg(verus_only)`
+# and `feature = "verus"` guard upstream's Verus annotations. This manifest has no such feature, so
+# they are never compiled here.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(verus_only)', 'cfg(feature, values("verus"))'] }
 unsafe_op_in_unsafe_fn = "deny"
 
 [lints.clippy]

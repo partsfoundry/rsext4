@@ -9,7 +9,7 @@ use crate::{
 use super::*;
 
 fn drained_filesystem() -> TestMount {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     create_file(&mut mount);
     drain(&mut mount);
     mount
@@ -101,7 +101,7 @@ fn each_undrained_record_alone_refuses_the_unmount() {
 
 #[test]
 fn a_receipt_of_another_durable_generation_is_foreign() {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     create_file(&mut mount);
     let older_ticket = drain(&mut mount);
     mount

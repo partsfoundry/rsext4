@@ -7,6 +7,8 @@ use crate::{blockdev::*, bmalloc::AbsoluteBN, disknode::*, endian::*, error::*, 
 mod convert;
 mod credits;
 mod insert;
+#[cfg(kani)]
+mod kani_proofs;
 #[cfg(test)]
 #[cfg(not(miri))]
 mod kills;
@@ -15,7 +17,7 @@ mod parse;
 mod remove;
 mod root;
 mod split;
-#[cfg(kani)]
+#[cfg(feature = "verus")]
 mod verification;
 
 pub(crate) use credits::extent_split_transaction_credits;

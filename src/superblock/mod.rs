@@ -5,11 +5,13 @@ mod default;
 mod disk;
 mod features;
 mod geometry;
+#[cfg(kani)]
+mod kani_proofs;
 #[cfg(test)]
 #[cfg(not(miri))]
 mod tests;
 mod types;
-#[cfg(kani)]
+#[cfg(feature = "verus")]
 mod verification;
 
 pub use types::{Ext4Superblock, UUID};

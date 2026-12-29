@@ -29,7 +29,7 @@ type ProtectedMount = Ext4<MemoryDevice, MountedServices<RepeatedEntropy, NoopOb
 /// Mounts an image whose protection record lives in a block a file owns,
 /// and returns the byte offset of that record.
 fn protected_mount() -> (ProtectedMount, MemoryDevice, usize) {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     let number = create_file(&mut mount);
     mount.write_inode(number, 0, &[0; 4096]).unwrap();
     mount.sync().unwrap();

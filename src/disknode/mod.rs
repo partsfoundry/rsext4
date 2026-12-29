@@ -15,6 +15,8 @@ pub use inode::Ext4Inode;
 pub use time::{Ext4TimeSpec, Ext4Timestamp};
 
 #[cfg(kani)]
+mod kani_proofs;
+#[cfg(feature = "verus")]
 mod verification;
 #[cfg(test)]
 #[cfg(not(miri))]

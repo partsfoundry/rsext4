@@ -39,7 +39,7 @@ const FILE_BLOCKS: usize =
 /// Writing the file to this shape would take tens of thousands of splits, so
 /// the test writes the nodes itself.
 static INDEX_SPLIT: LazyLock<Cascade> = LazyLock::new(|| {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     let number = create_file(&mut mount);
     let length = (FILE_BLOCKS * BLOCK) as u64;
     mount

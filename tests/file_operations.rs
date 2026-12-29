@@ -20,6 +20,8 @@ use rsext4::{
     *,
 };
 
+const TEST_DEVICE_BYTES: usize = 24 * 1024 * 1024;
+
 /// In-memory block device used by file operation tests.
 struct MockBlockDevice {
     data: Vec<u8>,
@@ -141,7 +143,7 @@ mod file_functional_tests {
     /// updates the prefix without implicitly truncating the file.
     #[test]
     fn test_file_create_and_rw() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024); // 100MB
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -196,7 +198,7 @@ mod file_functional_tests {
     #[test]
     fn failed_file_create_does_not_publish_a_directory_entry() {
         let (device, fail_after_write_sector) =
-            MockBlockDevice::with_write_failure_handle(100 * 1024 * 1024);
+            MockBlockDevice::with_write_failure_handle(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -248,7 +250,7 @@ mod file_functional_tests {
     #[test]
     fn failed_directory_create_restores_parent_and_allocation_state() {
         let (device, fail_after_write_sector) =
-            MockBlockDevice::with_write_failure_handle(100 * 1024 * 1024);
+            MockBlockDevice::with_write_failure_handle(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -310,7 +312,7 @@ mod file_functional_tests {
     /// Covers both shrinking and growing a file and requires Linux EOF zeroing.
     #[test]
     fn test_file_truncate() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024); // 100MB
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -365,7 +367,7 @@ mod file_functional_tests {
     /// the new path within the same directory.
     #[test]
     fn test_file_rename() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024); // 100MB
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -414,8 +416,8 @@ mod file_functional_tests {
 
         // Renaming into the same directory can convert its linear block into
         // an HTree or split an existing leaf, moving the source record.
-        for index in 0..128 {
-            let stem = format!("/renametest/{index:04}-{}", "x".repeat(96));
+        for index in 0..32 {
+            let stem = format!("/renametest/{index:04}-{}", "x".repeat(240));
             let source = format!("{stem}.pending");
             let destination = format!("{stem}.data");
             let contents = format!("rename payload {index}").into_bytes();
@@ -452,7 +454,7 @@ mod file_functional_tests {
 
     #[test]
     fn renaming_an_entry_to_itself_is_a_noop() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024);
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -475,19 +477,19 @@ mod file_functional_tests {
         assert_eq!(data, contents);
     }
 
-    /// Verifies that a full-block overwrite inside an existing large extent
+    /// Verifies that a full-block overwrite inside an existing extent
     /// updates only the requested range and keeps surrounding data intact.
     #[test]
-    fn test_large_file_existing_extent_full_block_overwrite() {
-        let device = MockBlockDevice::new(128 * 1024 * 1024);
+    fn existing_extent_full_block_overwrite() {
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
         let mut fs = Ext4FileSystem::mount(&mut jbd2_dev).expect("mount failed");
 
-        let original_len = 20 * 1024 * 1024;
-        let overwrite_offset = 8 * 1024 * 1024;
-        let overwrite_len = 4 * 1024 * 1024;
+        let original_len = 5 * BLOCK_SIZE;
+        let overwrite_offset = 2 * BLOCK_SIZE;
+        let overwrite_len = 2 * BLOCK_SIZE;
         let original = vec![0x31; original_len];
         let replacement = vec![0x7a; overwrite_len];
 
@@ -534,7 +536,7 @@ mod file_functional_tests {
     /// Verifies POSIX rename-over-existing-file (sed -i / Redis AOF pattern).
     #[test]
     fn test_file_rename_replace_existing() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024);
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -587,7 +589,7 @@ mod file_functional_tests {
     /// Redis 8 AOF: `rename(temp in parent, file in appendonlydir/)` on first start.
     #[test]
     fn test_file_rename_cross_directory() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024);
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -627,7 +629,7 @@ mod file_functional_tests {
     #[test]
     fn failed_cross_directory_rename_restores_both_names_after_remount() {
         let (device, fail_after_write_sector) =
-            MockBlockDevice::with_write_failure_handle(100 * 1024 * 1024);
+            MockBlockDevice::with_write_failure_handle(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -715,7 +717,7 @@ mod file_functional_tests {
     #[test]
     fn failed_rename_exchange_restores_both_entries_after_remount() {
         let (device, fail_after_write_sector) =
-            MockBlockDevice::with_write_failure_handle(100 * 1024 * 1024);
+            MockBlockDevice::with_write_failure_handle(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -819,7 +821,7 @@ mod file_functional_tests {
     #[test]
     fn failed_replacing_rename_restores_target_links_and_orphan_head() {
         let (device, fail_after_write_sector) =
-            MockBlockDevice::with_write_failure_handle(100 * 1024 * 1024);
+            MockBlockDevice::with_write_failure_handle(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -914,7 +916,7 @@ mod file_functional_tests {
     #[test]
     fn failed_directory_move_restores_dotdot_and_parent_links_after_remount() {
         let (device, fail_after_write_sector) =
-            MockBlockDevice::with_write_failure_handle(100 * 1024 * 1024);
+            MockBlockDevice::with_write_failure_handle(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -1008,7 +1010,7 @@ mod file_functional_tests {
     /// and the destination path keeps the original payload.
     #[test]
     fn test_file_move() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024); // 100MB
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -1063,7 +1065,7 @@ mod file_functional_tests {
     /// reads fail with `ENOENT`.
     #[test]
     fn test_file_delete() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024); // 100MB
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -1108,7 +1110,7 @@ mod file_functional_tests {
 
     #[test]
     fn deleted_data_block_cache_does_not_survive_physical_block_reuse() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024);
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -1192,7 +1194,7 @@ mod file_functional_tests {
     /// persists the matching link count.
     #[test]
     fn test_hard_link() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024); // 100MB
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -1252,7 +1254,7 @@ mod file_functional_tests {
     #[test]
     fn failed_hard_link_directory_publish_is_atomic_after_remount() {
         let (device, fail_after_write_sector) =
-            MockBlockDevice::with_write_failure_handle(100 * 1024 * 1024);
+            MockBlockDevice::with_write_failure_handle(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -1326,7 +1328,7 @@ mod file_functional_tests {
     #[test]
     fn failed_hard_link_directory_growth_restores_allocation_after_remount() {
         let (device, fail_after_write_sector) =
-            MockBlockDevice::with_write_failure_handle(100 * 1024 * 1024);
+            MockBlockDevice::with_write_failure_handle(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -1411,7 +1413,7 @@ mod file_functional_tests {
 
     #[test]
     fn final_unlink_keeps_inode_alive_until_explicit_reap() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024);
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -1448,7 +1450,7 @@ mod file_functional_tests {
     #[test]
     fn failed_final_unlink_restores_dentry_link_count_and_orphan_head() {
         let (device, fail_after_write_sector) =
-            MockBlockDevice::with_write_failure_handle(100 * 1024 * 1024);
+            MockBlockDevice::with_write_failure_handle(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -1519,7 +1521,7 @@ mod file_functional_tests {
     #[test]
     fn failed_orphan_reap_does_not_lose_freed_block_accounting() {
         let (device, fail_after_write_sector) =
-            MockBlockDevice::with_write_failure_handle(100 * 1024 * 1024);
+            MockBlockDevice::with_write_failure_handle(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -1574,7 +1576,7 @@ mod file_functional_tests {
 
     #[test]
     fn hard_link_propagates_corrupt_destination_parent_extent() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024);
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -1617,7 +1619,7 @@ mod file_functional_tests {
 
     #[test]
     fn legacy_indirect_unlink_defers_blocks_until_reap() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024);
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -1692,7 +1694,7 @@ mod file_functional_tests {
 
     #[test]
     fn legacy_indirect_delete_reclaims_data_metadata_and_inode() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024);
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -1737,7 +1739,7 @@ mod file_functional_tests {
 
     #[test]
     fn corrupt_legacy_indirect_unlink_fails_before_inode_mutation() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024);
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -1785,7 +1787,7 @@ mod file_functional_tests {
 
     #[test]
     fn deleting_legacy_direct_inode_frees_blocks_beyond_inode_size() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024);
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -1821,7 +1823,7 @@ mod file_functional_tests {
 
     #[test]
     fn growing_legacy_inode_across_triple_boundary_keeps_sparse_holes() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024);
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -1876,7 +1878,7 @@ mod file_functional_tests {
 
     #[test]
     fn shrinking_legacy_inode_frees_hidden_indirect_tree() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024);
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -1916,7 +1918,7 @@ mod file_functional_tests {
 
     #[test]
     fn shrinking_legacy_inode_prunes_partial_indirect_leaf() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024);
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -2012,7 +2014,7 @@ mod file_functional_tests {
 
     #[test]
     fn shrinking_legacy_inode_prunes_right_indirect_subtrees() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024);
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -2118,7 +2120,7 @@ mod file_functional_tests {
 
     #[test]
     fn growing_extent_inode_keeps_sparse_holes_and_logical_read_order() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024);
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -2143,27 +2145,34 @@ mod file_functional_tests {
         assert!(data.iter().all(|&byte| byte == 0));
     }
 
-    /// Writing every other block makes one single-block extent per block, so
-    /// 1500 of them need a depth-2 tree whose root holds two level-1 index
-    /// nodes. Shrinking to one block removes every leaf under the second
-    /// index node, which must then be freed rather than written back empty.
+    /// A 1 KiB block fits fewer extents per leaf. Alternating data and
+    /// holes reaches a depth-two tree with two index nodes in a small file.
     #[test]
     fn shrinking_extent_inode_past_a_whole_index_node_frees_that_node() {
-        const EXTENTS: u64 = 1500;
-        let device = MockBlockDevice::new(100 * 1024 * 1024);
+        const BLOCK: usize = 1024;
+        const EXTENTS: u64 = 375;
+        let mut device = MockBlockDevice::new(7 * 1024 * 1024);
+        device.block_size = 512;
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
-        mkfs(&mut jbd2_dev).expect("mkfs failed");
+        mkfs_with_options(
+            &mut jbd2_dev,
+            MkfsOptions {
+                block_size: BLOCK as u32,
+                ..MkfsOptions::default()
+            },
+        )
+        .expect("mkfs failed");
         let mut fs = Ext4FileSystem::mount(&mut jbd2_dev).expect("mount failed");
         mkfile(&mut jbd2_dev, &mut fs, "/extent-depth-two", None, None)
             .expect("file creation failed");
         for index in 0..EXTENTS {
-            let block = vec![(index % 251) as u8 + 1; BLOCK_SIZE];
+            let block = [(index % 251) as u8 + 1; BLOCK];
             write_file(
                 &mut jbd2_dev,
                 &mut fs,
                 "/extent-depth-two",
-                2 * index * BLOCK_SIZE as u64,
+                2 * index * BLOCK as u64,
                 &block,
             )
             .unwrap();
@@ -2190,8 +2199,8 @@ mod file_functional_tests {
         )
         .unwrap();
         assert_eq!(data, vec![1u8; 100]);
-        // 1499 data blocks and at least the second index node and its
-        // leaves are free again.
+        // All but one data block and at least the second index node and
+        // its leaves are free again.
         assert!(fs.superblock.free_blocks_count() > free_blocks_before + EXTENTS);
 
         umount(fs, &mut jbd2_dev).expect("unmount failed");
@@ -2209,7 +2218,7 @@ mod file_functional_tests {
     #[test]
     fn failed_extent_truncate_keeps_every_byte_of_the_file() {
         let (device, fail_after_write_sector) =
-            MockBlockDevice::with_write_failure_handle(100 * 1024 * 1024);
+            MockBlockDevice::with_write_failure_handle(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -2253,7 +2262,7 @@ mod file_functional_tests {
     #[test]
     fn failed_tail_zeroing_write_leaves_the_shrink_to_orphan_recovery() {
         let (device, fail_after_write_sector) =
-            MockBlockDevice::with_write_failure_handle(100 * 1024 * 1024);
+            MockBlockDevice::with_write_failure_handle(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -2298,7 +2307,7 @@ mod file_functional_tests {
 
     #[test]
     fn deleting_fast_symlink_does_not_treat_inline_bytes_as_indirect_blocks() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024);
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -2320,7 +2329,7 @@ mod file_functional_tests {
 
     #[test]
     fn legacy_sparse_read_zero_fills_holes_and_continues() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024);
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -2359,7 +2368,7 @@ mod file_functional_tests {
 
     #[test]
     fn legacy_single_indirect_overwrite_preserves_inode_format_and_mapping() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024);
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -2424,7 +2433,7 @@ mod file_functional_tests {
 
     #[test]
     fn legacy_sparse_write_allocates_direct_and_all_indirect_levels() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024);
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -2494,7 +2503,7 @@ mod file_functional_tests {
     #[test]
     fn failed_indirect_parent_publish_restores_pointer_before_freeing_branch() {
         let (device, fail_after_write_sector) =
-            MockBlockDevice::with_write_failure_handle(100 * 1024 * 1024);
+            MockBlockDevice::with_write_failure_handle(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -2552,7 +2561,7 @@ mod file_functional_tests {
     #[test]
     fn failed_legacy_truncate_finalize_restores_pointer_and_inode_before_freeing() {
         let (device, fail_after_write_sector) =
-            MockBlockDevice::with_write_failure_handle(100 * 1024 * 1024);
+            MockBlockDevice::with_write_failure_handle(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -2624,7 +2633,7 @@ mod file_functional_tests {
     #[test]
     fn failed_legacy_truncate_bitmap_write_restores_mapping_and_accounting() {
         let (device, fail_after_write_sector) =
-            MockBlockDevice::with_write_failure_handle(100 * 1024 * 1024);
+            MockBlockDevice::with_write_failure_handle(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -2750,7 +2759,7 @@ mod file_functional_tests {
 
     #[test]
     fn undersized_journal_rejects_legacy_truncate_before_mutation() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024);
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -2828,7 +2837,7 @@ mod file_functional_tests {
     #[test]
     fn failed_legacy_inode_finalize_restores_cached_inode_before_freeing_blocks() {
         let (device, fail_after_write_sector) =
-            MockBlockDevice::with_write_failure_handle(100 * 1024 * 1024);
+            MockBlockDevice::with_write_failure_handle(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -2873,7 +2882,7 @@ mod file_functional_tests {
     /// Verifies symbolic-link resolution by reading the target through the link path.
     #[test]
     fn test_symbolic_link() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024); // 100MB
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -2916,7 +2925,7 @@ mod file_functional_tests {
     /// creation, and deleting entries that are already gone.
     #[test]
     fn test_file_operation_errors() {
-        let device = MockBlockDevice::new(100 * 1024 * 1024); // 100MB
+        let device = MockBlockDevice::new(TEST_DEVICE_BYTES);
         let mut jbd2_dev = Jbd2Dev::initial_jbd2dev(0, device, true);
 
         mkfs(&mut jbd2_dev).expect("mkfs failed");

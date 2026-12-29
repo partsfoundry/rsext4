@@ -1,0 +1,20 @@
+Falsifies `rsext4::crc32c::crc32c::kani_proofs::software_crc32c_tail_step_equals_bitwise_definition`.
+
+The defect: the one-byte step shifts the accumulator by seven bits instead of eight, so every
+buffer shorter than eight bytes, and the tail of every longer one, gets a wrong checksum.
+
+Expected to fail: the harness's first `assert_eq!`, the step against the bitwise definition.
+
+diff --git a/src/crc32c/crc32c.rs b/src/crc32c/crc32c.rs
+index f7c5840..9953a08 100644
+--- a/src/crc32c/crc32c.rs
++++ b/src/crc32c/crc32c.rs
+@@ -343,7 +343,7 @@ fn crc32c_byte_step(crc: u32, byte: u8) -> u32 {
+         assert(idx < 256);
+         crate::crc32c::crc32c::verification::lemma_tail_step(crc, byte);
+     }
+-    CRC32C_TABLES[0][idx] ^ (crc >> 8)
++    CRC32C_TABLES[0][idx] ^ (crc >> 7)
+ }
+ 
+ #[inline]

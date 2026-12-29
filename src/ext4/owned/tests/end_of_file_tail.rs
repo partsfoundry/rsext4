@@ -164,7 +164,7 @@ fn an_append_leaves_the_bytes_past_its_own_end() {
 
 #[test]
 fn a_write_whose_size_a_power_loss_drops_shows_no_byte_to_a_later_growth() {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     let number = create_file(&mut mount);
     mount.use_shared_device_cache().unwrap();
     mount.write_inode(number, 0, &[KEPT; SIZE]).unwrap();
@@ -193,7 +193,7 @@ fn a_write_whose_size_a_power_loss_drops_shows_no_byte_to_a_later_growth() {
 
 /// A file of `SIZE` bytes of `KEPT` whose last block holds `STALE` past them.
 fn file_with_stale_tail(cache: Cache, mapping: Mapping) -> (TestMount, InodeNumber) {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     let number = create_file(&mut mount);
     if matches!(mapping, Mapping::Legacy) {
         mount

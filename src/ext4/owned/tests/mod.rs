@@ -33,17 +33,31 @@ mod write;
 
 type TestMount = Ext4<MemoryDevice, MountedServices<(), NoopObserver>>;
 
-fn mounted_filesystem() -> TestMount {
-    mounted_filesystem_of(64 * 1024 * 1024)
+const DEVICE_BYTES: usize = 24 * 1024 * 1024;
+
+/// The device of the test files that this fork adds. Their cascades of splits
+/// and large writes are sized for 64 MiB; on `DEVICE_BYTES` some run out of
+/// space.
+const LARGE_DEVICE_BYTES: usize = 64 * 1024 * 1024;
+
+fn formatted_device() -> MemoryDevice {
+    formatted_device_of(DEVICE_BYTES)
 }
 
-fn mounted_filesystem_of(bytes: usize) -> TestMount {
+fn formatted_device_of(bytes: usize) -> MemoryDevice {
     let device = MemoryDevice {
         bytes: Arc::new(Mutex::new(alloc::vec![0; bytes])),
     };
-    let device = format(device, TestClock, MkfsOptions::default()).unwrap();
+    format(device, TestClock, MkfsOptions::default()).unwrap()
+}
+
+fn mounted_filesystem() -> TestMount {
+    mounted_filesystem_of(DEVICE_BYTES)
+}
+
+fn mounted_filesystem_of(bytes: usize) -> TestMount {
     Ext4::mount(
-        device,
+        formatted_device_of(bytes),
         MountServices::new(TestClock, (), NoopObserver),
         MountOptions::read_write(),
     )
@@ -178,4 +192,24 @@ impl Clock for TestClock {
         namespace::observe_clock()?;
         Ok(pending_shrink::clock_time())
     }
+}
+
+#[test]
+fn failed_growth_preflight_prevents_publication() {
+    let mut session = Ext4Session::new(
+        formatted_device(),
+        MountServices::new(TestClock, (), NoopObserver),
+        MountOptions::read_write(),
+    )
+    .unwrap();
+    let error = session
+        .growth_capacity_if_supported(DEVICE_BYTES as u64 - 1)
+        .unwrap_err();
+    assert_eq!(error.kind(), Ext4ErrorKind::InvalidInput);
+    assert!(
+        session
+            .growth_capacity_if_supported(DEVICE_BYTES as u64)
+            .is_err()
+    );
+    assert!(session.publish().is_err());
 }
