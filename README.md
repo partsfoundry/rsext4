@@ -56,6 +56,20 @@ run the crate turns on the hardware path once, before mounting; the documentatio
 unsafe { rsext4::crc32c::enable_hardware_crc32c() };
 ```
 
+A mount that may lose power while it is idle can empty its journal first, so that the next mount
+has nothing to replay. The mount stays writable. The superblock keeps the needs-recovery flag until
+an unmount or a read-only remount, so `e2fsck` still reports a journal to recover. The device has to
+implement `ForkBlockIo`. On a volume without a journal, `prepare_sync_for_checkpoint` returns
+`UnsupportedCapability`, and `sync` alone is enough.
+
+```rust
+filesystem.sync()?;
+let mut commit = filesystem.prepare_sync_for_checkpoint()?.execute();
+filesystem.finish_sync(&mut commit)?;
+let mut checkpoint = filesystem.prepare_writeback_checkpoint()?.execute();
+filesystem.finish_sync(&mut checkpoint)?;
+```
+
 ## What is proven
 
 Nine Kani harnesses prove the on-disk parsers, each for every input up to the bound it states:
@@ -144,21 +158,6 @@ Kani prints that line for a message built at runtime. Then it prints `VERIFICATI
 ends with `Complete - 0 successfully verified harnesses, 1 failures, 1 total.`, and `cargo kani`
 exits 1. Each patch's opening lines name the check it expects to fail.
 
-A mount that may lose power between writes freezes the volume when it falls idle. `freeze`
-commits and checkpoints the journal, then writes a superblock that marks the volume clean with no
-journal to recover, so a check or a mount after a power loss finds nothing to replay. The mount
-stays writable: the next change publishes the recovery flag again, durably, before its transaction
-reaches the journal.
-
-```rust
-use rsext4::FreezeOutcome;
-
-match filesystem.freeze()? {
-    FreezeOutcome::Clean => assert!(filesystem.is_frozen()),
-    FreezeOutcome::Committed => {} // an orphan is live, or the volume has no journal
-}
-```
-
 ## BUGS
 
 - `Ext4::mount` refuses, with `UnsupportedFeature`, an image that sets an incompatible feature
@@ -178,12 +177,11 @@ match filesystem.freeze()? {
   no room for one more: at most one block for each level of the tree, and one more. Without them it
   returns `NoSpace` and removes nothing. A block range that the same call zeroed at either end of
   the hole stays zeroed.
-- `freeze` only commits while an orphaned inode is live, an open file with no link left or a
-  truncate that has not finished, since orphan recovery at the next mount needs the recovery flag
-  set. It returns `Committed`, and a later `freeze`, once the mount reaps the orphan, returns
-  `Clean`.
-- `freeze` sets the valid flag in the superblock it writes, so a frozen volume reads as cleanly
-  unmounted, where Linux leaves the valid flag clear on a frozen mounted volume.
+- Zeroing a range or punching a hole that starts or ends inside a block zeroes that partial block in
+  the data cache, and only a sync makes those zeros durable. With the default private data cache, a
+  commit such as `prepare_writeback_progress` does not write that cache back. A power loss after it
+  can leave the file's own old bytes in the partial blocks, while the whole blocks of the range read
+  as zeros. Linux 7.1 and later behave the same.
 - A checkpoint writes each journaled block to its home location with a device write of its own,
   where a commit writes each contiguous run of its log blocks in one. Home blocks are scattered more
   often than log blocks, but a checkpoint of many transactions still makes one device request per
