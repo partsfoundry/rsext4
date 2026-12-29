@@ -13,8 +13,10 @@ use crate::superblock::Ext4Superblock;
 
 // Slicing-by-8 lookup tables generated from the reflected CRC32C polynomial.
 // The proof module checks every entry against the bitwise definition.
+// A `static`, not a `const`: an unoptimized build copies a whole `const` array
+// for each lookup, which made the library's tests ten times slower.
 #[cfg_attr(feature = "verus", verus_verify)]
-pub(crate) const CRC32C_TABLES: [[u32; 256]; 8] = [
+pub(crate) static CRC32C_TABLES: [[u32; 256]; 8] = [
     [
         0, 4067132163, 3778769143, 324072436, 3348797215, 904991772, 648144872, 3570033899,
         2329499855, 2024987596, 1809983544, 2575936315, 1296289744, 3207089363, 2893594407,
