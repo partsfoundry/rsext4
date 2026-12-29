@@ -6,10 +6,10 @@ buffer shorter than eight bytes, and the tail of every longer one, gets a wrong 
 Expected to fail: the harness's first `assert_eq!`, the step against the bitwise definition.
 
 diff --git a/src/crc32c/crc32c.rs b/src/crc32c/crc32c.rs
-index f7c5840..9953a08 100644
+index d65157c..2cf742c 100644
 --- a/src/crc32c/crc32c.rs
 +++ b/src/crc32c/crc32c.rs
-@@ -343,7 +343,7 @@ fn crc32c_byte_step(crc: u32, byte: u8) -> u32 {
+@@ -345,7 +345,7 @@ fn crc32c_byte_step(crc: u32, byte: u8) -> u32 {
          assert(idx < 256);
          crate::crc32c::crc32c::verification::lemma_tail_step(crc, byte);
      }
