@@ -177,14 +177,28 @@ fn has(events: &[Event], event: Event) -> bool {
 
 #[test]
 fn dirtying_for_mount_clears_only_the_clean_bit_and_counts_the_mount() {
-    let mut sb = Ext4Superblock {
-        s_state: Ext4Superblock::EXT4_VALID_FS | Ext4Superblock::EXT4_ERROR_FS,
-        s_mnt_count: 4,
-        ..Default::default()
-    };
-    Ext4FileSystem::dirty_for_mount(&mut sb);
-    assert_eq!(sb.s_state, Ext4Superblock::EXT4_ERROR_FS);
-    assert_eq!(sb.s_mnt_count, 5);
+    const HAS_JOURNAL: u32 = Ext4Superblock::EXT4_FEATURE_COMPAT_HAS_JOURNAL;
+    const ERROR: u16 = Ext4Superblock::EXT4_ERROR_FS;
+    const VALID: u16 = Ext4Superblock::EXT4_VALID_FS;
+    for (feature, journal_in_use, state) in [
+        (HAS_JOURNAL, true, VALID | ERROR),
+        (HAS_JOURNAL, false, ERROR),
+        (0, true, ERROR),
+        (0, false, ERROR),
+    ] {
+        let mut sb = Ext4Superblock {
+            s_state: VALID | ERROR,
+            s_mnt_count: 4,
+            s_feature_compat: feature,
+            ..Default::default()
+        };
+        Ext4FileSystem::dirty_for_mount(&mut sb, journal_in_use);
+        assert_eq!(
+            sb.s_state, state,
+            "features {feature:#x}, journal in use: {journal_in_use}"
+        );
+        assert_eq!(sb.s_mnt_count, 5);
+    }
 }
 
 #[test]
@@ -244,7 +258,7 @@ fn a_writable_mount_dirties_the_superblock_and_a_read_only_one_does_not() {
 
     let write = mount(bytes, MountOptions::read_write(), true);
     let on_disk = superblock(&write.bytes());
-    assert_eq!(on_disk.s_state & Ext4Superblock::EXT4_VALID_FS, 0);
+    assert_eq!(on_disk.s_state, clean.s_state);
     assert_eq!(on_disk.s_mnt_count, clean.s_mnt_count + 1);
     assert!(on_disk.has_feature_incompat(Ext4Superblock::EXT4_FEATURE_INCOMPAT_RECOVER));
 }
@@ -534,12 +548,17 @@ fn reloading_after_replay_dirties_only_a_writable_mount() {
 
     fs.reload_after_journal_replay(&mut journal, false, true)
         .expect("writable reload");
+    assert_eq!(fs.superblock.s_state, clean.s_state);
+    assert_eq!(fs.superblock.s_mnt_count, clean.s_mnt_count + 1);
+    assert!(fs.superblock_dirty);
+
+    journal.set_journal_use(false).expect("direct writes");
+    fs.reload_after_journal_replay(&mut journal, false, true)
+        .expect("writable reload without the journal");
     assert_eq!(
         fs.superblock.s_state,
         clean.s_state & !Ext4Superblock::EXT4_VALID_FS
     );
-    assert_eq!(fs.superblock.s_mnt_count, clean.s_mnt_count + 1);
-    assert!(fs.superblock_dirty);
 }
 
 #[test]
@@ -573,7 +592,7 @@ fn remounting_read_only_marks_the_filesystem_clean_and_back_reopens_it() {
 
         fs.remount_read_write(&mut journal, &mut Recorder::default())
             .expect("read write");
-        assert_eq!(fs.superblock.s_state & Ext4Superblock::EXT4_VALID_FS, 0);
+        assert_eq!(fs.superblock.s_state, error | Ext4Superblock::EXT4_VALID_FS);
         assert!(
             fs.superblock
                 .has_feature_incompat(Ext4Superblock::EXT4_FEATURE_INCOMPAT_RECOVER)

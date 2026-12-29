@@ -459,6 +459,11 @@ impl<B: BlockIo> Jbd2Dev<B> {
     }
 
     /// Enables or disables journal use when no transaction is in flight.
+    ///
+    /// Choose the mode before mounting. A mount that uses the journal leaves
+    /// `EXT4_VALID_FS` set, and disabling the journal afterwards does not clear
+    /// it, so `e2fsck -p` after a power loss would not check the volume that
+    /// the direct writes left.
     pub fn set_journal_use(&mut self, use_journal: bool) -> Ext4Result<()> {
         self.ensure_not_aborted("jbd2:change_mode_after_abort")?;
         self.commits.ensure_idle()?;
