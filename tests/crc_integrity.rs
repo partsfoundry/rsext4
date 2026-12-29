@@ -1182,8 +1182,9 @@ fn mount_uses_valid_lost_found_hint_without_root_path_scan() {
 
 #[test]
 fn unclean_shutdown_mount_state_does_not_set_error_fs() {
-    // Test idea: a crash after mount should leave the filesystem unclean, but
-    // it must not be reported as EXT4_ERROR_FS on the next boot.
+    // Test idea: a crash after mount should leave a journaled filesystem
+    // marked for recovery, but it must not be reported as EXT4_ERROR_FS on the
+    // next boot, nor lose EXT4_VALID_FS, which would force a full check.
     let device = SharedCrcDevice::new(100 * 1024 * 1024);
     let mut jbd2_dev = new_jbd2_dev(device.clone());
     mkfs(&mut jbd2_dev).expect("mkfs failed");
@@ -1195,7 +1196,8 @@ fn unclean_shutdown_mount_state_does_not_set_error_fs() {
     }
 
     let dirty_sb = read_superblock(&device);
-    assert_eq!(dirty_sb.s_state & Ext4Superblock::EXT4_VALID_FS, 0);
+    assert!(dirty_sb.has_feature_incompat(Ext4Superblock::EXT4_FEATURE_INCOMPAT_RECOVER));
+    assert_ne!(dirty_sb.s_state & Ext4Superblock::EXT4_VALID_FS, 0);
     assert_eq!(dirty_sb.s_state & Ext4Superblock::EXT4_ERROR_FS, 0);
 
     let mut remount_dev = new_jbd2_dev(device.clone());
