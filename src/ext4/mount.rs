@@ -98,8 +98,18 @@ impl Ext4FileSystem {
         create_root_directory_entry(self, block_dev)
     }
 
-    fn dirty_for_mount(superblock: &mut Ext4Superblock) {
-        superblock.s_state &= !Ext4Superblock::EXT4_VALID_FS;
+    /// Records a writable mount in `superblock`. `journal_in_use` says whether
+    /// this mount journals its writes, which a volume with a journal does not
+    /// imply: the device can be opened with its journal off.
+    ///
+    /// `EXT4_VALID_FS` is cleared only when no journal is in use, as Linux's
+    /// `ext4_setup_super` does. With one, `RECOVER` marks the unclean shutdown
+    /// and replay repairs it, and a clear `EXT4_VALID_FS` would make
+    /// `e2fsck -p` check the whole volume after the replay.
+    fn dirty_for_mount(superblock: &mut Ext4Superblock, journal_in_use: bool) {
+        if !superblock.has_journal() || !journal_in_use {
+            superblock.s_state &= !Ext4Superblock::EXT4_VALID_FS;
+        }
         superblock.s_mnt_count = superblock.s_mnt_count.saturating_add(1);
     }
 
@@ -173,7 +183,7 @@ impl Ext4FileSystem {
         Self::validate_journal_source(&self.superblock)?;
         Self::initialize_directory_hash_policy(&mut self.superblock, read_only);
         if !read_only {
-            Self::dirty_for_mount(&mut self.superblock);
+            Self::dirty_for_mount(&mut self.superblock, block_dev.is_use_journal());
         }
         self.superblock_dirty = !read_only;
         self.reset_runtime_from_superblock(block_dev, block_validity)
@@ -490,7 +500,7 @@ impl Ext4FileSystem {
 
         let previous_superblock = self.superblock;
         let previous_superblock_dirty = self.superblock_dirty;
-        Self::dirty_for_mount(&mut self.superblock);
+        Self::dirty_for_mount(&mut self.superblock, block_dev.is_use_journal());
         self.mark_superblock_dirty();
         let result = if self.superblock.has_journal() {
             self.set_recovery_state(block_dev)
@@ -724,9 +734,9 @@ impl Ext4FileSystem {
 
         if !options.readonly {
             fs.mmp = super::mmp::MmpState::claim(block_dev, &fs.superblock, entropy, delay)?;
-            // Mark the filesystem as not cleanly unmounted only after MMP has
-            // established this writer's exclusive ownership.
-            Self::dirty_for_mount(&mut fs.superblock);
+            // Record the writable mount only after MMP has established this
+            // writer's exclusive ownership.
+            Self::dirty_for_mount(&mut fs.superblock, block_dev.is_use_journal());
             fs.superblock_dirty = true;
         }
 
@@ -1014,7 +1024,8 @@ impl Ext4FileSystem {
 
             // Flush metadata once at the end of mount so any replay state changes
             // or bootstrap repairs are persisted before normal operation begins.
-            // The superblock is written with EXT4_VALID_FS cleared so a later mount
+            // The superblock marks the volume in use, with RECOVER when a journal
+            // is in use and with EXT4_VALID_FS clear when none is, so a later mount
             // can distinguish an unclean shutdown from a real EXT4_ERROR_FS state.
             if !options.readonly {
                 fs.mmp.refresh(

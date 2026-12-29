@@ -72,7 +72,6 @@ impl Ext4FileSystem {
             return Ok(());
         }
         let mut dirty = self.superblock;
-        dirty.s_state &= !Ext4Superblock::EXT4_VALID_FS;
         dirty.s_feature_incompat |= Ext4Superblock::EXT4_FEATURE_INCOMPAT_RECOVER;
         dirty.update_checksum();
         block_dev.set_clean_superblock_written(false);

@@ -15,7 +15,7 @@ use std::{
     process::Command,
 };
 
-use rsext4::{runtime::GrowthEvent, *};
+use rsext4::{endian::DiskFormat, runtime::GrowthEvent, superblock::Ext4Superblock, *};
 
 /// The most bytes a test accepts from `read_file`: larger than any file these
 /// tests write, so only a recorded size that a test sets on purpose reaches it.
@@ -214,7 +214,7 @@ fn growth_round_trip(block_size: &str, features: &str) {
     let rejected_path = path.with_extension("rejected.img");
     std::fs::copy(&path, &rejected_path).unwrap();
     let mut rejected_file = File::open(&rejected_path).unwrap();
-    let mut state = [0u8; 2];
+    let mut superblock = [0u8; SUPERBLOCK_SIZE];
     for target_bytes in [0, current_bytes - 1] {
         let mut poisoned = Ext4Session::new(
             Image(
@@ -233,11 +233,11 @@ fn growth_round_trip(block_size: &str, features: &str) {
             poisoned.publish().is_err(),
             "failed preparation cannot publish a mount"
         );
-        rejected_file.seek(SeekFrom::Start(1024 + 58)).unwrap();
-        rejected_file.read_exact(&mut state).unwrap();
-        assert_eq!(
-            u16::from_le_bytes(state) & 1,
-            0,
+        rejected_file.seek(SeekFrom::Start(1024)).unwrap();
+        rejected_file.read_exact(&mut superblock).unwrap();
+        assert!(
+            Ext4Superblock::from_disk_bytes(&superblock)
+                .has_feature_incompat(Ext4Superblock::EXT4_FEATURE_INCOMPAT_RECOVER),
             "failed planning must remain dirty"
         );
     }

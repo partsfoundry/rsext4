@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A writable mount and a read-write remount clear `EXT4_VALID_FS` in the superblock only when no
+  journal is in use, as Linux does. Before, every writable mount cleared it, so after a power loss
+  `e2fsck -p` checked the whole volume in addition to replaying the journal. A reader that took
+  the clear flag as the mark of a mounted volume must read `RECOVER` on a journaled one.
+
 - `Ext4FileSystem::free_block` refuses a block whose bit is already clear in its group's block
   bitmap, with `Ext4ErrorKind::Corrupted` and the operation `free_block:already_free`, and changes
   no free count. Through 0.9.2 it returned `Ok(())` for such a block. A second free of one block
