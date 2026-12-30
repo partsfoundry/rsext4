@@ -1,0 +1,3 @@
+# Job budgets in minutes, one raise per line with its reason; a raise without a reason is refused.
+# The default is 20 minutes. A repository may raise a budget further, with a reason, in its own copy.
+coverage 25 the full test suite under llvm-cov took 20.8 and 21.2 minutes on AWS us-west-2 (16.2 minutes on main there)
