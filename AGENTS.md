@@ -57,11 +57,12 @@ always done by hand.
    .github/split-upstream.sh <path to the tgoskits clone> origin/dev
    ```
 
-   Run the second command from this repository. It leaves the split in the clone as the branch
-   `rsext4-upstream` and prints its commit. The split is deterministic: it reproduces the commits
-   this fork already holds, starting from `359e66d`, the oldest. The script checks that, and that
-   the result holds the crate as upstream has it. If it fails, the split is not the fork's history;
-   stop and find out why before merging anything. If upstream moves the crate again, change `path`
+   Run the second command from this repository, with git 2.54.0 or later. It leaves the split in the
+   clone as the branch `rsext4-upstream` and prints its commit. The split is deterministic: it
+   reproduces the upstream commits this fork already holds. The script checks that the newest of them
+   in `HEAD` holds the crate as of the commit in `.github/fork-upstream.toml`, and that the result
+   holds the crate as upstream has it. If a check fails, the split is not the fork's history; stop
+   and find out why before merging anything. If upstream moves the crate again, change `path`
    in `.github/fork-upstream.toml` and teach the script that move.
 
 2. Merge it. In this repository, on a new branch from `origin/main`:

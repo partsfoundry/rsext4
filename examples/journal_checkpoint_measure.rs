@@ -1,11 +1,13 @@
 //! Counts the device writes and flushes of a long run of small synced
 //! writes, and times it.
 //!
-//! The workload is the one of `tests/journal_superblock_writes.rs`: a 32
-//! mebibyte volume formatted with the default options (a 4096-block
-//! journal), ten files, and 3000 steps that each write one block to one file
-//! and sync. Every 40 steps one file is removed, created again, and synced.
-//! The workload fills the journal ring several times over.
+//! The workload has the shape of the one in
+//! `tests/journal_superblock_writes.rs`, which runs fewer steps on a smaller
+//! volume and journal. Here it is a 32 mebibyte volume formatted with the
+//! default options (a 4096-block journal), ten files, and 3000 steps that
+//! each write one block to one file and sync. Every 40 steps one file is
+//! removed, created again, and synced. The workload fills the journal ring
+//! several times over.
 //!
 //! ```text
 //! cargo run --release --example journal_checkpoint_measure -- [memory | file DIRECTORY] [RUNS] [WARMUPS]

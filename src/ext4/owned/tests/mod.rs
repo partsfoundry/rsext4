@@ -35,9 +35,9 @@ type TestMount = Ext4<MemoryDevice, MountedServices<(), NoopObserver>>;
 
 const DEVICE_BYTES: usize = 24 * 1024 * 1024;
 
-/// The device of the test files that this fork adds. Their cascades of splits
-/// and large writes are sized for 64 MiB; on `DEVICE_BYTES` some run out of
-/// space.
+/// The device of most test files that this fork adds. Some of their cascades
+/// of splits and large writes run out of space on `DEVICE_BYTES`, which the
+/// other tests format.
 const LARGE_DEVICE_BYTES: usize = 64 * 1024 * 1024;
 
 fn formatted_device() -> MemoryDevice {

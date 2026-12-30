@@ -111,7 +111,7 @@ depends only on `rsext4`, and its README gives the commands to link and run the 
 
 ### Running the proofs
 
-Install Kani first: run `cargo install --locked kani-verifier --version 0.68.0`, then
+Install Kani first: run `cargo install --locked kani-verifier --version 0.69.0`, then
 `cargo kani setup`. Setup downloads a model checker and the Rust toolchain that Kani pins, so it
 needs network access, and `cargo install` compiles Kani from source. Then run every harness:
 

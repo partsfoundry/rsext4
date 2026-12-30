@@ -11,7 +11,11 @@
 # and git would find no common history with this fork. So this splits the old path up to the move,
 # splits the current path, and replays the second history onto the first. Every commit keeps its tree,
 # message, author, committer and dates, so a second run gives the same hashes, which is what lets the
-# next merge find the commits this fork already holds.
+# next merge find the commits this fork already holds. The script checks that it did: the newest split
+# commit in this repository's HEAD must hold the crate as of the commit in fork-upstream.toml.
+#
+# It needs git 2.54.0 or later. Before that, `git subtree split` refuses a path that is not checked
+# out, and the old path never is.
 #
 # If upstream moves the crate again, this stops at the check that the new history starts at the move.
 
@@ -22,9 +26,7 @@ before_move=886b9e37136c34f831974d390186a04f27803f44
 old_path=fs/rsext4
 old_split=627185ff1253690e1fdc98baee88bbc6bb4a2c0b
 # The move itself. The replay's first commit must hold the crate as of this commit.
-move=b4183d802
-# The oldest commit of the split that this fork holds.
-oldest=359e66d0136c5b6acf44f0f3aba070b5a3457998
+move=b4183d8022c5a833bd2500a6bbfe685616db04c0
 
 die() {
 	echo "split-upstream: $*" >&2
@@ -32,10 +34,17 @@ die() {
 }
 
 [ $# -eq 2 ] || die "usage: $0 <tgoskits clone> <dev commit>"
+version=$(git version | sed 's/^git version \([0-9]*\.[0-9]*\).*/\1/')
+if [ "${version%.*}" -lt 2 ] || { [ "${version%.*}" -eq 2 ] && [ "${version#*.}" -lt 54 ]; }; then
+	die "needs git 2.54.0 or later, this is $(git version)"
+fi
 clone=$1
-toml=$(dirname "$0")/fork-upstream.toml
+fork=$(cd "$(dirname "$0")/.." && pwd)
+toml=$fork/.github/fork-upstream.toml
 path=$(sed -n 's/^path = "\(.*\)"$/\1/p' "$toml")
 [ -n "$path" ] || die "no path in $toml"
+tracked=$(sed -n 's/^commit = "\(.*\)"$/\1/p' "$toml")
+[ -n "$tracked" ] || die "no commit in $toml"
 target=$(git -C "$clone" rev-parse --verify --quiet "$2^{commit}") || die "$clone has no commit $2"
 # git subtree writes its progress to standard error; its cache lives in the clone's .git directory.
 top=$(git -C "$clone" rev-parse --show-toplevel)
@@ -43,7 +52,6 @@ cd "$top"
 
 split=$(git subtree split -q --prefix="$old_path" "$before_move")
 [ "$split" = "$old_split" ] || die "$old_path splits to $split, not to $old_split"
-git merge-base --is-ancestor "$oldest" "$old_split" || die "$oldest is not in the split of $old_path"
 
 current=$(git subtree split -q --prefix="$path" "$target")
 map=$(mktemp -d)
@@ -77,5 +85,13 @@ done < "$map/list"
 replayed=$(cat "$map/$current")
 [ "$(git rev-parse "$replayed^{tree}")" = "$(git rev-parse "$target:$path")" ] ||
 	die "$replayed does not hold $path as of $target"
+
+# The newest replayed commit that this repository holds is where the next merge starts from.
+git -C "$fork" rev-list HEAD > "$map/fork"
+held=$(git rev-list --topo-order "$replayed" | grep -F -x -m 1 -f "$map/fork") ||
+	die "$fork holds no commit of $replayed"
+[ "$(git rev-parse "$held^{tree}")" = "$(git rev-parse "$tracked:$path")" ] ||
+	die "$held, the newest split commit in $fork, does not hold $path as of $tracked"
+
 git branch -f rsext4-upstream "$replayed" > /dev/null
 echo "$replayed"
