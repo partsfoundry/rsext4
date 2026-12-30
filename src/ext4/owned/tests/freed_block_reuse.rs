@@ -44,7 +44,7 @@ pub(super) fn commit(mount: &mut TestMount) {
 
 /// A mount with a committed file of `0x11` bytes.
 pub(super) fn committed_file() -> (TestMount, InodeNumber) {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     let old = create_file(&mut mount);
     mount.use_shared_device_cache().unwrap();
     mount.write_inode(old, 0, &alloc::vec![0x11; FILE]).unwrap();
@@ -180,7 +180,7 @@ fn a_detached_commit_gives_its_blocks_back_when_it_publishes() {
 
 #[test]
 fn a_freed_extent_leaf_is_not_overwritten_before_the_freeing_commits() {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     let old = create_file(&mut mount);
     mount.use_shared_device_cache().unwrap();
     // Alternate blocks of two files, so that each block is an extent and the
@@ -202,7 +202,7 @@ fn a_freed_extent_leaf_is_not_overwritten_before_the_freeing_commits() {
 
 #[test]
 fn a_freed_directory_block_is_not_overwritten_before_the_freeing_commits() {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     mount.use_shared_device_cache().unwrap();
     let root = mount.root_inode();
     let name = FileName::new(b"directory").unwrap();
@@ -231,7 +231,7 @@ fn a_freed_directory_block_is_not_overwritten_before_the_freeing_commits() {
 
 #[test]
 fn a_freed_extended_attribute_block_is_not_overwritten_before_the_freeing_commits() {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     let old = create_file(&mut mount);
     mount.use_shared_device_cache().unwrap();
     mount

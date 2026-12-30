@@ -124,7 +124,7 @@ fn record_area_end(mount: &TestMount) -> usize {
 /// Builds a linear directory whose records after `..` are written by
 /// `edit`, which receives the block and the end of its record area.
 fn linear_directory_with(edit: impl FnOnce(&mut [u8], usize)) -> (TestMount, InodeNumber) {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     let directory = create_subdirectory(&mut mount, b"linear");
     let end = record_area_end(&mount);
     rewrite_leaf(&mut mount, directory, 0, |block| {
@@ -196,7 +196,7 @@ fn a_record_without_a_file_type_reads_as_unknown() {
 
 #[test]
 fn lookup_reports_a_damaged_directory_instead_of_a_missing_name() {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     assert!(ext4_superblock_has_metadata_csum(
         &mount.filesystem.superblock
     ));
@@ -225,7 +225,7 @@ fn lookup_reports_a_damaged_directory_instead_of_a_missing_name() {
 /// Builds a directory with enough long names to grow a hash-tree index of
 /// several leaves, then drops every cached directory block.
 fn indexed_directory() -> (TestMount, InodeNumber) {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     let directory = create_subdirectory(&mut mount, b"indexed");
     for index in 0..LONG_NAME_COUNT {
         let name = alloc::format!("{index:03}{}", "n".repeat(200));
@@ -378,7 +378,7 @@ fn set_index_entries(block: &mut [u8], offset: usize, tail: usize, entries: &[(u
 /// with each page resuming from the cursor the last one ended on.
 #[test]
 fn a_linear_directory_of_several_blocks_reads_back_in_pages() {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     mount.filesystem.superblock.s_feature_compat &=
         !crate::superblock::Ext4Superblock::EXT4_FEATURE_COMPAT_DIR_INDEX;
     let directory = create_subdirectory(&mut mount, b"linear");

@@ -563,7 +563,7 @@ fn a_sealed_commit_that_frees_nothing_leaves_no_space() {
 #[test]
 fn a_small_block_allocation_passes_over_exactly_the_held_blocks() {
     let device = MemoryDevice {
-        bytes: Arc::new(Mutex::new(alloc::vec![0; 64 * 1024 * 1024])),
+        bytes: Arc::new(Mutex::new(alloc::vec![0; LARGE_DEVICE_BYTES])),
     };
     let options = MkfsOptions {
         block_size: 1024,

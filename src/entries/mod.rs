@@ -6,6 +6,8 @@ mod disk;
 pub(crate) mod htree_dir;
 mod iterator;
 #[cfg(kani)]
+mod proofs;
+#[cfg(feature = "verus")]
 mod verification;
 
 pub use dir_entry::{Ext4DirEntry, Ext4DirEntry2, Ext4DirEntryTail, Ext4ExtentStatus};

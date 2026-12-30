@@ -12,10 +12,12 @@ mod insert;
 mod kills;
 mod node;
 mod parse;
+#[cfg(kani)]
+mod proofs;
 mod remove;
 mod root;
 mod split;
-#[cfg(kani)]
+#[cfg(feature = "verus")]
 mod verification;
 
 pub(crate) use credits::extent_split_transaction_credits;

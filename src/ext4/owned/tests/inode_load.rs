@@ -276,7 +276,7 @@ fn only_a_missing_read_endpoint_selects_the_serialized_inode_load() {
 #[test]
 fn a_sector_size_that_does_not_divide_the_block_refuses_the_inode_load() {
     let (mut mount, number) = cold_inode();
-    let geometry = GeometryOverride::new(3, (64 * 1024 * 1024) / 3);
+    let geometry = GeometryOverride::new(3, DEVICE_BYTES as u64 / 3);
     assert_eq!(
         mount.prepare_live_inode_read(number).err(),
         Some(Ext4Error::invalid_input().with_operation("inode:load_geometry"))

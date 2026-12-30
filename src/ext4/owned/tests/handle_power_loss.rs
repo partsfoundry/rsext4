@@ -349,6 +349,7 @@ fn set_bits(bitmap: &[u8], count: u32) -> Vec<u32> {
 
 fn used_blocks(mount: &mut TestMount) -> BTreeSet<u64> {
     let mut used = BTreeSet::new();
+    let blocks = mount.device.total_blocks();
     let per_group = mount.filesystem.superblock.s_blocks_per_group;
     for index in 0..mount.filesystem.group_count {
         let group = BGIndex::new(index);
@@ -359,7 +360,7 @@ fn used_blocks(mount: &mut TestMount) -> BTreeSet<u64> {
             set_bits(&bitmap, per_group)
                 .into_iter()
                 .map(|bit| start + u64::from(bit))
-                .filter(|block| *block < 64 * 1024 * 1024 / BLOCK),
+                .filter(|block| *block < blocks),
         );
     }
     used
@@ -465,7 +466,7 @@ fn delete_tree(mount: &mut TestMount) -> Ext4Result<()> {
 /// A tree beside another directory, so that the count of links of the parent
 /// of the tree is above the two of a directory with no subdirectory.
 fn mount_with_tree() -> TestMount {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     let root = mount.root_inode();
     make_directory(&mut mount, root, b"beside");
     let tree = make_directory(&mut mount, root, b"tree");
@@ -562,7 +563,7 @@ fn a_tree_removal_refuses_a_reserved_name() {
 /// damage, not another directory to empty.
 #[test]
 fn a_tree_removal_refuses_a_directory_cycle() {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     let root = mount.root_inode();
     let tree = make_directory(&mut mount, root, b"tree");
     let child = make_directory(&mut mount, tree, b"child");
@@ -595,7 +596,7 @@ const LEGACY_OFFSETS: [u64; 4] = [
 ];
 
 fn mount_with_legacy_file() -> (TestMount, InodeNumber) {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     let root = mount.root_inode();
     let number = make_file(&mut mount, root, b"legacy", 0);
     make_legacy(&mut mount, number);
@@ -652,7 +653,7 @@ fn assert_no_stale_data(mount: &mut TestMount, number: InodeNumber, allowed: &[u
 /// Fills the free blocks with bytes that no file may show.
 pub(super) fn dirty_free_blocks(mount: &mut TestMount) {
     let used = used_blocks(mount);
-    for block in (0..64 * 1024 * 1024 / BLOCK).filter(|block| !used.contains(block)) {
+    for block in (0..mount.device.total_blocks()).filter(|block| !used.contains(block)) {
         mount
             .device
             .write_blocks(&[0xee; BLOCK as usize], AbsoluteBN::new(block), 1, false)

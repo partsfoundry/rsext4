@@ -9,14 +9,16 @@ A `no_std` ext4 file system in Rust: mount, read, write, format and journal repl
 device that implements `BlockIo`.
 
 This repository is a fork of `rsext4`, which lives in
-[rcore-os/tgoskits](https://github.com/rcore-os/tgoskits) under `fs/rsext4`. It tracks that
-directory: it started from the published 0.9.2 release, merges upstream's `dev` branch as a
-routine step, and carries fixes upstream has not released yet. Each fix goes upstream as an issue and a pull request of its own, written to upstream's
-conventions, and the fork stops carrying it once upstream releases it.
-[CHANGES.md](CHANGES.md) lists every file the fork changes, why, and where each fix stands
-upstream. The history before the fork is upstream's own, split out of tgoskits.
+[rcore-os/tgoskits](https://github.com/rcore-os/tgoskits) under `components/fs/rsext4`. It tracks
+that directory: it started from the published 0.9.2 release, merges upstream's `dev` branch as a
+routine step, and carries fixes upstream has not released yet. Each fix goes upstream as an issue
+and a pull request of its own, written to upstream's conventions, and the fork stops carrying it
+once upstream releases it. [CHANGES.md](CHANGES.md) lists every file the fork changes, why, and
+where each fix stands upstream. The history before the fork is upstream's own, split out of
+tgoskits.
 
-[README_CN.md](README_CN.md) is upstream's Chinese README, unchanged.
+[README_CN.md](README_CN.md) is upstream's Chinese README, without its two sections on `ax-sync`,
+which this fork does not use.
 
 ## EXAMPLES
 
@@ -84,7 +86,7 @@ Nine Kani harnesses prove the on-disk parsers, each for every input up to the bo
 - the one-byte step of the software CRC32C, and every entry of its slicing tables, equal the
   bitwise definition.
 
-Each harness sits in a `verification` module beside the code it proves, behind `#[cfg(kani)]`,
+Each harness sits in a `proofs` module beside the code it proves, behind `#[cfg(kani)]`,
 and each has a patch in [falsifications/](falsifications/) that breaks the property and must turn
 the harness red. "Running the proofs" below says how to run them. The bounds are small (24 bytes for the directory and
 extent tree walks, 128 for the group descriptor), so a defect that needs a longer input is not
@@ -109,7 +111,7 @@ depends only on `rsext4`, and its README gives the commands to link and run the 
 
 ### Running the proofs
 
-Install Kani first: run `cargo install --locked kani-verifier --version 0.68.0`, then
+Install Kani first: run `cargo install --locked kani-verifier --version 0.69.0`, then
 `cargo kani setup`. Setup downloads a model checker and the Rust toolchain that Kani pins, so it
 needs network access, and `cargo install` compiles Kani from source. Then run every harness:
 
@@ -125,7 +127,7 @@ each. To run one harness, give its full path, because
 `--exact` refuses a bare name:
 
 ```sh
-cargo kani --harness entries::verification::directory_entry_parse_is_total --exact
+cargo kani --harness entries::proofs::directory_entry_parse_is_total --exact
 ```
 
 The full path of each harness is its patch's file name in `falsifications/` without `.patch`, with
@@ -143,9 +145,9 @@ Each file in `falsifications/` applies a small defect that turns its harness red
 confirm the proof fails, then undo it with the same patch reversed:
 
 ```sh
-patch -p1 --no-backup-if-mismatch < falsifications/entries.verification.directory_entry_parse_is_total.patch
-cargo kani --harness entries::verification::directory_entry_parse_is_total --exact
-patch -R -p1 --no-backup-if-mismatch < falsifications/entries.verification.directory_entry_parse_is_total.patch
+patch -p1 --no-backup-if-mismatch < falsifications/entries.proofs.directory_entry_parse_is_total.patch
+cargo kani --harness entries::proofs::directory_entry_parse_is_total --exact
+patch -R -p1 --no-backup-if-mismatch < falsifications/entries.proofs.directory_entry_parse_is_total.patch
 ```
 
 The failing run prints a placeholder for the failed slice index.

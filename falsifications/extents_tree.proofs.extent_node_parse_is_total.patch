@@ -1,0 +1,33 @@
+Falsifies `rsext4::extents_tree::proofs::extent_node_parse_is_total`.
+
+The defect: the node parse drops both guards on a leaf entry, the `max > capacity` term of the
+geometry check and the truncated entry test in the leaf loop, so a header that claims more
+entries than the node holds reads past the slice. Either guard alone holds the claim, which is
+why the patch drops both.
+
+Expected to fail: the slice index of the leaf entry.
+
+diff --git a/src/extents_tree/parse.rs b/src/extents_tree/parse.rs
+index 0b7cf47..6963886 100644
+--- a/src/extents_tree/parse.rs
++++ b/src/extents_tree/parse.rs
+@@ -79,7 +79,8 @@ impl<'a> ExtentTree<'a> {
+         let max = header.eh_max as usize;
+         let entry_size = 12usize;
+         let capacity = (bytes.len() - hdr_size) / entry_size;
+-        if max == 0 || entries > max || max > capacity || header.eh_depth > 5 {
++        let _ = capacity;
++        if max == 0 || entries > max || header.eh_depth > 5 {
+             return Err(Ext4Error::corrupted().with_operation("extent:header_geometry"));
+         }
+         if header.eh_depth > 0 && entries == 0 {
+@@ -113,9 +114,6 @@ impl<'a> ExtentTree<'a> {
+                         requires entries as int - i as int >= 1;
+                     assert(offset as int + 12 <= bytes@.len());
+                 }
+-                if bytes.len() - offset < 12 {
+-                    return Err(Ext4Error::corrupted().with_operation("extent:entry_truncated"));
+-                }
+                 #[cfg(verus_only)]
+                 proof! {
+                     assert(offset as int + 12 <= bytes@.len());

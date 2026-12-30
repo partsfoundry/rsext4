@@ -42,7 +42,7 @@ fn a_write_into_an_unwritten_extent_is_durable_before_its_commit() {
 
 #[test]
 fn a_split_committed_before_its_conversion_shows_no_free_bytes() {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     dirty_free_blocks(&mut mount);
     let (mut mount, number) = split_once(mount, Extent::Unwritten);
     mount.use_shared_device_cache().unwrap();
@@ -78,7 +78,7 @@ fn a_split_committed_before_its_conversion_shows_no_free_bytes() {
 }
 
 fn assert_no_cut_shows_free_bytes(target: Target, path: Path, offset: usize, length: usize) {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     let number = create_file(&mut mount);
     mount.sync().unwrap();
     dirty_free_blocks(&mut mount);

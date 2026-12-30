@@ -12,7 +12,7 @@ const BLOCK: u64 = 4096;
 
 /// A committed file of one written block and eight unwritten ones.
 fn committed_unwritten_file() -> (TestMount, InodeNumber) {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     let number = create_file(&mut mount);
     mount.use_shared_device_cache().unwrap();
     mount.write_inode(number, 0, &[0x11; 100]).unwrap();
@@ -59,7 +59,7 @@ fn unwritten_blocks_stay_out_of_allocation_until_the_reap_commits() {
 /// A mount whose journal cannot hold the reap of the unlinked file it names,
 /// with the free blocks and inodes to expect after that reap.
 fn oversized_reap() -> (TestMount, InodeNumber, (u64, u64)) {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     let before = free_counts(&mount);
     let number = create_file(&mut mount);
     // Every other block, so that the file needs external leaves.
@@ -133,7 +133,7 @@ fn a_reap_that_just_fits_the_journal_is_not_truncated_first() {
 /// Truncation frees blocks without the revokes that directory blocks need.
 #[test]
 fn a_directory_too_large_for_the_journal_is_not_truncated() {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     let root = mount.root_inode();
     let name = FileName::new(b"directory").unwrap();
     let directory = mount
@@ -166,7 +166,7 @@ fn a_directory_too_large_for_the_journal_is_not_truncated() {
 /// one transaction plans its reap, with the free counts from before it was
 /// created.
 fn file_past_the_run_limit() -> (TestMount, InodeNumber, (u64, u64)) {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     let before = free_counts(&mount);
     let number = create_file(&mut mount);
     // Every other block, so that each preallocation is its own extent.
@@ -210,7 +210,7 @@ fn a_file_with_more_extents_than_one_plan_holds_is_reaped_in_steps() {
 /// with the extents of the file.
 #[test]
 fn a_reap_commits_once_for_many_extents() {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     let before = free_counts(&mount);
     let number = create_file(&mut mount);
     // Every other block, so that each preallocation is its own extent.

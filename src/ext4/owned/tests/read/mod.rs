@@ -245,7 +245,7 @@ pub(super) fn observe_read() -> Ext4Result<()> {
 #[test]
 fn a_sector_size_that_does_not_divide_the_block_refuses_the_file_read() {
     let (mut mount, number) = cold_file(b"hello");
-    let geometry = GeometryOverride::new(3, (64 * 1024 * 1024) / 3);
+    let geometry = GeometryOverride::new(3, DEVICE_BYTES as u64 / 3);
     assert_eq!(
         mount.prepare_inode_read(number, 0, 5).err(),
         Some(Ext4Error::invalid_input().with_operation("inode:read_geometry"))

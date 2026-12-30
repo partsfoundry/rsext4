@@ -69,6 +69,8 @@ impl InodeCacheReader {
     /// Copies an existing inode without allocation, waiting, loading or I/O.
     /// The caller must separately retain the inode's allocation lifetime.
     pub fn try_get(&self, inode: InodeNumber) -> Option<Ext4Inode> {
+        // A cache read never waits: contention and paused transaction state
+        // both defer to the serialized filesystem path.
         let entries = self.shared.entries.try_lock()?;
         if !self.shared.alive.load(Ordering::Acquire)
             || self.shared.paused.load(Ordering::Acquire) != 0
@@ -120,6 +122,9 @@ impl InodeCache {
 
     pub(crate) fn restore_snapshot(&mut self, snapshot: Self) {
         self.invalidate_all_reads();
+        // Keep readers paused across both copies/replacements so they cannot
+        // observe a partially restored map. The existing Arc remains the
+        // published identity; the temporary snapshot Arc is not installed.
         let entries = core::mem::take(&mut *snapshot.cache.entries.lock());
         let previous = core::mem::replace(&mut *self.cache.entries.lock(), entries);
         self.max_entries = snapshot.max_entries;
@@ -134,6 +139,8 @@ impl InodeCache {
 impl Clone for InodeCache {
     fn clone(&self) -> Self {
         Self {
+            // Snapshot cloning copies the complete map while holding the
+            // source mutex and initializes an independent destination mutex.
             cache: Arc::new(SharedInodes::new(self.cache.entries.lock().clone())),
             max_entries: self.max_entries,
             access_counter: self.access_counter,

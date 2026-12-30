@@ -6,9 +6,9 @@ the real page cache, journal, loop device, fsync and remount paths. It needs
 e2fsprogs and aarch64-linux-gnu-gcc; it never mounts a disk on the host.
 
 From the repository root, prepare once with:
-    python3 fs/rsext4/tests/qemu/prepare.py /absolute/path/to/rootfs-aarch64-busybox.img
+    python3 components/fs/rsext4/tests/qemu/prepare.py /absolute/path/to/rootfs-aarch64-busybox.img
 Then run through the project entry point:
-    cargo xtask starry test qemu --build-config fs/rsext4/tests/qemu/build-aarch64-unknown-none-softfloat.toml --qemu-config fs/rsext4/tests/qemu/qemu-aarch64.toml --rootfs tmp/ext4-fragmented-writeback/rootfs.img
+    cargo xtask starry test qemu --build-config components/fs/rsext4/tests/qemu/build-aarch64-unknown-none-softfloat.toml --qemu-config components/fs/rsext4/tests/qemu/qemu-aarch64.toml --rootfs tmp/ext4-fragmented-writeback/rootfs.img
 
 QEMU discards all writes, so the same prepared disks can be used for A/B runs.
 """
@@ -21,7 +21,7 @@ import sys
 
 
 CASE = Path(__file__).resolve().parent
-REPO = CASE.parents[3]
+REPO = CASE.parents[4]
 OUTPUT = REPO / "tmp/ext4-fragmented-writeback"
 
 

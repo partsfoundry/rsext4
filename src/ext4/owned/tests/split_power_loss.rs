@@ -86,7 +86,7 @@ fn a_split_that_runs_out_of_space_returns_the_block_it_took() {
 
 #[test]
 fn a_bitmap_changed_without_changing_its_count_is_committed() {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     let number = create_file(&mut mount);
     let taken = mount.filesystem.alloc_block(&mut mount.device).unwrap();
     mount.sync().unwrap();
@@ -139,7 +139,7 @@ fn a_split_can_write_a_dirty_bitmap_out_of_a_full_cache() {
 
 #[test]
 fn a_committed_write_past_the_end_keeps_the_size_with_the_written_extent() {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     let number = create_file(&mut mount);
     mount
         .preallocate_inode(
@@ -269,7 +269,7 @@ pub(super) enum Extent {
 
 /// A synced file of one extent that one block has split into three.
 fn file_with_one_split(extent: Extent) -> (TestMount, InodeNumber) {
-    split_once(mounted_filesystem(), extent)
+    split_once(mounted_filesystem_of(LARGE_DEVICE_BYTES), extent)
 }
 
 pub(super) fn split_once(mut mount: TestMount, extent: Extent) -> (TestMount, InodeNumber) {

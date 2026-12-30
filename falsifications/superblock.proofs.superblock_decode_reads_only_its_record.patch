@@ -1,0 +1,20 @@
+Falsifies `rsext4::superblock::proofs::superblock_decode_reads_only_its_record`.
+
+The defect: the decode reads `s_checksum` from bytes 1024 to 1027, one word past the end of the
+record.
+
+Expected to fail: the slice index in `read_u32_at!`.
+
+diff --git a/src/superblock/disk.rs b/src/superblock/disk.rs
+index 5da64ae..e049faf 100644
+--- a/src/superblock/disk.rs
++++ b/src/superblock/disk.rs
+@@ -217,7 +217,7 @@ impl Ext4Superblock {
+         sb.s_encoding_flags = read_u16_at!(638);
+         sb.s_orphan_file_inum = read_u32_at!(640);
+         sb.s_reserved = read_u32_array_at!(644, 94);
+-        sb.s_checksum = read_u32_at!(1020);
++        sb.s_checksum = read_u32_at!(1024);
+ 
+         sb
+     }

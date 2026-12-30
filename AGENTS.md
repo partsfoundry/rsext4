@@ -1,6 +1,6 @@
 # Working in this repository
 
-This repository is a fork of `rsext4` from rcore-os/tgoskits (`fs/rsext4`). Read
+This repository is a fork of `rsext4` from rcore-os/tgoskits (`components/fs/rsext4`). Read
 [CONTRIBUTING.md](CONTRIBUTING.md) for what the gates ask of a change and [CHANGES.md](CHANGES.md)
 for every file the fork changes and where each fix stands upstream. This file holds the rules for
 working in the fork: fork work comes first, and upstream `dev` is merged in as a routine step.
@@ -40,29 +40,36 @@ repository's web compare page names the limit instead.
 
 ## Merging upstream `dev`
 
-The fork's history is a subtree split of `fs/rsext4`, so upstream's commits are merged in as they
-are, never rewritten. `.github/fork-upstream.toml` names the upstream commit the fork tracks; the
-sync moves it forward. The `upstream sync` workflow (`.github/workflows/upstream-sync.yml`) does
-steps 1 and 2 every week and opens a draft pull request when the merge is clean, or an issue
-naming the conflicting files when it is not. Steps 3 to 6 are always done by hand.
+The fork's history is a subtree split of the crate's directory in tgoskits, so upstream's commits
+are merged in as the split makes them, never squashed or rebased. `.github/fork-upstream.toml` names
+that directory and the upstream commit the fork tracks; the sync moves the commit forward. Upstream
+moved the crate from `fs/rsext4` to `components/fs/rsext4` in `b4183d802`. `git subtree split` does
+not follow a move, so `.github/split-upstream.sh` splits both directories and replays the second
+history onto the first, with every tree, message, author and date kept. The `upstream sync` workflow
+(`.github/workflows/upstream-sync.yml`) does steps 1 and 2 every week and opens a draft pull request
+when the merge is clean, or an issue naming the conflicting files when it is not. Steps 3 to 6 are
+always done by hand.
 
 1. Split upstream. In a clone of rcore-os/tgoskits with `origin` pointing at it:
 
    ```sh
-   git fetch origin dev
-   git subtree split --prefix=fs/rsext4 origin/dev -b rsext4-upstream
-   git merge-base --is-ancestor 359e66d0136c5b6acf44f0f3aba070b5a3457998 rsext4-upstream
+   git -C <path to the tgoskits clone> fetch origin dev
+   .github/split-upstream.sh <path to the tgoskits clone> origin/dev
    ```
 
-   The split is deterministic: it reproduces the commits this fork already holds, starting from
-   `359e66d`, the oldest. If the last command fails, the split is not the fork's history; stop and
-   find out why before merging anything.
+   Run the second command from this repository, with git 2.54.0 or later. It leaves the split in the
+   clone as the branch `rsext4-upstream` and prints its commit. The split is deterministic: it
+   reproduces the upstream commits this fork already holds. The script checks that the newest of them
+   in `HEAD` holds the crate as of the commit in `.github/fork-upstream.toml`, and that the result
+   holds the crate as upstream has it. If a check fails, the split is not the fork's history; stop
+   and find out why before merging anything. If upstream moves the crate again, change `path`
+   in `.github/fork-upstream.toml` and teach the script that move.
 
 2. Merge it. In this repository, on a new branch from `origin/main`:
 
    ```sh
    git fetch <path to the tgoskits clone> rsext4-upstream
-   git merge --no-ff FETCH_HEAD -m "Merge upstream tgoskits dev at <upstream commit> (fs/rsext4)"
+   git merge --no-ff FETCH_HEAD -m "Merge upstream tgoskits dev at <upstream commit> (components/fs/rsext4)"
    ```
 
    Here `<upstream commit>` is the tgoskits `dev` commit that was split, not the split commit.
@@ -74,8 +81,9 @@ naming the conflicting files when it is not. Steps 3 to 6 are always done by han
      `gh pr list -R rcore-os/tgoskits --author <our account> --state merged` lists them.
    - A fix upstream has not merged, and a change listed under "Changes only this fork needs" in
      CHANGES.md, stay, applied to upstream's new code: among them the literal `Cargo.toml` keys and
-     version, the Miri gates, the falsification patches, the removed workflows and the added
-     license file.
+     version, `spinning_top` in place of `ax-sync`, the Miri gates, the Kani harnesses in
+     `proofs.rs` and their falsification patches, the removed workflows and the added license
+     file.
    - Anything else takes upstream's version.
    - A new upstream test module gets the Miri gate the other test modules carry, unless it reaches
      unsafe code or stays cheap under Miri (no file system image). Run `cargo +nightly miri test` to

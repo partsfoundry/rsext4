@@ -107,7 +107,7 @@ impl Cascade {
 
 /// Building the file takes most of the time of these tests, so they share it.
 static CASCADE: LazyLock<Cascade> = LazyLock::new(|| {
-    let mut mount = mounted_filesystem();
+    let mut mount = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     let number = create_file(&mut mount);
     mount
         .preallocate_inode(

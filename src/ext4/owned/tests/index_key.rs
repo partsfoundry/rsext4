@@ -196,7 +196,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(block_size: usize) -> Self {
-        let bytes = Arc::new(Mutex::new(alloc::vec![0; 64 * 1024 * 1024]));
+        let bytes = Arc::new(Mutex::new(alloc::vec![0; LARGE_DEVICE_BYTES]));
         let device = MemoryDevice {
             bytes: Arc::clone(&bytes),
         };

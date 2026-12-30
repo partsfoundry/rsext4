@@ -33,7 +33,7 @@ fn an_empty_write_or_a_private_cache_selects_the_serialized_write() {
         mount.prepare_inode_write(number, 0, b""),
         Ok(None)
     ));
-    let mut private = mounted_filesystem();
+    let mut private = mounted_filesystem_of(LARGE_DEVICE_BYTES);
     let number = create_file(&mut private);
     assert!(matches!(
         private.prepare_inode_write(number, 0, b"hello"),
