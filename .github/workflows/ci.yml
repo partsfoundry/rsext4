@@ -33,13 +33,15 @@ jobs:
       # full mutation run judges that code. A sync pull request opened by hand is not exempt.
       mutation-diff-exempt-author: partsfoundry-smelter[bot]
       mutation-diff-exempt-branch-prefix: upstream-sync/
-      # The full mutation run uses nextest too. Building and testing one mutant takes about half a
-      # minute, two at a time, so a share of 16 ends well inside the 20-minute cap.
+      # The full mutation run uses nextest too. A caught mutant costs about a minute and a half of
+      # runner time and a survivor about six and a half, two at a time, over an unmutated baseline
+      # of about three and a half minutes. Sixteen a shard took 9 to 20 minutes and shard 11 of 25
+      # reached the 20-minute cap when a survivor ran the full suite, so a share is 8.
       mutation-diff-test-tool: nextest
-      mutation-diff-mutants-per-shard: 16
-      # A diff of about 250 mutants made 8 shards of 31, and one reached the 20-minute cap with no
-      # survivor. At 16 a shard it takes 16 shards; the ceiling leaves room for a larger diff.
-      mutation-diff-most-shards: 32
+      mutation-diff-mutants-per-shard: 8
+      # A diff of 398 mutants made 25 shards of 16 and one reached the cap. At 8 a share it takes
+      # 50 shards; the ceiling leaves room for a larger diff.
+      mutation-diff-most-shards: 64
   # Upstream also tests the crate with USE_MULTILEVEL_CACHE off (the `no-default-features` host
   # test profile in tgoskits), where a write reaches the device without waiting in the cache. The
   # shared `tests` job runs the default features only, so this job runs the other profile.
