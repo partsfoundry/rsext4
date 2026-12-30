@@ -433,6 +433,17 @@ mod tests {
     }
 
     #[test]
+    fn free_range_reaches_the_last_block_and_stops_at_its_end() {
+        let mut data = vec![0xFFu8; 2];
+        let mut bitmap = BlockBitmap::new(&mut data, 16);
+
+        assert_eq!(bitmap.free_range(8, 9), Err(BitmapError::IndexOutOfRange));
+        assert_eq!(bitmap.free_range(3, 4), Ok(()));
+        assert_eq!(bitmap.free_range(14, 2), Ok(()));
+        assert_eq!(data, [0b1000_0111, 0b0011_1111]);
+    }
+
+    #[test]
     fn find_first_free_tests_each_bit_from_the_lowest() {
         let mut data = vec![0b0000_0011u8, 0];
         let bitmap = BlockBitmap::new(&mut data, 16);
