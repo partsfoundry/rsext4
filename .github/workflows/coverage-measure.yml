@@ -1,0 +1,61 @@
+# Temporary: measures the coverage run's test step under several settings on one runner at a time.
+# Never merged.
+name: coverage measure
+on:
+  push:
+    branches: [lane/coverage-measure]
+permissions:
+  contents: read
+jobs:
+  measure:
+    name: measure ${{ matrix.replica }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        replica: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-llvm-cov,nextest
+      - run: rustup toolchain install stable --profile minimal --component llvm-tools
+      - name: measure
+        shell: bash
+        run: |
+          set -euo pipefail
+          lscpu | grep -E 'Model name|^CPU\(s\)|Thread|L3|L2'
+          cpu=$(lscpu | sed -n 's/^Model name: *//p')
+          run() {
+            label=$1; shift
+            start=$(date +%s.%N)
+            /usr/bin/time -f '%U %S' -o t "$@" > "$label.log" 2>&1 || { tail -40 "$label.log"; echo "RESULT|$cpu|$label|FAILED"; return 0; }
+            end=$(date +%s.%N)
+            echo "RESULT|$cpu|$label|$(echo "$end - $start" | bc)|user sys $(tail -1 t)|$(grep -E '^test result|Summary' "$label.log" | head -1)"
+          }
+          report() {
+            cargo +stable llvm-cov report --lcov --output-path "$1.info" 2>/dev/null
+            grep -E '^(SF|LF|LH):' "$1.info" > "$1.cov"
+          }
+          cargo +stable test --lib --no-run 2>&1 | tail -1
+          run plain-threads4 cargo +stable test --lib
+          run plain-threads1 cargo +stable test --lib -- --test-threads=1
+          cargo +stable llvm-cov --no-report --lib -- --list > /dev/null 2>&1
+          cargo +stable llvm-cov clean --profraw-only
+          run cov-nextest cargo +stable llvm-cov nextest --no-report --lib
+          report cov-nextest
+          cargo +stable llvm-cov clean --profraw-only
+          run cov-threads4 cargo +stable llvm-cov --no-report --lib
+          report cov-threads4
+          cargo +stable llvm-cov clean --profraw-only
+          run cov-threads1 cargo +stable llvm-cov --no-report --lib -- --test-threads=1
+          report cov-threads1
+          cargo +stable llvm-cov clean --profraw-only
+          run cov-threads2 cargo +stable llvm-cov --no-report --lib -- --test-threads=2
+          for v in cov-nextest cov-threads1; do
+            echo "lines hit differ from cov-threads4, $v: $(diff cov-threads4.cov $v.cov | grep -c '^[<>]' || true)"
+            diff cov-threads4.cov $v.cov | head -8 || true
+          done
