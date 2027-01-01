@@ -1,19 +1,43 @@
 #!/bin/sh
-# The commit-msg hook: every commit an agent writes ends with a Co-Authored-By: trailer naming its
-# model, because attribution is the rule everywhere this organization writes. Install with:
+# The commit-msg hook: an agent's commit ends with a Co-Authored-By: trailer naming its model,
+# because attribution is the rule everywhere this organization writes. A person's commit is not
+# asked for one. Install with:
 #   git config core.hooksPath .githooks
+#
+# A hook cannot tell an agent from a person by looking at the commit, so it reads the environment
+# the agent's harness sets: CLAUDECODE=1 (Claude Code), OPENCODE=1 (opencode) and HERMES_SESSION_ID
+# (Hermes). With none of them set it exits 0 and touches nothing. This is not a security boundary:
+# an agent that clears its environment, a harness not named here, or `git commit --no-verify` goes
+# through unchecked. A commit whose message has only lines starting with `#` is taken for an
+# untouched editor template and goes through unchecked too, because the hook ignores comment lines.
+#
+# A merge commit is made by git from two parents, not written by the agent's model, so it is exempt.
 
 set -eu
 
-file="$1"
+if [ "${CLAUDECODE:-}" != "1" ] && [ "${OPENCODE:-}" != "1" ] && [ -z "${HERMES_SESSION_ID:-}" ]; then
+	exit 0
+fi
 
-grep -qi '^Co-Authored-By:' "$file" && exit 0
+file="${1:-}"
+[ -r "$file" ] || exit 0
+
+# A merge commit is made by git from two parents, not written by the agent's model.
+git_dir="$(git rev-parse --git-dir 2>/dev/null || true)"
+if [ -n "$git_dir" ] && [ -f "$git_dir/MERGE_HEAD" ]; then
+	exit 0
+fi
+
+# Comment lines are git's template, not part of the message. The trailer needs a non-empty value.
+if grep -v '^#' "$file" | grep -qiE '^Co-Authored-By:[[:space:]]*[^[:space:]]'; then
+	exit 0
+fi
 
 # The hook may be running under an editor-prepared message; only fail when the commit is real
 # enough to have a subject.
-if head -1 "$file" | grep -qve '^$'; then
+if grep -v '^#' "$file" | grep -qve '^$'; then
 	echo "commit-msg: no Co-Authored-By: trailer." >&2
-	echo "commit-msg: an agent's commit names its model; add a line like:" >&2
+	echo "commit-msg: this looks like an agent's commit, and an agent's commit names its model; add a line like:" >&2
 	echo 'commit-msg:   Co-Authored-By: <model name> <noreply@domain>' >&2
 	exit 1
 fi
