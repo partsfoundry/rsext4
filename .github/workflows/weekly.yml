@@ -13,6 +13,6 @@ jobs:
     permissions:
       contents: read
       issues: write
-    uses: partsfoundry/crate-workflows/.github/workflows/weekly.yml@01f2f87a74da1803935d72cf4034a127aa79a900 # v40
+    uses: partsfoundry/crate-workflows/.github/workflows/weekly.yml@a17ba52b6c3e8173e6ef4c0b7d52807f0c43752b # v41
     secrets:
       SETTINGS_TOKEN: ${{ secrets.SETTINGS_TOKEN }}
